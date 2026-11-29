@@ -52,7 +52,8 @@ pub(super) struct SessionFrontierState {
     discovered_symbols: Vec<String>,
     seen_symbols: BTreeSet<String>,
     read_paths: BTreeSet<String>,
-    impact_layer_files: BTreeMap<String, String>,
+    read_layers: BTreeSet<String>,
+    impact_layer_files: BTreeMap<String, (u8, String)>,
     pub(super) read_ranges: HashMap<String, Vec<(usize, usize)>>,
     impact_ran: bool,
     dusa_worlds: Option<usize>,
@@ -76,6 +77,7 @@ impl SessionFrontierState {
             discovered_symbols: Vec::new(),
             seen_symbols: BTreeSet::new(),
             read_paths: BTreeSet::new(),
+            read_layers: BTreeSet::new(),
             impact_layer_files: BTreeMap::new(),
             read_ranges: HashMap::new(),
             impact_ran: false,
@@ -178,11 +180,12 @@ impl SessionFrontierState {
                 .any(|l| l.trim() == "truncated: true");
         for row in &res.rows {
             if is_impact_row(row) {
+                let role = row.cells[0].as_str();
                 let is_prod = row.cells[1] == "prod";
                 let sym = row.cells[2].as_str();
                 let path = row.path.as_deref().unwrap_or(row.cells[3].as_str());
                 if is_prod {
-                    self.record_impact_prod_file(path);
+                    self.record_impact_prod_file(path, impact_role_priority(role));
                     self.record_discovered_symbol(sym, Some(path));
                 }
                 continue;
@@ -203,21 +206,26 @@ impl SessionFrontierState {
             ingest_affected_layers(&res.rendered_text, &mut self.covered_layers);
             ingest_cross_ffi_paths(&res.rendered_text)
                 .into_iter()
-                .for_each(|path| self.record_impact_prod_file(&path));
+                .for_each(|path| self.record_impact_prod_file(&path, 0));
         }
         newly_harvested
     }
 
-    fn record_impact_prod_file(&mut self, path: &str) {
+    fn record_impact_prod_file(&mut self, path: &str, role_priority: u8) {
         let Some(layer) = extract_path_layer(path) else {
             return;
         };
-        if layer.ends_with("/tests") {
+        if layer.ends_with("/tests") || is_test_like_frontier_path(path) {
             return;
         }
         self.impact_layer_files
             .entry(layer)
-            .or_insert_with(|| path.to_owned());
+            .and_modify(|cur| {
+                if (role_priority, path) < (cur.0, cur.1.as_str()) {
+                    *cur = (role_priority, path.to_owned());
+                }
+            })
+            .or_insert_with(|| (role_priority, path.to_owned()));
     }
 
     fn ingest_receipt(&mut self, receipt: &SearchEvidenceChainReceipt) -> usize {
@@ -242,6 +250,7 @@ impl SessionFrontierState {
         {
             if raw_query.contains("read-file") {
                 self.read_paths.insert(target_path.to_owned());
+                self.read_layers.insert(layer.clone());
             }
             self.covered_layers.insert(layer.clone());
             self.layer_sample_paths
@@ -382,12 +391,24 @@ impl SessionFrontierState {
         out.extend(truncation_templates.iter().take(3).cloned());
         if self.impact_ran {
             let impact_room = 5usize.saturating_sub(out.len());
+            let mut candidates: Vec<(bool, u8, &str)> = self
+                .impact_layer_files
+                .iter()
+                .filter(|(_, (_, path))| !self.read_paths.contains(path.as_str()))
+                .map(|(layer, (prio, path))| {
+                    (self.read_layers.contains(layer.as_str()), *prio, path.as_str())
+                })
+                .collect();
+            // Prioritize completely unhydrated layers (e.g. a 1-file TUI or Scheme FFI layer)
+            // ahead of secondary files in layers that already have a `read-file` hydration.
+            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
             out.extend(
-                self.impact_layer_files
-                    .values()
-                    .filter(|path| !self.read_paths.contains(*path))
+                candidates
+                    .into_iter()
                     .take(impact_room)
-                    .map(|path| format!("workspace_search: (read-file \"{path}\" signature-only?: #t)")),
+                    .map(|(_, _, path)| {
+                        format!("workspace_search: (read-file \"{path}\" signature-only?: #t)")
+                    }),
             );
         }
         let frontier_room = 5usize.saturating_sub(out.len());
@@ -406,6 +427,29 @@ impl SessionFrontierState {
         }
         out
     }
+}
+
+fn impact_role_priority(role: &str) -> u8 {
+    match role {
+        "def" => 0,
+        "caller" => 1,
+        "impl" => 2,
+        "ffi" => 3,
+        "import" => 4,
+        _ => 5,
+    }
+}
+
+fn is_test_like_frontier_path(path: &str) -> bool {
+    let lc = path.to_ascii_lowercase();
+    lc.contains("/tests/")
+        || lc.starts_with("tests/")
+        || lc.contains("/benches/")
+        || lc.starts_with("scheme/t/")
+        || lc.contains("/t/")
+        || lc.ends_with("/tests.rs")
+        || lc.contains("_test.")
+        || lc.contains("-test.")
 }
 
 fn is_impact_row(row: &marlin_agent_search_engine::SearchDslStructuredRow) -> bool {
@@ -580,6 +624,7 @@ fn build_truncated_symbol_layer_templates(
             continue;
         };
         if layer.ends_with("/tests")
+            || is_test_like_frontier_path(path)
             || read_paths.contains(path)
             || !seen_layers.insert(layer)
         {
@@ -806,4 +851,149 @@ fn format_root_layer_group(root: &str, subs: BTreeMap<String, usize>) -> String 
     sub_ranks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let names: Vec<String> = sub_ranks.into_iter().take(10).map(|(n, _)| n).collect();
     format!("{root}/({})", names.join(", "))
+}
+
+#[cfg(test)]
+mod frontier_tests {
+    use super::*;
+    use marlin_agent_search_engine::{SearchDslStructuredRow, WorkspaceIndexConfig};
+
+    fn empty_index() -> WorkspaceSearchIndex {
+        let dir = tempfile::tempdir().expect("tempdir");
+        WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default())
+    }
+
+    fn make_test_result(
+        rendered_text: &str,
+        rows: Vec<SearchDslStructuredRow>,
+    ) -> SearchDslStructuredResult {
+        SearchDslStructuredResult {
+            generation_digest: "blake3-256:test".to_owned(),
+            elapsed_micros: 10,
+            indexed_files: 16,
+            matched_files: 3,
+            mode: SearchDslExecutionMode::Ascent,
+            relation: "answer".to_owned(),
+            repairs: Vec::new(),
+            canonical_query: None,
+            rows,
+            choice_worlds: Vec::new(),
+            budget_exhausted: None,
+            evidence_receipt: None,
+            rendered_text: rendered_text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn impact_frontier_prefers_def_over_ref_and_prioritizes_unread_layers() {
+        let index = empty_index();
+        let mut state = SessionFrontierState::new("p6-impact-frontier", 1);
+
+        // Pre-read one file inside `crates/engine` so `crates/engine` is already hydrated.
+        state.advance(
+            SearchQueryTier::BruteForce,
+            "(read-file \"crates/engine/src/other.rs\" signature-only?: #t)",
+            "path: crates/engine/src/other.rs\nhits: 1\n",
+            None,
+            &index,
+        );
+
+        let structured = make_test_result(
+            "affected_layers: crates/engine(2), crates/tui(1)\n[DEFINITIONS]\n",
+            vec![
+                SearchDslStructuredRow {
+                    cells: vec![
+                        "ref".to_owned(),
+                        "prod".to_owned(),
+                        "SearchReq".to_owned(),
+                        "crates/engine/src/reexport.rs".to_owned(),
+                        "5".to_owned(),
+                    ],
+                    display: String::new(),
+                    path: Some("crates/engine/src/reexport.rs".to_owned()),
+                    line: Some(5),
+                },
+                SearchDslStructuredRow {
+                    cells: vec![
+                        "def".to_owned(),
+                        "prod".to_owned(),
+                        "SearchReq".to_owned(),
+                        "crates/engine/src/types.rs".to_owned(),
+                        "20".to_owned(),
+                    ],
+                    display: String::new(),
+                    path: Some("crates/engine/src/types.rs".to_owned()),
+                    line: Some(20),
+                },
+                SearchDslStructuredRow {
+                    cells: vec![
+                        "caller".to_owned(),
+                        "prod".to_owned(),
+                        "dispatch_tui".to_owned(),
+                        "crates/tui/src/app.rs".to_owned(),
+                        "42".to_owned(),
+                    ],
+                    display: String::new(),
+                    path: Some("crates/tui/src/app.rs".to_owned()),
+                    line: Some(42),
+                },
+            ],
+        );
+
+        let (frontier, _footer) = state.advance(
+            SearchQueryTier::FastAscent,
+            "(find-impact \"SearchReq\" limit: 120)",
+            &structured.rendered_text,
+            Some(&structured),
+            &index,
+        );
+        assert_eq!(frontier.next_dag_templates.len(), 2);
+        assert_eq!(
+            frontier.next_dag_templates[0],
+            "workspace_search: (read-file \"crates/tui/src/app.rs\" signature-only?: #t)",
+            "completely unread impact layer `crates/tui` must rank first in next_dag"
+        );
+        assert_eq!(
+            frontier.next_dag_templates[1],
+            "workspace_search: (read-file \"crates/engine/src/types.rs\" signature-only?: #t)",
+            "within `crates/engine`, def file (`types.rs`) must beat earlier ref file (`reexport.rs`)"
+        );
+    }
+
+    #[test]
+    fn truncated_symbol_layer_templates_skip_scheme_t_and_rust_test_files() {
+        let structured = make_test_result(
+            "results: 80\nreturned: 3\ntruncated: true\n",
+            vec![
+                SearchDslStructuredRow {
+                    cells: vec!["cedar_test".to_owned()],
+                    display: String::new(),
+                    path: Some("scheme/t/governance-test.ss".to_owned()),
+                    line: Some(10),
+                },
+                SearchDslStructuredRow {
+                    cells: vec!["stream_unit_test".to_owned()],
+                    display: String::new(),
+                    path: Some("crates/stream/src/gateway_test.rs".to_owned()),
+                    line: Some(20),
+                },
+                SearchDslStructuredRow {
+                    cells: vec!["validate_turn".to_owned()],
+                    display: String::new(),
+                    path: Some("crates/stream/src/gateway.rs".to_owned()),
+                    line: Some(30),
+                },
+            ],
+        );
+        let templates = build_truncated_symbol_layer_templates(
+            "(find-symbols name-contains: \"stream\" limit: 60)",
+            &structured.rendered_text,
+            Some(&structured),
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            templates,
+            vec!["workspace_search: (read-file \"crates/stream/src/gateway.rs\" signature-only?: #t)"]
+        );
+    }
 }

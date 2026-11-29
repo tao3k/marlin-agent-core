@@ -431,6 +431,13 @@ fn append_bounded_footer(body: String, footer: &str, output_limit: usize) -> Str
     while cut > 0 && !body.is_char_boundary(cut) {
         cut -= 1;
     }
+    // Snap back to the last complete line boundary so we never slice an identifier or
+    // source snippet mid-word when reserving space for `[evidence_frontier | ...]`.
+    if let Some(last_nl) = body[..cut].rfind('\n')
+        && last_nl >= keep / 4
+    {
+        cut = last_nl + 1;
+    }
     let mut trimmed = body[..cut].to_owned();
     if !trimmed.ends_with('\n') {
         trimmed.push('\n');
@@ -478,4 +485,31 @@ fn summarize_counts(
         }
     }
     (total, returned, truncated)
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::append_bounded_footer;
+
+    #[test]
+    fn append_bounded_footer_snaps_to_line_boundary_without_chopping_symbols() {
+        let prefix = "generation: blake3-256:00000000000000000000000000000000\nmode: read-file\nL1: pub struct Alpha {}\n";
+        let body = format!(
+            "{prefix}L2: pub enum StreamConsistencyError {{ Mismatch, Closed }}\nL3: pub fn trailing_line() {{}}\n"
+        );
+        let footer = "\n[evidence_frontier | step: 1 | compact_mode: true]\n";
+        // Budget intentionally lands in the middle of L2 (`StreamConsistencyError`).
+        let budget = prefix.len() + "L2: pub enum Stream".len() + footer.len() + 4;
+        let out = append_bounded_footer(body, footer, budget);
+        assert!(out.len() <= budget, "output must stay within budget: {out}");
+        assert!(out.ends_with(footer), "footer must remain intact: {out}");
+        assert!(
+            out.contains("L1: pub struct Alpha {}\n\n[evidence_frontier"),
+            "must snap cleanly to complete L1 newline instead of chopping L2 mid-word:\n{out}"
+        );
+        assert!(
+            !out.contains("L2: pub enum Stream"),
+            "partial mid-line fragment must not leak:\n{out}"
+        );
+    }
 }
