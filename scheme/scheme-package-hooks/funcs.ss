@@ -5,7 +5,7 @@
 (import (only-in :clan/poo/object .call .get)
         (only-in :clan/poo/type validate)
         (only-in :tao3k/yuanxu/module-system/module-hooks make-module-hooks)
-        (only-in :tao3k/yuanxu/prelude yuanxu-module-declaration)
+        (only-in :tao3k/yuanxu/lang yuanxu-module-declaration)
         (only-in "../ui/types.ss" UiScopeContract)
         (only-in "./types.ss" SchemePackageHooksScopeContract))
 (export load-configured-publication make-ui-package-hooks run-ui-package-hooks)

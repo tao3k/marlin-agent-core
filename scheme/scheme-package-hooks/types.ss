@@ -4,7 +4,7 @@
 
 (import (only-in :clan/poo/object .cc)
         (only-in :clan/poo/type Enum Exactly Fun Nullable Or Record Symbol Type.)
-        (only-in :tao3k/yuanxu/prelude YuanxuLibraryModule)
+        (only-in :tao3k/yuanxu/lang YuanxuLibraryModule)
         (only-in "../ui-components/bounds.ss" marlin-ui-command-name?)
         (only-in "../ui/types.ss" UiScopeContract))
 (export UiPackageDirectory UiPackageDemand UiPackageCommandName SchemePackageHooksScopeContract)

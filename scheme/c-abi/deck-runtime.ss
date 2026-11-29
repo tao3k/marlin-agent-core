@@ -7,7 +7,7 @@
 (import (only-in :marlin-agent-core/deck-runtime/runtime check-deck-kernel!)
         (only-in :marlin-agent-core/c-abi/roots marlin-rooted-call)
         (only-in :clan/poo/object .get)
-        (only-in :tao3k/yuanxu/prelude yuanxu-build-autoloads)
+        (only-in :tao3k/yuanxu/lang yuanxu-build-autoloads)
         (for-syntax :gerbil/expander
           (only-in "./build.ss" Build)))
 

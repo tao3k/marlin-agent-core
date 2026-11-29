@@ -4,7 +4,7 @@
 ;;; A package extends the selected scopes using ordinary POO values. Each
 ;;; session retains its catalog and activation state.
 (import (only-in :clan/poo/object .def .get .o)
-        (only-in :tao3k/yuanxu/prelude yuanxu-module-declaration)
+        (only-in :tao3k/yuanxu/lang yuanxu-module-declaration)
         (only-in "../scheme-package-hooks/config.ss" SchemePackageHooksScope)
         (only-in "../scheme-package-hooks/funcs.ss" run-ui-package-hooks)
         (only-in :std/list/list duplicates find)

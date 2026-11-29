@@ -8,7 +8,7 @@
         (only-in :clan/poo/type validate)
         (only-in "./compiler-roots.ss" compiler-roots-snapshot)
         (only-in "./mailbox.ss" mailbox-clock-ns)
-        (only-in :tao3k/yuanxu/prelude yuanxu-build-autoloads)
+        (only-in :tao3k/yuanxu/lang yuanxu-build-autoloads)
         (for-syntax :gerbil/expander
           (only-in :marlin-agent-core/c-abi/build Build)))
 

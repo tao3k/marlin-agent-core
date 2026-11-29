@@ -3,7 +3,7 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 (import (only-in :marlin-agent-core/c-abi/roots marlin-rooted-call)
-        (only-in :tao3k/yuanxu/prelude yuanxu-build-autoloads)
+        (only-in :tao3k/yuanxu/lang yuanxu-build-autoloads)
         (for-syntax :gerbil/expander
           (only-in :clan/poo/object .call)
           (only-in "./build.ss" Build)))

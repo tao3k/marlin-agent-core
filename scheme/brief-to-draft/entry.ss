@@ -4,7 +4,7 @@
 
 ;;; Rooted typed values use the shared Gerbil Scheme Rust ABI.
 (import (only-in :marlin-agent-core/c-abi/roots marlin-rooted-call)
-        (only-in :tao3k/yuanxu/prelude yuanxu-build-autoloads)
+        (only-in :tao3k/yuanxu/lang yuanxu-build-autoloads)
         (for-template :marlin-agent-core/context-system/types)
         (for-syntax :gerbil/expander
           (only-in "./build.ss" Build)))

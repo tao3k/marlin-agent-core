@@ -4,7 +4,7 @@
 
 (import (only-in :clan/poo/object .cc)
         (only-in :clan/poo/type Exactly Or Record Symbol Tuple Type.)
-        (only-in :tao3k/yuanxu/prelude YuanxuLibraryModule)
+        (only-in :tao3k/yuanxu/lang YuanxuLibraryModule)
         (only-in "../scheme-package-hooks/types.ss"
                  UiPackageDirectory UiPackageDemand UiPackageCommandName)
         (only-in "../ui-components/bounds.ss" marlin-ui-bounded-list?)
