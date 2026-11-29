@@ -325,11 +325,11 @@ fn is_signature_terminator(trimmed: &str, is_type_decl: bool, is_scheme: bool) -
         return trimmed.ends_with(')') && !trimmed.starts_with("(def (");
     }
     if is_type_decl {
-        return trimmed == "}" || trimmed.ends_with("};") || trimmed.ends_with(';');
+        return trimmed == "}" || trimmed.ends_with('}') || trimmed.ends_with("};") || trimmed.ends_with(';');
     }
     trimmed.ends_with('{')
         || trimmed.ends_with(';')
-        || trimmed.ends_with("{}")
+        || trimmed.ends_with('}')
         || trimmed.contains(") {")
 }
 
@@ -422,6 +422,73 @@ fn format_signature_entry(
     (block, count)
 }
 
+fn signature_body_drilldown_rank(name: &str, kind_opt: Option<&str>) -> (u8, u8) {
+    let lc = name.to_ascii_lowercase();
+    let is_boilerplate = matches!(
+        lc.as_str(),
+        "new" | "default" | "fmt" | "from" | "into" | "clone" | "drop" | "as_str" | "len"
+            | "is_empty" | "id" | "name" | "get" | "set"
+    );
+    let signal_tier = if is_boilerplate {
+        3
+    } else if lc.contains("validate")
+        || lc.contains("verify")
+        || lc.contains("admit")
+        || lc.contains("check")
+        || lc.contains("error")
+        || lc.contains("deny")
+        || lc.contains("forbid")
+        || lc.contains("enforce")
+        || lc.contains("govern")
+    {
+        0
+    } else if lc.contains("execute")
+        || lc.contains("run")
+        || lc.contains("handle")
+        || lc.contains("eval")
+        || lc.contains("collect")
+        || lc.contains("dispatch")
+        || lc.contains("parse")
+    {
+        1
+    } else {
+        2
+    };
+    let kind_tier = match kind_opt {
+        Some("function" | "method" | "fn") => 0,
+        Some("enum" | "trait" | "struct") => 1,
+        _ => 2,
+    };
+    (signal_tier, kind_tier)
+}
+
+fn select_signature_body_targets<'a>(
+    targets: &'a [(usize, Option<String>, String)],
+    limit: usize,
+) -> Vec<&'a str> {
+    let mut ranked: Vec<((u8, u8), usize, &'a str)> = targets
+        .iter()
+        .map(|(line, kind, name)| {
+            (
+                signature_body_drilldown_rank(name, kind.as_deref()),
+                *line,
+                name.as_str(),
+            )
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut seen: Vec<&'a str> = Vec::with_capacity(limit);
+    for (_, _, name) in ranked {
+        if !seen.contains(&name) {
+            seen.push(name);
+            if seen.len() >= limit {
+                break;
+            }
+        }
+    }
+    seen
+}
+
 fn execute_read_file_signatures(
     index: &WorkspaceSearchIndex,
     req: &ReadFileRequest,
@@ -454,6 +521,12 @@ fn execute_read_file_signatures(
     let companion_tests = discover_crate_companion_tests(index, &req.path);
     if !companion_tests.is_empty() {
         let _ = writeln!(out, "crate_tests: {}", companion_tests.join(", "));
+        if let Some(top_test) = companion_tests.first() {
+            let _ = writeln!(
+                out,
+                "next_test_query: (read-file \"{top_test}\" signature-only?: #t)"
+            );
+        }
     }
 
     let mut missing: Vec<&str> = Vec::new();
@@ -475,7 +548,7 @@ fn execute_read_file_signatures(
             .collect()
     };
 
-    let body_budget = output_limit.saturating_sub(out.len() + 256);
+    let body_budget = output_limit.saturating_sub(out.len() + 640);
     let mut used = 0usize;
     let mut total_lines = 0usize;
     let mut emitted_syms = 0usize;
@@ -503,6 +576,43 @@ fn execute_read_file_signatures(
         emitted_syms,
         targets.len()
     );
+    if !targets.is_empty() {
+        let body_syms: Vec<String> = select_signature_body_targets(&targets, 4)
+            .into_iter()
+            .map(|s| format!("\"{s}\""))
+            .collect();
+        if !body_syms.is_empty() {
+            let _ = writeln!(
+                out,
+                "next_body_query: (read-file \"{}\" symbols: ({}))",
+                req.path,
+                body_syms.join(" ")
+            );
+        }
+    }
+    if truncated {
+        let omitted = &targets[emitted_syms..];
+        let preview: Vec<String> = omitted
+            .iter()
+            .take(8)
+            .map(|(line, kind, name)| match kind.as_deref() {
+                Some(k) => format!("{name}@L{line}[{k}]"),
+                None => format!("{name}@L{line}"),
+            })
+            .collect();
+        let jump: Vec<String> = omitted
+            .iter()
+            .take(4)
+            .map(|(_, _, name)| format!("\"{name}\""))
+            .collect();
+        let _ = writeln!(
+            out,
+            "omitted_symbols: {}\nnext_symbol_query: (read-file \"{}\" symbols: ({}) signature-only?: #t)",
+            preview.join(", "),
+            req.path,
+            jump.join(" ")
+        );
+    }
     if !missing.is_empty() {
         let _ = writeln!(out, "missing_symbols: {}", missing.join(", "));
     }

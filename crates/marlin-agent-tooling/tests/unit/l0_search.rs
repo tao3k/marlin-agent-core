@@ -852,4 +852,150 @@ async fn l0_brute_search_emits_test_heavy_warning_with_production_retry_template
         "exclude-tests?: #t should silence test_heavy_warning and return prod file: {prod_only}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn l0_read_file_signature_only_emits_body_drilldown_test_query_and_omitted_symbols() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("crates/stream/src");
+    let tests_dir = dir.path().join("crates/stream/tests");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&tests_dir).unwrap();
+    let mut src = String::from(
+        "pub struct Gateway {}\n\
+         impl Gateway {\n\
+             pub fn new() -> Self { Self {} }\n\
+             pub fn default() -> Self { Self {} }\n\
+         }\n\
+         pub enum StreamError { Mismatch, Closed }\n\
+         pub fn validate_stream_consistency(ok: bool) -> Result<(), StreamError> {\n\
+             if ok { Ok(()) } else { Err(StreamError::Mismatch) }\n\
+         }\n\
+         pub fn execute_turn_stream(ok: bool) -> Result<(), StreamError> {\n\
+             validate_stream_consistency(ok)\n\
+         }\n",
+    );
+    for i in 0..16 {
+        src.push_str(&format!(
+            "pub fn helper_padding_{i:02}(arg_one: usize, arg_two: usize) -> usize {{\n\
+                 arg_one + arg_two + {i}\n\
+             }}\n"
+        ));
+    }
+    std::fs::write(src_dir.join("gateway.rs"), src).unwrap();
+    std::fs::write(
+        tests_dir.join("gateway_test.rs"),
+        "#[test]\nfn checks_mismatch() {}\n",
+    )
+    .unwrap();
+
+    let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
+    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        name: ModelToolName::new("workspace_search").expect("name"),
+        description: "L0 signature-only drilldown check".to_owned(),
+        capability: ModelToolCapability::Search,
+        parameters: vec![
+            ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
+                .unwrap(),
+        ],
+        timeout_seconds: 10,
+        output_limit: 1_800,
+    })
+    .expect("declaration");
+    let (owner, _ev) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+    let noop_dsl: SearchDslSessionRunner = Arc::new(|_, _, _, _| {
+        Err(SearchPlanProjectionError::Invalid("unused in L0 test"))
+    });
+    let service = SearchGatewayService::new(
+        Arc::new(RwLock::new(index)),
+        tool_schema_entries_from_declarations(std::slice::from_ref(&declaration)),
+        noop_dsl,
+        owner.context(),
+    );
+    let server = LoopbackSearchGrpcServer::spawn(service, &owner).expect("spawn loopback gRPC");
+    let handler = GrpcSearchToolHandler::new(
+        declaration,
+        server.client(),
+        Arc::new(RwLock::new(SearchDslSessionId::new("l0-sig-drill").unwrap())),
+    );
+
+    let call = ModelToolCall {
+        id: ModelToolCallId::new("c-sig").expect("call id"),
+        name: ModelToolName::new("workspace_search").expect("name"),
+        arguments: serde_json::Map::from_iter([(
+            "query".to_owned(),
+            serde_json::Value::String(
+                "(read-file \"crates/stream/src/gateway.rs\" signature-only?: #t)".to_owned(),
+            ),
+        )]),
+    };
+    let ModelToolOutcome::Completed(out) = handler.run_tool(call, owner.context()).await else {
+        panic!("expected Completed");
+    };
+    assert!(
+        out.contains("next_test_query: (read-file \"crates/stream/tests/gateway_test.rs\" signature-only?: #t)"),
+        "expected companion next_test_query in signature-only output:\n{out}"
+    );
+    let body_line = out
+        .lines()
+        .find(|line| line.starts_with("next_body_query: "))
+        .expect("next_body_query line");
+    assert!(
+        body_line.contains("\"validate_stream_consistency\"")
+            && body_line.contains("\"StreamError\"")
+            && !body_line.contains("\"new\"")
+            && !body_line.contains("\"default\""),
+        "next_body_query must prioritize validation/error symbols ahead of boilerplate:\n{body_line}"
+    );
+    assert!(
+        out.contains("truncated: true")
+            && out.contains("omitted_symbols: ")
+            && out.contains("next_symbol_query: (read-file \"crates/stream/src/gateway.rs\" symbols: ("),
+        "truncated signature-only output must report omitted_symbols and next_symbol_query:\n{out}"
+    );
+
+    // Also verify `file-outline` kind-summary emits `next_detail_query:` pointing at top type-bearing file
+    // and single-file truncated `file-outline` surfaces `omitted_symbols:` in header!
+    let kind_summary_call = ModelToolCall {
+        id: ModelToolCallId::new("c-ks").expect("call id"),
+        name: ModelToolName::new("workspace_search").expect("name"),
+        arguments: serde_json::Map::from_iter([(
+            "query".to_owned(),
+            serde_json::Value::String(
+                "(file-outline \"crates/stream/src/\" projection: \"kind-summary\")".to_owned(),
+            ),
+        )]),
+    };
+    let ModelToolOutcome::Completed(ks_out) =
+        handler.run_tool(kind_summary_call, owner.context()).await
+    else {
+        panic!("expected Completed");
+    };
+    assert!(
+        ks_out.contains(
+            "next_detail_query: (file-outline \"crates/stream/src/gateway.rs\" projection: \"struct-enum-detail\")"
+        ),
+        "kind-summary must emit actionable next_detail_query for top type-bearing file:\n{ks_out}"
+    );
+
+    let single_trunc_call = ModelToolCall {
+        id: ModelToolCallId::new("c-trunc").expect("call id"),
+        name: ModelToolName::new("workspace_search").expect("name"),
+        arguments: serde_json::Map::from_iter([(
+            "query".to_owned(),
+            serde_json::Value::String(
+                "(file-outline \"crates/stream/src/gateway.rs\" limit: 3)".to_owned(),
+            ),
+        )]),
+    };
+    let ModelToolOutcome::Completed(trunc_out) =
+        handler.run_tool(single_trunc_call, owner.context()).await
+    else {
+        panic!("expected Completed");
+    };
+    assert!(
+        trunc_out.contains("truncated: true") && trunc_out.contains("omitted_symbols: "),
+        "truncated single-file outline must surface omitted_symbols in header:\n{trunc_out}"
+    );
+}
 }

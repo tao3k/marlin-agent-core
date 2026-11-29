@@ -657,6 +657,24 @@ pub(super) fn execute_file_outline(
                 kind_totals.join(", ")
             }
         );
+        if let Some((top_type_path, type_cnt)) = by_file
+            .iter()
+            .map(|(&path, entry)| {
+                let types = entry
+                    .symbols
+                    .iter()
+                    .filter(|(_, k, _)| matches!(*k, "struct" | "enum" | "trait" | "type"))
+                    .count();
+                (path, types)
+            })
+            .filter(|(_, types)| *types > 0)
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+        {
+            let _ = writeln!(
+                out,
+                "next_detail_query: (file-outline \"{top_type_path}\" projection: \"struct-enum-detail\") ({type_cnt} type decls)"
+            );
+        }
         if has_more_files {
             let next_cursor = skip_files.saturating_add(returned_files).saturating_add(1);
             let next_q = format_outline_next_page_query(&req, next_cursor);
@@ -759,8 +777,13 @@ pub(super) fn execute_file_outline(
         let sample: Vec<String> = omitted_dirs.into_iter().take(12).collect();
         let _ = writeln!(out, "omitted_dirs: {}", sample.join(", "));
     }
-    if truncated && total_files > 1 && !omitted_files.is_empty() {
-        let _ = writeln!(out, "omitted_files: {}", omitted_files.join(", "));
+    if truncated && !omitted_files.is_empty() {
+        let label = if total_files == 1 {
+            "omitted_symbols"
+        } else {
+            "omitted_files"
+        };
+        let _ = writeln!(out, "{label}: {}", omitted_files.join(", "));
     }
     out.push_str(&body);
     if truncated {
