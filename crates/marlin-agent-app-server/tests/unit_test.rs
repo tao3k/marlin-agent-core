@@ -14,6 +14,15 @@ mod grpc;
 #[path = "unit/task_actors.rs"]
 mod task_actors;
 #[cfg(feature = "ui-grpc")]
+#[path = "unit/bridge_framework.rs"]
+mod bridge_framework;
+#[cfg(feature = "ui-grpc")]
+#[path = "unit/fs_bridge.rs"]
+mod fs_bridge;
+#[cfg(feature = "ui-grpc")]
+#[path = "unit/magit_bridge.rs"]
+mod magit_bridge;
+#[cfg(feature = "ui-grpc")]
 #[path = "unit/mygo_host.rs"]
 mod mygo_host;
 #[cfg(feature = "ui-grpc")]

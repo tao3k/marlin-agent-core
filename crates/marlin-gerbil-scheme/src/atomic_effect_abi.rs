@@ -11,9 +11,11 @@
 
 use std::fmt;
 
+#[cfg(feature = "external-program")]
+use gerbil_scheme::{IdentifierBuffer, ObjectKind};
 use gerbil_scheme::{
-    CollectionKind, GerbilRuntime, IdentifierBuffer, IdentifierKind, ObjectKind,
-    RootedSchemeCollection, RootedSchemeObject, SchemeScalar,
+    CollectionKind, GerbilRuntime, IdentifierKind, RootedSchemeCollection, RootedSchemeObject,
+    SchemeScalar,
 };
 use marlin_agent_protocol::{
     ModelEndpoint, ModelGatewayRequest, system_gateway_message, user_gateway_message,
@@ -154,6 +156,7 @@ pub struct FleetAuditCapsuleProjection {
     pub authorizes_effect: bool,
 }
 
+#[cfg(feature = "external-program")]
 fn read_sym(obj: RootedSchemeObject<'_>) -> Result<String, AtomicEffectAbiError> {
     let kind = obj
         .as_ref()
@@ -176,6 +179,7 @@ fn read_sym(obj: RootedSchemeObject<'_>) -> Result<String, AtomicEffectAbiError>
     }
 }
 
+#[cfg(feature = "external-program")]
 fn read_str(obj: RootedSchemeObject<'_>) -> Result<String, AtomicEffectAbiError> {
     obj.into_string()
         .map_err(|e| AtomicEffectAbiError(format!("expected string: {e}")))?
@@ -196,6 +200,7 @@ fn read_opt_str(obj: RootedSchemeObject<'_>) -> Result<Option<String>, AtomicEff
     }
 }
 
+#[cfg(feature = "external-program")]
 fn read_nonneg_usize(obj: RootedSchemeObject<'_>) -> Result<usize, AtomicEffectAbiError> {
     match obj
         .as_ref()
@@ -779,6 +784,72 @@ pub struct SchemeFleetLinkedExports {
     pub audit_capsule_vector: unsafe extern "C" fn(i64) -> i64,
 }
 
+#[cfg(not(feature = "external-program"))]
+fn decode_fleet_dispatch_output(
+    out: &RootedSchemeCollection<'_>,
+) -> Result<SchemeFleetDispatchStep, AtomicEffectAbiError> {
+    if out.len() != 7 {
+        return Err(AtomicEffectAbiError(format!(
+            "expected 7-slot controller dispatch output, got {}",
+            out.len()
+        )));
+    }
+    let disclosure_level: String = crate::scheme_types::project_rooted_scheme_object(
+        out.element(1)
+            .map_err(|e| AtomicEffectAbiError(format!("output[1] disclosure: {e}")))?,
+    )
+    .map_err(|e| AtomicEffectAbiError(format!("project output[1] disclosure: {e}")))?;
+
+    let effs_vec = out
+        .element(2)
+        .map_err(|e| AtomicEffectAbiError(format!("output[2] effects: {e}")))?
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| AtomicEffectAbiError(format!("effects vector: {e}")))?;
+    let mut effects = Vec::with_capacity(effs_vec.len());
+    for i in 0..effs_vec.len() {
+        effects.push(decode_scheme_atomic_effect_vector(
+            effs_vec
+                .element(i)
+                .map_err(|e| AtomicEffectAbiError(format!("effect[{i}]: {e}")))?,
+        )?);
+    }
+
+    let visible_tab_ids: Vec<String> = crate::scheme_types::project_rooted_scheme_object(
+        out.element(3)
+            .map_err(|e| AtomicEffectAbiError(format!("output[3] visible tabs: {e}")))?,
+    )
+    .map_err(|e| AtomicEffectAbiError(format!("project output[3] visible tabs: {e}")))?;
+
+    let detour_modes: Vec<String> = crate::scheme_types::project_rooted_scheme_object(
+        out.element(4)
+            .map_err(|e| AtomicEffectAbiError(format!("output[4] detours: {e}")))?,
+    )
+    .map_err(|e| AtomicEffectAbiError(format!("project output[4] detours: {e}")))?;
+
+    let active_defeater_counts: Vec<usize> = crate::scheme_types::project_rooted_scheme_object(
+        out.element(5)
+            .map_err(|e| AtomicEffectAbiError(format!("output[5] defeaters: {e}")))?,
+    )
+    .map_err(|e| AtomicEffectAbiError(format!("project output[5] defeaters: {e}")))?;
+
+    let ui_elements: Vec<crate::scheme_types::GerbilSchemeValue> =
+        crate::scheme_types::project_rooted_scheme_object(
+            out.element(6)
+                .map_err(|e| AtomicEffectAbiError(format!("output[6] ui elements: {e}")))?,
+        )
+        .map_err(|e| AtomicEffectAbiError(format!("project output[6] ui elements: {e}")))?;
+
+    Ok(SchemeFleetDispatchStep {
+        disclosure_level,
+        effects,
+        visible_tab_ids,
+        detour_modes,
+        active_defeater_counts,
+        ui_element_count: ui_elements.len(),
+    })
+}
+
+#[cfg(feature = "external-program")]
 fn decode_fleet_dispatch_output(
     out: &RootedSchemeCollection<'_>,
 ) -> Result<SchemeFleetDispatchStep, AtomicEffectAbiError> {

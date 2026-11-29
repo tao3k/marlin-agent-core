@@ -182,10 +182,10 @@
         local-keymap: (list
                         (.o key: "g" command: "cmd:org-agenda" label: "Refresh *Org Agenda*" exit: #t)
                         (.o key: "c" command: "cmd:org-capture" label: "Capture TODO to inbox.org" exit: #t)
-                        (.o key: "r" command: "cmd:org-roam-node-find" label: "Find Org-Roam node" exit: #t))
+                        (.o key: "d" command: "cmd:dired" label: "Open *Dired*" exit: #t))
         default-minor-modes: '(meow-normal-mode read-only-mode)
         modeline-segments: '(key-mode buffer-name major-mode workspace-path activity)
-        new-buffer-actions: '("cmd:org-capture" "cmd:org-roam-node-find")
+        new-buffer-actions: '("cmd:org-capture" "cmd:dired")
         enter-hooks: '()
         exit-hooks: '())
     (.o id: 'marlin-dashboard-mode
@@ -304,7 +304,8 @@
         display-action: 'reuse-window
         dedicated: #f
         local-keymap: (list
-                        (.o key: "g" command: "view:dired:view@." label: "Refresh *Dired*" exit: #t)
+                        (.o key: "g" command: "cmd:dired-refresh" label: "Refresh *Dired*" exit: #t)
+                        (.o key: "^" command: "cmd:dired-up" label: "Parent directory" exit: #t)
                         (.o key: "+" command: "prompt:Create Directory:|dired.mkdir " label: "Create directory" exit: #t)
                         (.o key: "n" command: "prompt:Create File:|dired.touch " label: "Create empty file" exit: #t))
         default-minor-modes: '(meow-normal-mode read-only-mode)
