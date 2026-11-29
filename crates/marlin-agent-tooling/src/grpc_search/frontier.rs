@@ -52,6 +52,7 @@ pub(super) struct SessionFrontierState {
     discovered_symbols: Vec<String>,
     seen_symbols: BTreeSet<String>,
     read_paths: BTreeSet<String>,
+    impact_layer_files: BTreeMap<String, String>,
     pub(super) read_ranges: HashMap<String, Vec<(usize, usize)>>,
     impact_ran: bool,
     dusa_worlds: Option<usize>,
@@ -75,6 +76,7 @@ impl SessionFrontierState {
             discovered_symbols: Vec::new(),
             seen_symbols: BTreeSet::new(),
             read_paths: BTreeSet::new(),
+            impact_layer_files: BTreeMap::new(),
             read_ranges: HashMap::new(),
             impact_ran: false,
             dusa_worlds: None,
@@ -166,6 +168,8 @@ impl SessionFrontierState {
         if res.mode == SearchDslExecutionMode::Choice && !res.choice_worlds.is_empty() {
             self.dusa_worlds = Some(res.choice_worlds.len());
         }
+        let is_impact_result = raw_query.contains("find-impact")
+            || res.rendered_text.contains("[DEFINITIONS]");
         let is_broad_truncated_symbols = raw_query.contains("find-symbols")
             && res
                 .rendered_text
@@ -173,6 +177,16 @@ impl SessionFrontierState {
                 .take(16)
                 .any(|l| l.trim() == "truncated: true");
         for row in &res.rows {
+            if is_impact_row(row) {
+                let is_prod = row.cells[1] == "prod";
+                let sym = row.cells[2].as_str();
+                let path = row.path.as_deref().unwrap_or(row.cells[3].as_str());
+                if is_prod {
+                    self.record_impact_prod_file(path);
+                    self.record_discovered_symbol(sym, Some(path));
+                }
+                continue;
+            }
             let path = row.path.as_deref();
             let sym = row.cells.first().map(String::as_str);
             if let Some(p) = path
@@ -184,11 +198,26 @@ impl SessionFrontierState {
                 self.record_discovered_symbol(s, path);
             }
         }
-        if res.rendered_text.contains("[DEFINITIONS]") {
+        if is_impact_result {
             self.impact_ran = true;
             ingest_affected_layers(&res.rendered_text, &mut self.covered_layers);
+            ingest_cross_ffi_paths(&res.rendered_text)
+                .into_iter()
+                .for_each(|path| self.record_impact_prod_file(&path));
         }
         newly_harvested
+    }
+
+    fn record_impact_prod_file(&mut self, path: &str) {
+        let Some(layer) = extract_path_layer(path) else {
+            return;
+        };
+        if layer.ends_with("/tests") {
+            return;
+        }
+        self.impact_layer_files
+            .entry(layer)
+            .or_insert_with(|| path.to_owned());
     }
 
     fn ingest_receipt(&mut self, receipt: &SearchEvidenceChainReceipt) -> usize {
@@ -351,7 +380,17 @@ impl SessionFrontierState {
             out.push(format!("workspace_search: (find-impact {arg} limit: 120)"));
         }
         out.extend(truncation_templates.iter().take(3).cloned());
-        let frontier_room = 4usize.saturating_sub(out.len());
+        if self.impact_ran {
+            let impact_room = 5usize.saturating_sub(out.len());
+            out.extend(
+                self.impact_layer_files
+                    .values()
+                    .filter(|path| !self.read_paths.contains(*path))
+                    .take(impact_room)
+                    .map(|path| format!("workspace_search: (read-file \"{path}\" signature-only?: #t)")),
+            );
+        }
+        let frontier_room = 5usize.saturating_sub(out.len());
         out.extend(open_frontiers.iter().take(frontier_room).map(|frontier| {
             format_open_frontier_template(
                 frontier,
@@ -367,6 +406,21 @@ impl SessionFrontierState {
         }
         out
     }
+}
+
+fn is_impact_row(row: &marlin_agent_search_engine::SearchDslStructuredRow) -> bool {
+    row.cells.len() == 5 && matches!(row.cells[1].as_str(), "prod" | "test")
+}
+
+fn ingest_cross_ffi_paths(rendered_text: &str) -> Vec<String> {
+    rendered_text
+        .lines()
+        .filter_map(|line| {
+            let after_at = line.split(" @ ").nth(1)?;
+            let path = after_at.split(":L").next()?.trim();
+            (!path.is_empty() && path.contains('/')).then(|| path.to_owned())
+        })
+        .collect()
 }
 
 fn ingest_affected_layers(rendered_text: &str, referenced_layers: &mut BTreeSet<String>) {

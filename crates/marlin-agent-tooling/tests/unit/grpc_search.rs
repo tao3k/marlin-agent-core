@@ -734,4 +734,164 @@ mod grpc_tests {
             "cold-session should have been the sole LRU-evicted entry"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tonic_grpc_find_impact_tracks_unread_affected_prod_layers_until_hydrated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine_dir = dir.path().join("crates/search-engine/src");
+        let tui_dir = dir.path().join("crates/tui/src");
+        let tests_dir = dir.path().join("crates/tui/tests");
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::create_dir_all(&tui_dir).unwrap();
+        std::fs::create_dir_all(&tests_dir).unwrap();
+        std::fs::write(
+            engine_dir.join("runner.rs"),
+            "pub struct TraceExecRequest { pub query: String }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tui_dir.join("linked_ui.rs"),
+            "pub fn run_tui_req(_r: TraceExecRequest) {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tests_dir.join("req_test.rs"),
+            "fn test_req(_r: TraceExecRequest) {}\n",
+        )
+        .unwrap();
+
+        let mut index =
+            WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
+        index.ingest_open_edb_facts(WorkspaceOpenEdbIngestBatch {
+            language_id: Some("rust".to_owned()),
+            provider_id: Some("test-rust".to_owned()),
+            entities: vec![
+                WorkspaceEdbEntityFact {
+                    entity_id: "e-req".to_owned(),
+                    file_id: 0,
+                    language: "rust".to_owned(),
+                    kind: "struct".to_owned(),
+                    language_kind: "struct_item".to_owned(),
+                    name: "TraceExecRequest".to_owned(),
+                    path: "crates/search-engine/src/runner.rs".to_owned(),
+                    line: 1,
+                    source: "test-rust".to_owned(),
+                    attrs: Vec::new(),
+                },
+                WorkspaceEdbEntityFact {
+                    entity_id: "e-tui".to_owned(),
+                    file_id: 0,
+                    language: "rust".to_owned(),
+                    kind: "function".to_owned(),
+                    language_kind: "function_item".to_owned(),
+                    name: "run_tui_req".to_owned(),
+                    path: "crates/tui/src/linked_ui.rs".to_owned(),
+                    line: 1,
+                    source: "test-rust".to_owned(),
+                    attrs: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        });
+
+        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+            name: ModelToolName::new("workspace_search").unwrap(),
+            description: "gRPC unified search".to_owned(),
+            capability: ModelToolCapability::Search,
+            parameters: vec![
+                ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
+                    .unwrap(),
+            ],
+            timeout_seconds: 15,
+            output_limit: 16384,
+        })
+        .unwrap();
+        let (rt, _ev) =
+            TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(8));
+        let service = SearchGatewayService::new(
+            Arc::new(RwLock::new(index)),
+            tool_schema_entries_from_declarations(std::slice::from_ref(&decl)),
+            test_session_runner(),
+            rt.context(),
+        );
+        let server = LoopbackSearchGrpcServer::spawn(service, &rt).expect("spawn loopback gRPC");
+        let mut client = server.client();
+
+        // Turn 1: `find-impact` discovers both `crates/search-engine` and `crates/tui` prod layers
+        // (and excludes `crates/tui/tests`) and emits deterministic unread `read-file` templates!
+        let t1 = client
+            .search_step(SearchStepRequest {
+                session_id: "impact-checklist".to_owned(),
+                tool_name: "workspace_search".to_owned(),
+                query: "(find-impact \"TraceExecRequest\" limit: 60)".to_owned(),
+                output_limit: 16384,
+            })
+            .await
+            .expect("find-impact SearchStep")
+            .into_inner();
+        let f1 = t1.frontier.expect("f1");
+        assert!(
+            f1.next_dag_templates
+                .iter()
+                .any(|t| t.contains("(read-file \"crates/search-engine/src/runner.rs\" signature-only?: #t)")),
+            "expected search-engine prod file in next_dag_templates: {:?}",
+            f1.next_dag_templates
+        );
+        assert!(
+            f1.next_dag_templates
+                .iter()
+                .any(|t| t.contains("(read-file \"crates/tui/src/linked_ui.rs\" signature-only?: #t)")),
+            "expected tui prod file in next_dag_templates: {:?}",
+            f1.next_dag_templates
+        );
+        assert!(
+            !f1.next_dag_templates.iter().any(|t| t.contains("req_test.rs")),
+            "test-only files must not pollute prod impact checklist: {:?}",
+            f1.next_dag_templates
+        );
+
+        // Turn 2: Read `runner.rs`; `linked_ui.rs` MUST remain surfaced until read!
+        let t2 = client
+            .search_step(SearchStepRequest {
+                session_id: "impact-checklist".to_owned(),
+                tool_name: "workspace_search".to_owned(),
+                query: "(read-file \"crates/search-engine/src/runner.rs\" signature-only?: #t)"
+                    .to_owned(),
+                output_limit: 16384,
+            })
+            .await
+            .expect("read runner.rs")
+            .into_inner();
+        let f2 = t2.frontier.expect("f2");
+        assert!(
+            !f2.next_dag_templates.iter().any(|t| t.contains("runner.rs")),
+            "already-read runner.rs must be removed from checklist: {:?}",
+            f2.next_dag_templates
+        );
+        assert!(
+            f2.next_dag_templates
+                .iter()
+                .any(|t| t.contains("(read-file \"crates/tui/src/linked_ui.rs\" signature-only?: #t)")),
+            "remaining unread tui prod file must persist in checklist: {:?}",
+            f2.next_dag_templates
+        );
+
+        // Turn 3: Read `linked_ui.rs`; checklist drains completely!
+        let t3 = client
+            .search_step(SearchStepRequest {
+                session_id: "impact-checklist".to_owned(),
+                tool_name: "workspace_search".to_owned(),
+                query: "(read-file \"crates/tui/src/linked_ui.rs\" signature-only?: #t)".to_owned(),
+                output_limit: 16384,
+            })
+            .await
+            .expect("read linked_ui.rs")
+            .into_inner();
+        let f3 = t3.frontier.expect("f3");
+        assert!(
+            f3.next_dag_templates.is_empty(),
+            "checklist should drain once all affected prod layers are hydrated: {:?}",
+            f3.next_dag_templates
+        );
+    }
 }
