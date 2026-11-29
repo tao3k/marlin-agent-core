@@ -25,3 +25,6 @@ mod scheme_host_client;
 #[cfg(feature = "ui-grpc")]
 #[path = "unit/ui_grpc.rs"]
 mod ui_grpc;
+#[cfg(feature = "ui-grpc")]
+#[path = "unit/sm41_mygo_host_confinement.rs"]
+mod sm41_mygo_host_confinement;

@@ -7,7 +7,9 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    env, fs,
+    env,
+    fs::{self, File},
+    io::Read,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
@@ -16,6 +18,7 @@ use std::{
     },
     time::Duration,
 };
+use tonic::transport::{Identity, ServerTlsConfig};
 
 use agent_semantic_search::{
     WorkspaceIndexConfig, WorkspaceSearchHit, WorkspaceSearchIndex, WorkspaceSearchQuery,
@@ -35,6 +38,260 @@ use weaver_llm::{AnthropicSettings, Client, Endpoint, Protocol};
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DEFAULT_HELM_MAX_HITS: usize = 64;
+const MAX_HOST_CONFIG_BYTES: u64 = 256 * 1024;
+const MIN_HOST_TIMEOUT_SECS: u64 = 1;
+const MAX_HOST_TIMEOUT_SECS: u64 = 600;
+const MAX_HOST_MODEL_ROUTES: usize = 64;
+const MAX_TLS_PEM_BYTES: u64 = 256 * 1024;
+const MAX_BRIDGE_CHUNK_DELAY_MS: u64 = 5_000;
+
+const AMBIENT_SYSTEM_ENVS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PWD",
+    "OLDPWD",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "IFS",
+    "ENV",
+    "BASH_ENV",
+    "PROMPT_COMMAND",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+];
+
+fn read_bounded_host_config(path: &Path) -> Result<String, String> {
+    if path.as_os_str().is_empty() {
+        return Err("host config path must not be empty".to_owned());
+    }
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot stat host config {}: {e}", path.display()))?;
+    if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+        return Err(format!(
+            "refuse symlinked or non-regular host config {}",
+            path.display()
+        ));
+    }
+    if lmeta.len() > MAX_HOST_CONFIG_BYTES {
+        return Err(format!(
+            "host config {} exceeds {MAX_HOST_CONFIG_BYTES} byte limit ({} bytes)",
+            path.display(),
+            lmeta.len()
+        ));
+    }
+    let file = File::open(path)
+        .map_err(|e| format!("cannot open host config {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot inspect host config {}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() > MAX_HOST_CONFIG_BYTES {
+        return Err(format!(
+            "host config {} is not a bounded regular file",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_HOST_CONFIG_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("cannot read host config {}: {e}", path.display()))?;
+    if buf.len() as u64 > MAX_HOST_CONFIG_BYTES {
+        return Err(format!(
+            "host config {} exceeded {MAX_HOST_CONFIG_BYTES} byte read ceiling",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| format!("host config {} is not valid UTF-8: {e}", path.display()))
+}
+
+fn validate_host_timeout_seconds(timeout_seconds: u64) -> Result<u64, String> {
+    if !(MIN_HOST_TIMEOUT_SECS..=MAX_HOST_TIMEOUT_SECS).contains(&timeout_seconds) {
+        return Err(format!(
+            "timeout_seconds={timeout_seconds} outside allowed range {MIN_HOST_TIMEOUT_SECS}..={MAX_HOST_TIMEOUT_SECS}"
+        ));
+    }
+    Ok(timeout_seconds)
+}
+
+fn validate_host_credential_env(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(format!("invalid credential_env {name:?}"));
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err("credential_env must not be empty".to_owned());
+    };
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(format!(
+            "credential_env {trimmed:?} contains invalid environment variable characters"
+        ));
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if AMBIENT_SYSTEM_ENVS.contains(&upper.as_str())
+        || upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || upper.starts_with("XDG_")
+        || upper.starts_with("SSH_")
+        || upper.starts_with("GIT_")
+        || upper.starts_with("LC_")
+    {
+        return Err(format!(
+            "credential_env {trimmed:?} refuses ambient OS/loader/SSH/Git variable"
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn validate_host_endpoint_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("invalid model endpoint {raw:?}"));
+    }
+    let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(format!(
+            "model endpoint {trimmed:?} must use https:// (or loopback http://)"
+        ));
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err(format!(
+            "model endpoint {trimmed:?} has invalid or userinfo-bearing authority"
+        ));
+    }
+    if is_https {
+        return Ok(());
+    }
+    let host = if let Some(bracket_end) = authority.strip_prefix('[').and_then(|s| s.find(']')) {
+        &authority[..=bracket_end + 1]
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        Ok(())
+    } else {
+        Err(format!(
+            "remote model endpoint {trimmed:?} must use https:// (cleartext http:// restricted to loopback)"
+        ))
+    }
+}
+
+fn read_bounded_pem_file(path: &Path, is_private_key: bool) -> Result<Vec<u8>, String> {
+    let label = if is_private_key {
+        "TLS private key"
+    } else {
+        "TLS certificate"
+    };
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot stat {label} {}: {e}", path.display()))?;
+    if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+        return Err(format!(
+            "refuse symlinked or non-regular {label} {}",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    if is_private_key {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = lmeta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{label} {} must have owner-only 0600 permissions, got mode 0o{mode:03o}",
+                path.display()
+            ));
+        }
+    }
+    if lmeta.len() > MAX_TLS_PEM_BYTES {
+        return Err(format!(
+            "{label} {} exceeds {MAX_TLS_PEM_BYTES} byte limit",
+            path.display()
+        ));
+    }
+    let file =
+        File::open(path).map_err(|e| format!("cannot open {label} {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot inspect {label} {}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() > MAX_TLS_PEM_BYTES {
+        return Err(format!(
+            "{label} {} is not a bounded regular file",
+            path.display()
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TLS_PEM_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {label} {}: {e}", path.display()))?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_TLS_PEM_BYTES {
+        return Err(format!(
+            "{label} {} is empty or exceeded {MAX_TLS_PEM_BYTES} byte read ceiling",
+            path.display()
+        ));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("{label} {} is not valid UTF-8 PEM", path.display()))?;
+    if !text.contains("-----BEGIN ") {
+        return Err(format!(
+            "{label} {} missing PEM header marker",
+            path.display()
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Loads paired TLS PEM identity fail-closed: half-configured cert/key env vars,
+/// symlinked/oversize PEM files, or group/world-readable private keys fail closed.
+pub fn load_bridge_tls_config(
+    cert_env: Option<&str>,
+    key_env: Option<&str>,
+) -> Result<Option<ServerTlsConfig>, String> {
+    let cert_path = cert_env.map(str::trim).filter(|s| !s.is_empty());
+    let key_path = key_env.map(str::trim).filter(|s| !s.is_empty());
+    match (cert_path, key_path) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(
+            "half-configured TLS refused: both MARLIN_BRIDGE_TLS_CERT and MARLIN_BRIDGE_TLS_KEY must be set"
+                .to_owned(),
+        ),
+        (Some(cert), Some(key)) => {
+            let cert_pem = read_bounded_pem_file(Path::new(cert), false)?;
+            let key_pem = read_bounded_pem_file(Path::new(key), true)?;
+            let identity = Identity::from_pem(cert_pem, key_pem);
+            Ok(Some(ServerTlsConfig::new().identity(identity)))
+        }
+    }
+}
+
+/// Parses `MARLIN_BRIDGE_CHUNK_DELAY_MS` with a strict upper bound to prevent
+/// indefinite stream stalls.
+pub fn parse_bounded_chunk_delay_ms(raw: Option<&str>) -> Result<Duration, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Duration::from_millis(5));
+    };
+    let delay_ms = trimmed
+        .parse::<u64>()
+        .map_err(|e| format!("invalid MARLIN_BRIDGE_CHUNK_DELAY_MS {trimmed:?}: {e}"))?;
+    if delay_ms > MAX_BRIDGE_CHUNK_DELAY_MS {
+        return Err(format!(
+            "MARLIN_BRIDGE_CHUNK_DELAY_MS={delay_ms} exceeds ceiling {MAX_BRIDGE_CHUNK_DELAY_MS}ms"
+        ));
+    }
+    Ok(Duration::from_millis(delay_ms))
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -202,9 +459,16 @@ pub fn load_live_gateway_from_env() -> Result<Option<ResolvedLiveGateway>, Strin
     let Some(path) = path else {
         return Ok(None);
     };
-    let raw = fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let raw = read_bounded_host_config(Path::new(&path))?;
     let cfg: HostModelConfig =
         toml::from_str(&raw).map_err(|e| format!("invalid TOML config {path}: {e}"))?;
+    validate_host_timeout_seconds(cfg.timeout_seconds)?;
+    if cfg.models.len() > MAX_HOST_MODEL_ROUTES {
+        return Err(format!(
+            "TOML config {path} declares {} model routes exceeding limit {MAX_HOST_MODEL_ROUTES}",
+            cfg.models.len()
+        ));
+    }
 
     let requested_alias = env::var("MARLIN_BRIDGE_MODEL_ALIAS")
         .ok()
@@ -276,6 +540,8 @@ fn build_route_entry(
     profile: &HostModelProfile,
     timeout_seconds: u64,
 ) -> Result<RouteEntry, String> {
+    let timeout_seconds = validate_host_timeout_seconds(timeout_seconds)?;
+    let cred_env_name = validate_host_credential_env(&profile.credential_env)?;
     let protocol = match profile.protocol {
         WireProtocol::OpenAi => Protocol::OpenAi,
         WireProtocol::OpenAiResponses => Protocol::OpenAiResponses,
@@ -294,13 +560,13 @@ fn build_route_entry(
             profile.provider
         )
     })?;
-    let credential = env::var(&profile.credential_env)
+    validate_host_endpoint_url(&resolved_url)?;
+    let credential = env::var(cred_env_name)
         .ok()
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| {
             format!(
-                "credential env {} is missing or empty",
-                profile.credential_env
+                "credential env {cred_env_name} is missing or empty"
             )
         })?;
     let identity = ModelEndpoint::new(profile.provider.clone(), resolved_model.clone());
@@ -447,7 +713,10 @@ impl super::bridge_framework::PackageBridge for WorkspaceHelmSearchBridge {
             query: query_text,
             ..Default::default()
         };
-        Ok(WorkspaceHelmSearchBridge::query(self, &req).unwrap_or_default())
+        match WorkspaceHelmSearchBridge::query(self, &req) {
+            Some(records) => Ok(records),
+            None => Err("workspace search index is warming up".to_owned()),
+        }
     }
 
     async fn fallback_query(

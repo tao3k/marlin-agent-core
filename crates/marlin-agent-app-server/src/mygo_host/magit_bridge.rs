@@ -12,7 +12,8 @@
 
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    fs,
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -36,6 +37,83 @@ use crate::wire::marlin::projection::v1::{
 
 const MAX_HUNK_PREVIEW_LINES: usize = 48;
 const MAGIT_SNAPSHOT_TTL: Duration = Duration::from_secs(3);
+const MAX_JOINT_AUDITS: usize = 512;
+
+fn confine_magit_subpath(
+    workspace_root: &Path,
+    target: &Path,
+    label: &str,
+) -> Result<PathBuf, String> {
+    let raw = target.to_string_lossy();
+    if raw.chars().any(char::is_control) {
+        return Err(format!("magit {label} contains forbidden control characters"));
+    }
+    let canon_root = fs::canonicalize(workspace_root).map_err(|err| {
+        format!(
+            "canonicalize magit workspace root {}: {err}",
+            workspace_root.display()
+        )
+    })?;
+    let candidate = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        canon_root.join(target)
+    };
+    let canon_target = fs::canonicalize(&candidate)
+        .map_err(|err| format!("resolve magit {label} {}: {err}", candidate.display()))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(format!(
+            "magit {label} {} escapes workspace root {}",
+            canon_target.display(),
+            canon_root.display()
+        ));
+    }
+    Ok(canon_target)
+}
+
+fn validate_magit_rel_path(raw: &str, cmd_name: &str) -> Result<String, String> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Err(format!("{cmd_name} requires a file path"));
+    }
+    if path.starts_with('-')
+        || path.starts_with('/')
+        || path == "~"
+        || path.starts_with("~/")
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{cmd_name} refuses flag-like, absolute, or control-bearing path {path:?}"
+        ));
+    }
+    if Path::new(path)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(format!(
+            "{cmd_name} refuses parent-directory traversal in path {path:?}"
+        ));
+    }
+    Ok(path.to_owned())
+}
+
+fn validate_magit_ref_arg(raw: &str, cmd_name: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(format!("{cmd_name} requires a non-empty ref/revision"));
+    }
+    if name.starts_with('-')
+        || name.chars().any(|c| c.is_control() || c.is_whitespace())
+        || name.contains("..")
+        || name.contains("@{")
+    {
+        return Err(format!(
+            "{cmd_name} refuses flag-like, whitespace, or malformed ref {name:?}"
+        ));
+    }
+    Ok(name.to_owned())
+}
 
 /// Thread-safe bridge hosting a workspace's `MagitEngine`, persistent RFC 0024
 /// Lambda Aitia gRPC client (`aitia.marlin.v1.AitiaSidecarGateway`), Human-AI
@@ -86,13 +164,19 @@ impl WorkspaceMagitBridge {
         repo_override: Option<&Path>,
         force_refresh: bool,
     ) -> Result<MagitSnapshot, String> {
-        let target_dir = repo_override.unwrap_or(&self.workspace_root).to_path_buf();
+        let confined_override = match repo_override {
+            Some(p) => Some(confine_magit_subpath(&self.workspace_root, p, "repo_override")?),
+            None => None,
+        };
+        let target_dir = confined_override
+            .clone()
+            .unwrap_or_else(|| self.workspace_root.clone());
         let bg_bridge = self.clone();
         self.snapshot_cache
             .get_or_load(
                 target_dir,
                 force_refresh,
-                || self.refresh_snapshot_for(repo_override),
+                || self.refresh_snapshot_for(confined_override.as_deref()),
                 move |dir| async move { bg_bridge.refresh_snapshot_for(Some(&dir)).await },
             )
             .await
@@ -140,14 +224,21 @@ impl WorkspaceMagitBridge {
         repo_override: Option<&Path>,
         vault_dir: Option<&Path>,
     ) -> Result<AitiaProgressiveReviewSnapshot, String> {
-        let target_dir = repo_override.unwrap_or(&self.workspace_root);
-        let engine = MagitEngine::discover(target_dir)
+        let confined_repo = match repo_override {
+            Some(p) => confine_magit_subpath(&self.workspace_root, p, "repo_override")?,
+            None => self.workspace_root.clone(),
+        };
+        let confined_vault = match vault_dir {
+            Some(p) => Some(confine_magit_subpath(&self.workspace_root, p, "vault_dir")?),
+            None => None,
+        };
+        let engine = MagitEngine::discover(&confined_repo)
             .await
             .map_err(|e| e.to_string())?;
         let req = AitiaStepReviewRequest {
             repo_dir: engine.repo_root().to_path_buf(),
             base_ref: "HEAD".to_owned(),
-            vault_dir: vault_dir.map(Path::to_path_buf),
+            vault_dir: confined_vault,
             ..Default::default()
         };
         let review = self.aitia_client.step_review(&req).await?;
@@ -165,12 +256,11 @@ impl WorkspaceMagitBridge {
         Ok(review)
     }
 
-    fn current_joint_audits(&self) -> Vec<MagitJointAuditRecord> {
+    fn current_joint_audits(&self) -> Result<Vec<MagitJointAuditRecord>, String> {
         self.joint_audits
             .read()
-            .ok()
             .map(|g| g.clone())
-            .unwrap_or_default()
+            .map_err(|_| "magit joint_audits lock poisoned".to_owned())
     }
 
     /// Computes a fresh authoritative `MagitSnapshot` from `jj` / Git fused with
@@ -185,8 +275,11 @@ impl WorkspaceMagitBridge {
         &self,
         repo_override: Option<&Path>,
     ) -> Result<MagitSnapshot, String> {
-        let target_dir = repo_override.unwrap_or(&self.workspace_root);
-        let engine = MagitEngine::discover(target_dir)
+        let target_dir = match repo_override {
+            Some(p) => confine_magit_subpath(&self.workspace_root, p, "repo_override")?,
+            None => self.workspace_root.clone(),
+        };
+        let engine = MagitEngine::discover(&target_dir)
             .await
             .map_err(|e| e.to_string())?;
         let rev = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
@@ -194,7 +287,7 @@ impl WorkspaceMagitBridge {
             .aitia_client
             .audit_diff_defense(engine.repo_root(), "HEAD")
             .await;
-        let joints = self.current_joint_audits();
+        let joints = self.current_joint_audits()?;
         let snap = engine
             .snapshot_with_evidence(rev, &aitia_report, &joints)
             .await
@@ -306,6 +399,10 @@ impl WorkspaceMagitBridge {
                         rationale: rationale.clone(),
                         context_digest: digest,
                     });
+                    if guard.len() > MAX_JOINT_AUDITS {
+                        let excess = guard.len() - MAX_JOINT_AUDITS;
+                        guard.drain(0..excess);
+                    }
                 }
             }
         }
@@ -963,30 +1060,18 @@ pub fn parse_magit_ui_command(raw: &str) -> Result<Option<MagitAction>, String> 
     }
 
     if let Some(arg) = cmd.strip_prefix("magit.stage ") {
-        let path = arg.trim();
-        if path.is_empty() {
-            return Err("magit.stage requires a file path".to_owned());
-        }
         return Ok(Some(MagitAction::StageFile {
-            path: path.to_owned(),
+            path: validate_magit_rel_path(arg, "magit.stage")?,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.unstage ") {
-        let path = arg.trim();
-        if path.is_empty() {
-            return Err("magit.unstage requires a file path".to_owned());
-        }
         return Ok(Some(MagitAction::UnstageFile {
-            path: path.to_owned(),
+            path: validate_magit_rel_path(arg, "magit.unstage")?,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.discard ") {
-        let path = arg.trim();
-        if path.is_empty() {
-            return Err("magit.discard requires a file path".to_owned());
-        }
         return Ok(Some(MagitAction::DiscardFile {
-            path: path.to_owned(),
+            path: validate_magit_rel_path(arg, "magit.discard")?,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.commit ") {
@@ -1039,50 +1124,30 @@ pub fn parse_magit_ui_command(raw: &str) -> Result<Option<MagitAction>, String> 
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.branch.create ") {
-        let name = arg.trim();
-        if name.is_empty() {
-            return Err("magit.branch.create requires a branch name".to_owned());
-        }
         return Ok(Some(MagitAction::CheckoutBranch {
-            name: name.to_owned(),
+            name: validate_magit_ref_arg(arg, "magit.branch.create")?,
             create: true,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.branch.delete ") {
-        let name = arg.trim();
-        if name.is_empty() {
-            return Err("magit.branch.delete requires a branch name".to_owned());
-        }
         return Ok(Some(MagitAction::DeleteBranch {
-            name: name.to_owned(),
+            name: validate_magit_ref_arg(arg, "magit.branch.delete")?,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.branch ") {
-        let name = arg.trim();
-        if name.is_empty() {
-            return Err("magit.branch requires a branch name".to_owned());
-        }
         return Ok(Some(MagitAction::CheckoutBranch {
-            name: name.to_owned(),
+            name: validate_magit_ref_arg(arg, "magit.branch")?,
             create: false,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.cherry-pick ") {
-        let rev = arg.trim();
-        if rev.is_empty() {
-            return Err("magit.cherry-pick requires a revision".to_owned());
-        }
         return Ok(Some(MagitAction::CherryPick {
-            rev: rev.to_owned(),
+            rev: validate_magit_ref_arg(arg, "magit.cherry-pick")?,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.revert ") {
-        let rev = arg.trim();
-        if rev.is_empty() {
-            return Err("magit.revert requires a revision".to_owned());
-        }
         return Ok(Some(MagitAction::RevertCommit {
-            rev: rev.to_owned(),
+            rev: validate_magit_ref_arg(arg, "magit.revert")?,
         }));
     }
     if let Some(arg) = cmd.strip_prefix("magit.audit.record ") {

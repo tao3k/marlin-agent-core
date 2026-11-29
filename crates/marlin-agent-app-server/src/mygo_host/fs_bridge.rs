@@ -15,10 +15,14 @@
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, HashMap},
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, Mutex, OnceLock},
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering as AtomicOrdering},
+    },
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -71,8 +75,13 @@ const MAX_SERVER_FILTER_RESULTS: usize = 256;
 const MAX_GREP_HITS: usize = 200;
 const MAX_IMENU_HITS: usize = 200;
 const MAX_READ_BYTES: usize = 256 * 1024;
+const MAX_RESIDENT_SEARCH_INDEXES: usize = 16;
+const MAX_GIT_LS_FILES_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BOOKMARK_STORE_BYTES: u64 = 256 * 1024;
 const PROJECT_INDEX_TTL: Duration = Duration::from_secs(5);
 const KNOWN_PROJECTS_TTL: Duration = Duration::from_secs(15);
+
+static BOOKMARK_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -121,13 +130,27 @@ fn resident_search_indexes() -> &'static Mutex<HashMap<PathBuf, Arc<WorkspaceSea
     RESIDENT_SEARCH_INDEXES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn insert_bounded_search_index(
+    guard: &mut HashMap<PathBuf, Arc<WorkspaceSearchIndex>>,
+    canon: PathBuf,
+    idx: Arc<WorkspaceSearchIndex>,
+) {
+    if !guard.contains_key(&canon)
+        && guard.len() >= MAX_RESIDENT_SEARCH_INDEXES
+        && let Some(evict_key) = guard.keys().next().cloned()
+    {
+        guard.remove(&evict_key);
+    }
+    guard.insert(canon, idx);
+}
+
 /// Registers an already-opened resident `WorkspaceSearchIndex` (e.g. from
 /// `WorkspaceHelmSearchBridge`) so Helm, `consult-ripgrep`, and `consult-imenu`
 /// share one zero-copy mmap + in-RAM Tantivy BM25 index with zero duplication.
 pub(crate) fn register_resident_search_index(root: PathBuf, idx: Arc<WorkspaceSearchIndex>) {
     let canon = canonical_or_self(&root);
     if let Ok(mut guard) = resident_search_indexes().lock() {
-        guard.insert(canon, idx);
+        insert_bounded_search_index(&mut guard, canon, idx);
     }
 }
 
@@ -145,7 +168,7 @@ fn load_or_open_search_index(root: &Path) -> Arc<WorkspaceSearchIndex> {
         WorkspaceIndexConfig::default(),
     ));
     if let Ok(mut guard) = resident_search_indexes().lock() {
-        guard.insert(canon, Arc::clone(&idx));
+        insert_bounded_search_index(&mut guard, canon, Arc::clone(&idx));
     }
     idx
 }
@@ -226,44 +249,77 @@ pub fn query_fs_records(
     None
 }
 
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
-
-fn resolve_path(raw: &str, default_root: &Path) -> PathBuf {
+fn confine_workspace_path(raw: &str, default_root: &Path) -> Result<PathBuf, String> {
+    let canon_root = fs::canonicalize(default_root).map_err(|err| {
+        format!(
+            "canonicalize workspace root {}: {err}",
+            default_root.display()
+        )
+    })?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return canonical_or_self(default_root);
+        return Ok(canon_root);
     }
-    if trimmed == "~" {
-        return canonical_or_self(&home_dir());
+    if trimmed.chars().any(char::is_control) {
+        return Err("workspace path contains forbidden control characters".to_owned());
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        return canonical_or_self(&home_dir().join(rest));
+    if trimmed == "~" || trimmed.starts_with("~/") {
+        return Err("workspace path refuses home-directory expansion outside workspace root".to_owned());
     }
-    let p = PathBuf::from(trimmed);
-    if p.is_absolute() {
-        canonical_or_self(&p)
+    if trimmed.contains('\\') {
+        return Err("workspace path refuses backslash separators".to_owned());
+    }
+    let p = Path::new(trimmed);
+    if !p.is_absolute()
+        && p.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    {
+        return Err(format!(
+            "workspace path {trimmed:?} refuses parent-directory traversal"
+        ));
+    }
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
     } else {
-        canonical_or_self(&default_root.join(p))
+        canon_root.join(p)
+    };
+    if let Ok(lmeta) = fs::symlink_metadata(&candidate)
+        && lmeta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "workspace path {} refuses symlink target",
+            candidate.display()
+        ));
     }
+    let canon_target = fs::canonicalize(&candidate)
+        .map_err(|err| format!("resolve workspace path {}: {err}", candidate.display()))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err(format!(
+            "workspace path {} escapes authorized root {}",
+            canon_target.display(),
+            canon_root.display()
+        ));
+    }
+    Ok(canon_target)
 }
 
 fn canonical_or_self(p: &Path) -> PathBuf {
     fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn discover_project_root(start: &Path) -> PathBuf {
+fn discover_project_root_within(start: &Path, boundary_root: &Path) -> PathBuf {
     let base = canonical_or_self(start);
+    let boundary = canonical_or_self(boundary_root);
     let mut cur = base.as_path();
     loop {
         if cur.join(".git").exists() || cur.join(".jj").is_dir() {
             return cur.to_path_buf();
         }
+        if cur == boundary.as_path() {
+            return base;
+        }
         match cur.parent() {
-            Some(p) if p != cur => cur = p,
+            Some(p) if p != cur && p.starts_with(&boundary) => cur = p,
             _ => return base,
         }
     }
@@ -295,24 +351,28 @@ fn list_directory_records(
     raw_dir: &str,
     default_root: &Path,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let dir = resolve_path(raw_dir, default_root);
+    let canon_root = fs::canonicalize(default_root).map_err(|err| {
+        format!(
+            "canonicalize workspace root {}: {err}",
+            default_root.display()
+        )
+    })?;
+    let dir = confine_workspace_path(raw_dir, default_root)?;
     let read_dir =
         fs::read_dir(&dir).map_err(|err| format!("read directory {}: {err}", dir.display()))?;
 
     let parent = dir
         .parent()
+        .filter(|p| p.starts_with(&canon_root))
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| dir.display().to_string());
-    let home = home_dir().display().to_string();
+        .unwrap_or_else(|| canon_root.display().to_string());
+    let root_str = canon_root.display().to_string();
 
     let mut meta_facets = HashMap::with_capacity(4);
     meta_facets.insert("dir".to_owned(), dir.display().to_string());
     meta_facets.insert("parent".to_owned(), parent);
-    meta_facets.insert("home".to_owned(), home);
-    meta_facets.insert(
-        "workspace_root".to_owned(),
-        default_root.display().to_string(),
-    );
+    meta_facets.insert("home".to_owned(), root_str.clone());
+    meta_facets.insert("workspace_root".to_owned(), root_str);
 
     let mut records = vec![GraphRecordView {
         record_id: "fs.meta".to_owned(),
@@ -331,23 +391,23 @@ fn list_directory_records(
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let path = entry.path();
-        let ft = entry.file_type().ok();
-        let is_dir = match ft {
-            Some(t) if t.is_dir() => true,
-            Some(t) if t.is_symlink() => fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false),
-            _ => false,
+        let Ok(ft) = entry.file_type() else {
+            continue;
         };
-        if is_dir {
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
             dirs.push((name, path));
-        } else {
-            let meta = entry.metadata().ok();
-            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            let mod_unix = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+        } else if ft.is_file() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let size = meta.len();
+            let mod_unix = match meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+                Some(d) => d.as_secs(),
+                None => 0,
+            };
             files.push((name, path, size, mod_unix));
         }
     }
@@ -398,34 +458,66 @@ fn list_directory_records(
     Ok(records)
 }
 
+fn capture_bounded_git_stdout(cmd: &mut Command, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut buf = Vec::with_capacity(4096);
+    let limit = (max_bytes as u64).saturating_add(1);
+    let read_res = stdout.by_ref().take(limit).read_to_end(&mut buf);
+    if buf.len() > max_bytes {
+        drop(child.kill());
+        drop(child.wait());
+        return None;
+    }
+    let status = child.wait().ok()?;
+    if read_res.is_err() || !status.success() {
+        return None;
+    }
+    Some(buf)
+}
+
 /// Fast VCS-native file enumeration (`git ls-files --cached --others --exclude-standard -z`)
-/// which reads Git's index directly without per-file `stat()` storms and respects `.gitignore`.
+/// executed with scrubbed environment and disabled repo-local command hooks
+/// (`core.fsmonitor=false`, `core.hooksPath=/dev/null`, `protocol.ext.allow=never`).
 fn scan_project_files_git(root: &Path) -> Option<Vec<IndexedProjectFile>> {
     if !root.join(".git").exists() {
         return None;
     }
-    let output = Command::new("git")
+    let safe_path = std::env::var_os("PATH")
+        .unwrap_or_else(|| std::ffi::OsString::from("/usr/bin:/bin:/opt/homebrew/bin"));
+    let mut cmd = Command::new("git");
+    cmd.env_clear()
+        .env("PATH", safe_path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(root)
         .args([
-            "-C",
-            root.to_str()?,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.ext.allow=never",
             "ls-files",
             "--cached",
             "--others",
             "--exclude-standard",
             "-z",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
+        ]);
+    let stdout = capture_bounded_git_stdout(&mut cmd, MAX_GIT_LS_FILES_BYTES)?;
     let root_prefix = {
         let s = root.to_string_lossy();
         let trimmed = s.trim_end_matches('/');
         format!("{trimmed}/")
     };
     let mut files = Vec::with_capacity(1024);
-    for raw in output.stdout.split(|&b| b == 0) {
+    for raw in stdout.split(|&b| b == 0) {
         if raw.is_empty() {
             continue;
         }
@@ -571,8 +663,8 @@ fn list_project_file_records(
     force_refresh: bool,
     filter_query: Option<&str>,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let base = resolve_path(raw_root, default_root);
-    let root = discover_project_root(&base);
+    let base = confine_workspace_path(raw_root, default_root)?;
+    let root = discover_project_root_within(&base, default_root);
     let indexed = load_or_refresh_project_index(&root, force_refresh);
 
     let mut meta_facets = HashMap::with_capacity(2);
@@ -626,8 +718,8 @@ fn grep_project_records(
     default_root: &Path,
     pattern: &str,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let base = resolve_path(raw_root, default_root);
-    let root = discover_project_root(&base);
+    let base = confine_workspace_path(raw_root, default_root)?;
+    let root = discover_project_root_within(&base, default_root);
 
     let mut meta_facets = HashMap::with_capacity(4);
     meta_facets.insert("root".to_owned(), root.display().to_string());
@@ -757,8 +849,8 @@ fn imenu_symbol_records(
     default_root: &Path,
     raw_query: &str,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let base = resolve_path(raw_root, default_root);
-    let root = discover_project_root(&base);
+    let base = confine_workspace_path(raw_root, default_root)?;
+    let root = discover_project_root_within(&base, default_root);
     let idx = load_or_open_search_index(&root);
     let parsed = ParsedHelmQuery::parse(raw_query);
 
@@ -884,28 +976,20 @@ fn scan_known_projects(anchor: &Path) -> Arc<Vec<DiscoveredProject>> {
         }
     };
 
-    let active_root = discover_project_root(anchor);
+    let active_root = discover_project_root_within(anchor, anchor);
     record_if_repo(&active_root);
 
-    // Inspect nested companion repos (e.g. `.data/marlin-ui`, `.data/marlin-mygo`, `packages/*`).
+    // Inspect nested companion repos inside `active_root` (e.g. `.data/*`, `packages/*`, `repos/*`).
     for nested in [".data", "packages", "repos"] {
         let sub = active_root.join(nested);
         if let Ok(rd) = fs::read_dir(&sub) {
             for entry in rd.flatten() {
-                if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if let Ok(ft) = entry.file_type()
+                    && ft.is_dir()
+                    && !ft.is_symlink()
+                {
                     record_if_repo(&entry.path());
                 }
-            }
-        }
-    }
-
-    // Inspect sibling repos in parent directory (e.g. `~/ghq/github.com/tao3k/*`).
-    if let Some(parent) = active_root.parent()
-        && let Ok(rd) = fs::read_dir(parent)
-    {
-        for entry in rd.flatten() {
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                record_if_repo(&entry.path());
             }
         }
     }
@@ -928,7 +1012,7 @@ fn list_known_project_records(
     default_root: &Path,
     force_refresh: bool,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let base = resolve_path(raw_root, default_root);
+    let base = confine_workspace_path(raw_root, default_root)?;
     let projects = discover_known_projects(&base, force_refresh);
     let mut records = Vec::with_capacity(projects.len());
     for proj in projects.iter() {
@@ -951,32 +1035,55 @@ fn list_known_project_records(
     Ok(records)
 }
 
+fn read_bounded_workspace_file(path: &Path, max_bytes: usize) -> Result<(Vec<u8>, u64, bool), String> {
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|err| format!("stat file {}: {err}", path.display()))?;
+    if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+        return Err(format!(
+            "refuse non-regular or symlink file {}",
+            path.display()
+        ));
+    }
+    let file = File::open(path).map_err(|err| format!("open file {}: {err}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("metadata file {}: {err}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("refuse non-regular file {}", path.display()));
+    }
+    let total_size = meta.len();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut bytes = Vec::with_capacity(usize::try_from(total_size.min(max_bytes as u64)).unwrap_or(max_bytes));
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("read file {}: {err}", path.display()))?;
+    let truncated = bytes.len() > max_bytes || total_size > max_bytes as u64;
+    if bytes.len() > max_bytes {
+        bytes.truncate(max_bytes);
+    }
+    Ok((bytes, total_size, truncated))
+}
+
 fn read_file_record(raw_path: &str, default_root: &Path) -> Result<Vec<GraphRecordView>, String> {
     if raw_path.is_empty() {
         return Err("fs:read requires a file path".to_owned());
     }
-    let abs = resolve_path(raw_path, default_root);
-    let bytes = fs::read(&abs).map_err(|err| format!("read file {}: {err}", abs.display()))?;
-    let total_size = bytes.len();
-    let truncated = total_size > MAX_READ_BYTES;
-    let slice = if truncated {
-        &bytes[..MAX_READ_BYTES]
-    } else {
-        &bytes[..]
-    };
-    let is_binary = slice.iter().take(4096).any(|&b| b == 0);
+    let abs = confine_workspace_path(raw_path, default_root)?;
+    let (bytes, total_size, truncated) = read_bounded_workspace_file(&abs, MAX_READ_BYTES)?;
+    let is_binary = bytes.iter().take(4096).any(|&b| b == 0);
     let content = if is_binary {
         format!(
             "[Binary file: {} ({}) — cannot render raw bytes as text]",
             abs.display(),
-            format_bytes(total_size as u64)
+            format_bytes(total_size)
         )
     } else {
-        String::from_utf8_lossy(slice).into_owned()
+        String::from_utf8_lossy(&bytes).into_owned()
     };
     let line_count = content.lines().count();
+    let canon_root = canonical_or_self(default_root);
     let rel = abs
-        .strip_prefix(default_root)
+        .strip_prefix(&canon_root)
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| abs.display().to_string());
 
@@ -997,7 +1104,7 @@ fn read_file_record(raw_path: &str, default_root: &Path) -> Result<Vec<GraphReco
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| rel.clone()),
-        summary: format!("{} · {} lines", format_bytes(total_size as u64), line_count),
+        summary: format!("{} · {} lines", format_bytes(total_size), line_count),
         source_path: Some(abs.display().to_string()),
         start_line: Some(1),
         end_line: Some(line_count as u32),
@@ -1038,25 +1145,112 @@ fn default_bookmarks_path() -> PathBuf {
         .join("emacs-bookmarks.toml")
 }
 
-fn load_bookmarks_envelope(store_path: &Path) -> BookmarkFileEnvelope {
-    fs::read_to_string(store_path)
-        .ok()
-        .and_then(|raw| toml::from_str::<BookmarkFileEnvelope>(&raw).ok())
-        .unwrap_or_default()
+fn verify_non_symlink_bookmark_path(store_path: &Path) -> Result<(), String> {
+    if let Some(parent) = store_path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(pmeta) = fs::symlink_metadata(parent)
+        && (pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir())
+    {
+        return Err(format!(
+            "refuse symlinked or non-directory bookmark parent {}",
+            parent.display()
+        ));
+    }
+    match fs::symlink_metadata(store_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => Err(format!(
+            "refuse symlinked or non-regular bookmark store {}",
+            store_path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("stat bookmark store {}: {err}", store_path.display())),
+    }
+}
+
+fn load_bookmarks_envelope(store_path: &Path) -> Result<BookmarkFileEnvelope, String> {
+    verify_non_symlink_bookmark_path(store_path)?;
+    let file = match File::open(store_path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(BookmarkFileEnvelope::default()),
+        Err(err) => return Err(format!("open bookmarks {}: {err}", store_path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("metadata bookmarks {}: {err}", store_path.display()))?;
+    if !meta.is_file() || meta.len() > MAX_BOOKMARK_STORE_BYTES {
+        return Err(format!(
+            "bookmark store {} exceeds size cap ({MAX_BOOKMARK_STORE_BYTES} bytes) or is not a regular file",
+            store_path.display()
+        ));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_BOOKMARK_STORE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|err| format!("read bookmarks {}: {err}", store_path.display()))?;
+    if raw.len() as u64 > MAX_BOOKMARK_STORE_BYTES {
+        return Err(format!(
+            "bookmark store {} exceeded {MAX_BOOKMARK_STORE_BYTES} byte read ceiling",
+            store_path.display()
+        ));
+    }
+    let text = String::from_utf8(raw)
+        .map_err(|err| format!("decode bookmarks UTF-8 {}: {err}", store_path.display()))?;
+    toml::from_str::<BookmarkFileEnvelope>(&text)
+        .map_err(|err| format!("parse bookmarks TOML {}: {err}", store_path.display()))
 }
 
 fn write_bookmarks_envelope(
     store_path: &Path,
     env: &BookmarkFileEnvelope,
 ) -> Result<(), String> {
-    if let Some(parent) = store_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create bookmark dir {}: {e}", parent.display()))?;
-    }
+    verify_non_symlink_bookmark_path(store_path)?;
+    let parent = store_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("bookmark store {} has no parent directory", store_path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("create bookmark dir {}: {e}", parent.display()))?;
+    verify_non_symlink_bookmark_path(store_path)?;
     let body = toml::to_string_pretty(env)
         .map_err(|e| format!("encode bookmarks TOML: {e}"))?;
-    fs::write(store_path, body)
-        .map_err(|e| format!("write bookmarks {}: {e}", store_path.display()))
+    let seq = BOOKMARK_TMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    let tmp_name = format!(
+        ".emacs-bookmarks.{}.{}.tmp",
+        std::process::id(),
+        seq
+    );
+    let tmp_path = parent.join(tmp_name);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut tmp_file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("create bookmark staging {}: {e}", tmp_path.display()))?;
+    if let Err(err) = tmp_file
+        .write_all(body.as_bytes())
+        .and_then(|()| tmp_file.sync_all())
+    {
+        drop(tmp_file);
+        drop(fs::remove_file(&tmp_path));
+        return Err(format!("write bookmark staging {}: {err}", tmp_path.display()));
+    }
+    drop(tmp_file);
+    if let Err(err) = verify_non_symlink_bookmark_path(store_path) {
+        drop(fs::remove_file(&tmp_path));
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, store_path) {
+        drop(fs::remove_file(&tmp_path));
+        return Err(format!("rename bookmarks {}: {err}", store_path.display()));
+    }
+    if let Ok(dir) = File::open(parent) {
+        drop(dir.sync_all());
+    }
+    Ok(())
 }
 
 fn bookmarks_to_records(env: &BookmarkFileEnvelope, default_root: &Path) -> Vec<GraphRecordView> {
@@ -1091,7 +1285,7 @@ fn list_bookmark_records(
     store_path: &Path,
     default_root: &Path,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let env = load_bookmarks_envelope(store_path);
+    let env = load_bookmarks_envelope(store_path)?;
     Ok(bookmarks_to_records(&env, default_root))
 }
 
@@ -1111,8 +1305,10 @@ fn set_bookmark_record(
     if name.is_empty() || raw_path.is_empty() {
         return Err("fs:bookmark-set expects `<name>|<path>|<line>`".to_owned());
     }
-    let abs = resolve_path(raw_path, default_root).display().to_string();
-    let mut env = load_bookmarks_envelope(store_path);
+    let abs = confine_workspace_path(raw_path, default_root)?
+        .display()
+        .to_string();
+    let mut env = load_bookmarks_envelope(store_path)?;
     env.bookmarks.retain(|b| b.name != name);
     env.bookmarks.insert(
         0,
@@ -1132,7 +1328,7 @@ fn delete_bookmark_record(
     name: &str,
     default_root: &Path,
 ) -> Result<Vec<GraphRecordView>, String> {
-    let mut env = load_bookmarks_envelope(store_path);
+    let mut env = load_bookmarks_envelope(store_path)?;
     env.bookmarks.retain(|b| b.name != name);
     write_bookmarks_envelope(store_path, &env)?;
     Ok(bookmarks_to_records(&env, default_root))

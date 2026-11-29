@@ -20,7 +20,7 @@ use super::config as mygo_host_config;
 
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env,
     io::{self, Write},
     sync::Arc,
     time::Duration,
@@ -64,7 +64,7 @@ use tokio::{net::TcpListener, sync::Mutex};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{
     Status,
-    transport::{Identity, Server, ServerTlsConfig, server::Router},
+    transport::{Server, server::Router},
 };
 
 const HOLD_AFTER_CHUNK1_PREFIX: &str = "[hold-after-chunk-1]";
@@ -507,17 +507,13 @@ pub async fn run_cli_with_host_ready(
         });
     }
 
+    let cert_env = env::var("MARLIN_BRIDGE_TLS_CERT").ok();
+    let key_env = env::var("MARLIN_BRIDGE_TLS_KEY").ok();
     let mut builder = Server::builder();
-    if let (Ok(cert_path), Ok(key_path)) = (
-        env::var("MARLIN_BRIDGE_TLS_CERT"),
-        env::var("MARLIN_BRIDGE_TLS_KEY"),
-    ) && !cert_path.trim().is_empty()
-        && !key_path.trim().is_empty()
+    if let Some(tls_cfg) =
+        mygo_host_config::load_bridge_tls_config(cert_env.as_deref(), key_env.as_deref())?
     {
-        let cert_pem = fs::read(cert_path)?;
-        let key_pem = fs::read(key_path)?;
-        let identity = Identity::from_pem(cert_pem, key_pem);
-        builder = builder.tls_config(ServerTlsConfig::new().identity(identity))?;
+        builder = builder.tls_config(tls_cfg)?;
     }
 
     #[cfg_attr(not(feature = "turso-host"), allow(unused_mut))]
@@ -525,11 +521,8 @@ pub async fn run_cli_with_host_ready(
     let mut cmd_router_handle: Option<tokio::task::JoinHandle<()>> = None;
 
     let router = if real_session {
-        let delay_ms = env::var("MARLIN_BRIDGE_CHUNK_DELAY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(5);
-        let chunk_delay = Duration::from_millis(delay_ms);
+        let delay_env = env::var("MARLIN_BRIDGE_CHUNK_DELAY_MS").ok();
+        let chunk_delay = mygo_host_config::parse_bounded_chunk_delay_ms(delay_env.as_deref())?;
         let (model_endpoint, active_gateway): (ModelEndpoint, Arc<dyn ModelStreamingGateway>) =
             match mygo_host_config::load_live_gateway_from_env() {
                 Ok(Some(live)) => {
