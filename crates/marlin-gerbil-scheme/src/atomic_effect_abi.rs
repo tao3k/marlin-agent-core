@@ -184,6 +184,7 @@ fn read_str(obj: RootedSchemeObject<'_>) -> Result<String, AtomicEffectAbiError>
         .map_err(|e| AtomicEffectAbiError(format!("decode utf-8 string: {e}")))
 }
 
+#[cfg(feature = "external-program")]
 fn read_opt_str(obj: RootedSchemeObject<'_>) -> Result<Option<String>, AtomicEffectAbiError> {
     match obj
         .as_ref()
@@ -258,6 +259,108 @@ fn fx<'vm>(
 }
 
 /// Decodes one Scheme-emitted rooted atomic-effect vector into `SchemeAtomicEffect`.
+#[cfg(not(feature = "external-program"))]
+pub fn decode_scheme_atomic_effect_vector(
+    obj: RootedSchemeObject<'_>,
+) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
+    use crate::scheme_types::GerbilSchemeValue;
+
+    let raw = GerbilSchemeValue::from_rooted_object(obj)
+        .map_err(|e| AtomicEffectAbiError(format!("project atomic effect vector: {e}")))?;
+    let GerbilSchemeValue::Vector(items) = raw else {
+        return Err(AtomicEffectAbiError(
+            "atomic effect must be vector".to_owned(),
+        ));
+    };
+    let text_slot = |idx: usize, label: &str| -> Result<String, AtomicEffectAbiError> {
+        match items.get(idx) {
+            Some(GerbilSchemeValue::Text(s)) => Ok(s.clone()),
+            _ => Err(AtomicEffectAbiError(format!("missing or invalid {label}"))),
+        }
+    };
+    let kind = text_slot(0, "effect kind")?;
+    let effect_id = text_slot(1, "effect id")?;
+    match kind.as_str() {
+        "cas-get" => Ok(SchemeAtomicEffect::CasGet {
+            effect_id,
+            key: text_slot(2, "cas-get key")?,
+        }),
+        "cas-put" => Ok(SchemeAtomicEffect::CasPut {
+            effect_id,
+            key: text_slot(2, "cas-put key")?,
+            bytes: text_slot(3, "cas-put payload")?.into_bytes(),
+        }),
+        "llm-complete" => {
+            let endpoint_raw = text_slot(2, "llm endpoint")?;
+            let (prov, model) = endpoint_raw
+                .split_once('/')
+                .unwrap_or(("openai", endpoint_raw.as_str()));
+            let Some(GerbilSchemeValue::Vector(msgs_vec)) = items.get(3) else {
+                return Err(AtomicEffectAbiError(
+                    "llm messages must be vector".to_owned(),
+                ));
+            };
+            let mut messages = Vec::with_capacity(msgs_vec.len());
+            for (i, pair) in msgs_vec.iter().enumerate() {
+                let GerbilSchemeValue::Vector(slots) = pair else {
+                    return Err(AtomicEffectAbiError(format!("message[{i}] must be vector")));
+                };
+                let (Some(GerbilSchemeValue::Text(role)), Some(GerbilSchemeValue::Text(body))) =
+                    (slots.first(), slots.get(1))
+                else {
+                    return Err(AtomicEffectAbiError(format!(
+                        "message[{i}] must be #(role body)"
+                    )));
+                };
+                messages.push(if role == "system" {
+                    system_gateway_message(body.clone())
+                } else {
+                    user_gateway_message(body.clone())
+                });
+            }
+            Ok(SchemeAtomicEffect::LlmComplete {
+                effect_id,
+                request: ModelGatewayRequest::new(ModelEndpoint::new(prov, model), messages),
+            })
+        }
+        "sandbox-run" => {
+            let program = text_slot(2, "sandbox program")?;
+            let Some(GerbilSchemeValue::Vector(args_vec)) = items.get(3) else {
+                return Err(AtomicEffectAbiError(
+                    "sandbox args must be vector".to_owned(),
+                ));
+            };
+            let mut args = Vec::with_capacity(args_vec.len());
+            for (i, slot) in args_vec.iter().enumerate() {
+                let GerbilSchemeValue::Text(arg) = slot else {
+                    return Err(AtomicEffectAbiError(format!(
+                        "sandbox arg[{i}] must be string"
+                    )));
+                };
+                args.push(arg.clone());
+            }
+            let cwd = match items.get(4) {
+                Some(GerbilSchemeValue::Text(s)) => Some(s.clone()),
+                Some(_) => None,
+                None => {
+                    return Err(AtomicEffectAbiError("missing sandbox cwd".to_owned()));
+                }
+            };
+            Ok(SchemeAtomicEffect::SandboxRun {
+                effect_id,
+                program,
+                args,
+                cwd,
+            })
+        }
+        other => Err(AtomicEffectAbiError(format!(
+            "unsupported atomic effect kind `{other}`"
+        ))),
+    }
+}
+
+/// Decodes one Scheme-emitted rooted atomic-effect vector into `SchemeAtomicEffect`.
+#[cfg(feature = "external-program")]
 pub fn decode_scheme_atomic_effect_vector(
     obj: RootedSchemeObject<'_>,
 ) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {

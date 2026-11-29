@@ -161,13 +161,14 @@ fn invoke_zero_arg_export<'rt>(
 /// Single-shot Phase-1 UI projection calling
 /// `:marlin-agent-core/ui-bridge/fast-surface#marlin-ui-fast-surface-bootstrap`
 /// over the in-process Gerbil VM (zero `orgize`/`markdown`/`dired` load) to project
-/// commands, dual keymap, Magit transients, modes, and Consult sources in ONE FFI call.
+/// commands, dual keymap, Magit transients, modes, and Consult sources in ONE FFI call,
+/// returning the warm in-VM Phase-2 bridge loader closure when present.
 #[cfg(not(feature = "external-program"))]
-pub fn project_scheme_ui_surface(
-    runtime: &GerbilRuntime,
+pub fn project_scheme_ui_surface_with_phase2_loader<'rt>(
+    runtime: &'rt GerbilRuntime,
     scheme_package_dir: &str,
-) -> Result<ProjectedSchemeUiSurface, String> {
-    use gerbil_scheme::CollectionKind;
+) -> Result<(ProjectedSchemeUiSurface, Option<RootedSchemeObject<'rt>>), String> {
+    use gerbil_scheme::{CollectionKind, RootedObjectBatch};
 
     let raw = invoke_zero_arg_export(
         runtime,
@@ -177,22 +178,34 @@ pub fn project_scheme_ui_surface(
     )?;
     let root = raw
         .into_collection(CollectionKind::Vector)
-        .map_err(|e| format!("fast-surface bootstrap expected 3-element vector: {e}"))?;
-    if root.len() != 3 {
+        .map_err(|e| format!("fast-surface bootstrap expected vector: {e}"))?;
+    let slot_count = root.len();
+    if slot_count != 3 && slot_count != 4 {
         return Err(format!(
-            "fast-surface bootstrap expected 3 slots, got {}",
-            root.len()
+            "fast-surface bootstrap expected 3 or 4 slots, got {slot_count}"
         ));
     }
-    let surface_obj = root
-        .element(0)
+    let mut batch = RootedObjectBatch::default();
+    root.copy_into(&mut batch)
+        .map_err(|e| format!("copy fast-surface vector into batch: {e}"))?;
+    let surface_obj = batch
+        .root_element(0)
         .map_err(|e| format!("fast-surface slot 0: {e}"))?;
-    let modes_obj = root
-        .element(1)
+    let modes_obj = batch
+        .root_element(1)
         .map_err(|e| format!("fast-surface slot 1: {e}"))?;
-    let consult_obj = root
-        .element(2)
+    let consult_obj = batch
+        .root_element(2)
         .map_err(|e| format!("fast-surface slot 2: {e}"))?;
+    let phase2_loader = if slot_count == 4 {
+        Some(
+            batch
+                .root_element(3)
+                .map_err(|e| format!("fast-surface slot 3: {e}"))?,
+        )
+    } else {
+        None
+    };
 
     let mut surface = decode_projected_surface_vector(surface_obj)?;
     if let Ok(records) = decode_modes_registry_vector(modes_obj) {
@@ -201,6 +214,16 @@ pub fn project_scheme_ui_surface(
     if let Ok(consult_records) = decode_consult_sources_vector(consult_obj) {
         surface.mode_records.extend(consult_records);
     }
+    Ok((surface, phase2_loader))
+}
+
+/// Convenience wrapper returning only the Phase-1 `ProjectedSchemeUiSurface`.
+#[cfg(not(feature = "external-program"))]
+pub fn project_scheme_ui_surface(
+    runtime: &GerbilRuntime,
+    scheme_package_dir: &str,
+) -> Result<ProjectedSchemeUiSurface, String> {
+    let (surface, _) = project_scheme_ui_surface_with_phase2_loader(runtime, scheme_package_dir)?;
     Ok(surface)
 }
 

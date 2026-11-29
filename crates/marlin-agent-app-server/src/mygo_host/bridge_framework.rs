@@ -21,7 +21,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -463,6 +463,10 @@ pub struct UnifiedSchemeBridge {
     workspace_root: PathBuf,
     backend: Arc<dyn SchemeBridgeBackend>,
     cache: SwrCache<String, Vec<GraphRecordView>>,
+    task_actors: Option<crate::TaskActorControlPlane>,
+    org_task_bindings:
+        Arc<Mutex<HashMap<marlin_agent_runtime::TaskActorId, (String, usize)>>>,
+    reverse_sync_started: Arc<AtomicBool>,
 }
 
 impl UnifiedSchemeBridge {
@@ -479,7 +483,17 @@ impl UnifiedSchemeBridge {
             workspace_root,
             backend,
             cache: shared_cache,
+            task_actors: None,
+            org_task_bindings: Arc::new(Mutex::new(HashMap::new())),
+            reverse_sync_started: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Attaches the live Session-free `TaskActorControlPlane` so `org.dispatch-task`
+    /// and `org.complete-task` synchronize real `TaskActor` lifecycles with `.org` files.
+    pub fn with_task_actors(mut self, task_actors: crate::TaskActorControlPlane) -> Self {
+        self.task_actors = Some(task_actors);
+        self
     }
 
     fn canonical_workspace_root(&self) -> Result<PathBuf, String> {
@@ -1059,6 +1073,249 @@ impl UnifiedSchemeBridge {
             _ => Err(format!("unsupported dired action: {action}")),
         }
     }
+
+    /// Synchronizes `org.dispatch-task` and `org.complete-task` with the mounted
+    /// Rust `TaskActorControlPlane`, turning `*Org Agenda*` into a live control
+    /// surface backed by `TaskActorRuntimeRegistry` & pinned-Index Workbench tabs,
+    /// and ensures the reverse watcher auto-syncs terminal actor states back to `.org`.
+    fn sync_org_task_actor(
+        &self,
+        action: &str,
+        write_target: &str,
+        extra: &str,
+        updated_org: &str,
+    ) -> Option<String> {
+        if self.namespace != "org" {
+            return None;
+        }
+        let cp = self.task_actors.as_ref()?;
+        if action != "dispatch-task" && action != "complete-task" {
+            return None;
+        }
+        let mut parts = extra.split('\t');
+        let line_num = parts
+            .next()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(1);
+        let arg1 = parts.next().map(str::trim).unwrap_or("");
+        let (headline_title, prop_task_id) =
+            extract_org_headline_and_task_id(updated_org, line_num);
+
+        match action {
+            "dispatch-task" => {
+                let raw_tid = if !prop_task_id.is_empty() {
+                    prop_task_id
+                } else if !arg1.is_empty() {
+                    arg1.to_owned()
+                } else {
+                    format!("task-L{line_num}")
+                };
+                let task_id = marlin_agent_runtime::TaskActorId::new(raw_tid.clone()).ok()?;
+                let title = if headline_title.is_empty() {
+                    raw_tid.clone()
+                } else {
+                    headline_title
+                };
+                let cursor = match cp.register_actor(crate::RegisterTaskActorRequest {
+                    task_id: task_id.clone(),
+                    title,
+                    scope_mode: marlin_agent_runtime::TaskActorScopeMode::Project,
+                }) {
+                    Ok(c) => c,
+                    Err(_) => cp.snapshot().actors.get(&task_id)?.cursor.clone(),
+                };
+                let seq = SCHEME_WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let req_id = marlin_agent_runtime::DispatchRequestId::new(format!(
+                    "org-dispatch-{raw_tid}-{seq}"
+                ))
+                .ok()?;
+                let envelope = marlin_agent_runtime::MarlinDispatchEnvelope {
+                    request_id: req_id,
+                    task_id: task_id.clone(),
+                    operation: marlin_agent_runtime::GraphDispatchOperation::ExecuteFrontier,
+                    fencing_epoch: cursor.fencing_epoch,
+                    scope_mode: cursor.scope_mode,
+                    join_node_id: None,
+                    substrate_target: marlin_agent_runtime::GraphSubstrateTarget::PureMemory,
+                };
+                match cp.admit_dispatch(envelope) {
+                    Ok(_) => {
+                        if let Ok(mut guard) = self.org_task_bindings.lock() {
+                            guard.insert(task_id.clone(), (write_target.to_owned(), line_num));
+                        }
+                        self.ensure_org_task_reverse_sync_watcher();
+                        let epoch = cp
+                            .snapshot()
+                            .actors
+                            .get(&task_id)
+                            .map(|r| r.cursor.fencing_epoch.value())
+                            .unwrap_or(cursor.fencing_epoch.value());
+                        Some(format!("[TaskActor {raw_tid} running epoch={epoch}]"))
+                    }
+                    Err(err) => Some(format!("[TaskActor {raw_tid} dispatch skipped: {err}]")),
+                }
+            }
+            "complete-task" => {
+                let raw_tid = if !prop_task_id.is_empty() {
+                    prop_task_id
+                } else {
+                    parts.next().map(str::trim).unwrap_or("").to_owned()
+                };
+                if raw_tid.is_empty() {
+                    return None;
+                }
+                let task_id = marlin_agent_runtime::TaskActorId::new(raw_tid.clone()).ok()?;
+                if let Ok(mut guard) = self.org_task_bindings.lock() {
+                    guard.remove(&task_id);
+                }
+                let cursor = cp.snapshot().actors.get(&task_id)?.cursor.clone();
+                let receipt_status = match arg1.to_ascii_lowercase().as_str() {
+                    "failed" | "aborted" | "error" => {
+                        marlin_agent_runtime::ExecutionReceiptStatus::Failed
+                    }
+                    _ => marlin_agent_runtime::ExecutionReceiptStatus::Settled,
+                };
+                let seq = SCHEME_WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let req_id = marlin_agent_runtime::DispatchRequestId::new(format!(
+                    "org-complete-{raw_tid}-{seq}"
+                ))
+                .ok()?;
+                let receipt = marlin_agent_runtime::MarlinExecutionReceipt {
+                    request_id: req_id,
+                    task_id,
+                    fencing_epoch: cursor.fencing_epoch,
+                    status: receipt_status,
+                };
+                match cp.reconcile_receipt(&receipt) {
+                    Ok(dec) => Some(format!(
+                        "[TaskActor {raw_tid} {:?} epoch={}]",
+                        dec.next_status,
+                        dec.next_epoch.value()
+                    )),
+                    Err(err) => Some(format!("[TaskActor {raw_tid} reconcile skipped: {err}]")),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Lazily spawns ONE background Tokio watcher on `TaskActorControlPlane::subscribe_workbench_tabs()`
+    /// so external `TaskActor` terminal transitions (`Settled` / `Failed` / `Aborted`) automatically
+    /// invoke `org.complete-task`, atomically update the linked `.org` file, and clear SWR cache.
+    fn ensure_org_task_reverse_sync_watcher(&self) {
+        let Some(cp) = self.task_actors.clone() else {
+            return;
+        };
+        if self
+            .reverse_sync_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.reverse_sync_started.store(false, Ordering::SeqCst);
+            return;
+        };
+        let bridge = self.clone();
+        let mut tabs_rx = cp.subscribe_workbench_tabs();
+        handle.spawn(async move {
+            while tabs_rx.changed().await.is_ok() {
+                let snap = cp.snapshot();
+                let mut completed: Vec<(marlin_agent_runtime::TaskActorId, String, usize, &'static str)> =
+                    Vec::new();
+                if let Ok(mut guard) = bridge.org_task_bindings.lock() {
+                    let terminal_keys: Vec<_> = guard
+                        .iter()
+                        .filter_map(|(tid, (path, line))| {
+                            let rec = snap.actors.get(tid)?;
+                            let st = match rec.cursor.status {
+                                marlin_agent_runtime::TaskActorStatus::Settled => "done",
+                                marlin_agent_runtime::TaskActorStatus::Failed => "failed",
+                                marlin_agent_runtime::TaskActorStatus::Aborted => "aborted",
+                                _ => return None,
+                            };
+                            Some((tid.clone(), path.clone(), *line, st))
+                        })
+                        .collect();
+                    for item in terminal_keys {
+                        guard.remove(&item.0);
+                        completed.push(item);
+                    }
+                }
+                for (_tid, org_path, line_num, status_str) in completed {
+                    let Ok(confined) = bridge.confine_scheme_workspace_path(&org_path) else {
+                        continue;
+                    };
+                    let Ok(bytes) = read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)
+                    else {
+                        continue;
+                    };
+                    let payload = String::from_utf8_lossy(&bytes).into_owned();
+                    let extra = format!("{line_num}\t{status_str}");
+                    if let Ok(res) = bridge
+                        .backend
+                        .dispatch_command("org", "complete-task", Some(&org_path), &extra, &payload)
+                        .await
+                        && res.ok
+                        && let Some(updated) =
+                            res.updated_content.as_deref().filter(|s| !s.is_empty())
+                    {
+                        let _ = bridge.write_workspace_file_atomic(&org_path, updated);
+                        bridge.cache.clear();
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Extracts the Org headline title at 1-based `target_line` and any `:TASK_ID:`
+/// property in the `:PROPERTIES:` drawer immediately following that headline.
+fn extract_org_headline_and_task_id(org_text: &str, target_line: usize) -> (String, String) {
+    let lines: Vec<&str> = org_text.lines().collect();
+    if target_line == 0 || target_line > lines.len() {
+        return (String::new(), String::new());
+    }
+    let idx = target_line - 1;
+    let raw_headline = lines[idx].trim_start_matches('*').trim();
+    let title = raw_headline
+        .split_whitespace()
+        .skip_while(|tok| {
+            matches!(
+                *tok,
+                "TODO" | "NEXT" | "IN_PROGRESS" | "WAITING" | "DONE" | "CANCELED"
+            ) || (tok.starts_with("[#") && tok.ends_with(']'))
+        })
+        .take_while(|tok| !(tok.starts_with(':') && tok.ends_with(':') && tok.len() > 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut task_id = String::new();
+    let mut in_drawer = false;
+    for &ln in &lines[(idx + 1)..] {
+        let trimmed = ln.trim();
+        if trimmed.starts_with('*') && trimmed.trim_start_matches('*').starts_with(' ') {
+            break;
+        }
+        if trimmed.eq_ignore_ascii_case(":PROPERTIES:") {
+            in_drawer = true;
+            continue;
+        }
+        if in_drawer {
+            if trimmed.eq_ignore_ascii_case(":END:") {
+                break;
+            }
+            if let Some(rest) = trimmed
+                .strip_prefix(":TASK_ID:")
+                .or_else(|| trimmed.strip_prefix(":task_id:"))
+            {
+                task_id = rest.trim().to_owned();
+                break;
+            }
+        }
+    }
+    (title, task_id)
 }
 
 #[tonic::async_trait]
@@ -1237,6 +1494,7 @@ impl PackageBridge for UnifiedSchemeBridge {
             .dispatch_command(&self.namespace, action, arg_opt, extra_str, &payload)
             .await?;
 
+        let mut summary = res.summary;
         if res.ok
             && let Some(updated) = res.updated_content.as_deref().filter(|s| !s.is_empty())
         {
@@ -1250,11 +1508,17 @@ impl PackageBridge for UnifiedSchemeBridge {
                 })?;
             self.write_workspace_file_atomic(write_target, updated)?;
             self.cache.clear();
+            if let Some(note) = self.sync_org_task_actor(action, write_target, extra_str, updated) {
+                if !summary.is_empty() {
+                    summary.push(' ');
+                }
+                summary.push_str(&note);
+            }
         }
 
         Ok(Some(BridgeCommandOutcome {
             ok: res.ok,
-            summary: res.summary,
+            summary,
             owner_id: self.owner_id.clone(),
             trajectory: None,
         }))
@@ -1480,16 +1744,31 @@ impl BridgeRegistry {
         workspace_root: PathBuf,
         backend: Arc<dyn SchemeBridgeBackend>,
     ) -> Vec<String> {
+        self.register_scheme_backend_with_task_actors(workspace_root, backend, None)
+    }
+
+    /// Dynamically wires EVERY namespace exported by a resident Gerbil Scheme
+    /// `SchemeBridgeBackend`, optionally binding the live `TaskActorControlPlane`
+    /// so `org.dispatch-task` / `org.complete-task` drive real `TaskActor` cursors.
+    pub fn register_scheme_backend_with_task_actors(
+        &self,
+        workspace_root: PathBuf,
+        backend: Arc<dyn SchemeBridgeBackend>,
+        task_actors: Option<crate::TaskActorControlPlane>,
+    ) -> Vec<String> {
         let shared_cache = SwrCache::new(SCHEME_BRIDGE_CACHE_TTL);
         let namespaces = backend.namespaces();
         for ns in &namespaces {
-            let bridge = Arc::new(UnifiedSchemeBridge::new(
+            let mut bridge = UnifiedSchemeBridge::new(
                 ns.clone(),
                 workspace_root.clone(),
                 Arc::clone(&backend),
                 shared_cache.clone(),
-            ));
-            self.register(bridge);
+            );
+            if let Some(cp) = task_actors.as_ref() {
+                bridge = bridge.with_task_actors(cp.clone());
+            }
+            self.register(Arc::new(bridge));
         }
         namespaces
     }
@@ -1680,5 +1959,166 @@ mod tests {
         // Unregistered namespace returns None cleanly
         assert!(reg.dispatch_query("unknown:foo").await.is_none());
         assert!(reg.dispatch_command("unknown.bar").await.expect("ok").is_none());
+    }
+
+    struct MockOrgTaskBackend;
+
+    impl SchemeBridgeBackend for MockOrgTaskBackend {
+        fn namespaces(&self) -> Vec<String> {
+            vec!["org".to_owned()]
+        }
+
+        fn dispatch_query(
+            &self,
+            _namespace: &str,
+            _verb: &str,
+            _arg: Option<&str>,
+            _payload: &str,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static>,
+        > {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn dispatch_command(
+            &self,
+            _namespace: &str,
+            action: &str,
+            arg: Option<&str>,
+            _extra: &str,
+            _payload: &str,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<SchemeCommandResult, String>> + Send + 'static>,
+        > {
+            let act = action.to_owned();
+            let target = arg.unwrap_or("roadmap.org").to_owned();
+            Box::pin(async move {
+                let updated = if act == "dispatch-task" {
+                    "#+title: Demo\n* IN_PROGRESS Ship N1\n:PROPERTIES:\n:TASK_ID: task-n1\n:WORKTREE: wt/task-n1\n:TASK_STATUS: running\n:END:\n"
+                } else {
+                    "#+title: Demo\n* DONE Ship N1\n:PROPERTIES:\n:TASK_ID: task-n1\n:WORKTREE: wt/task-n1\n:TASK_STATUS: done\n:END:\n"
+                };
+                Ok(SchemeCommandResult {
+                    ok: true,
+                    summary: format!("mock {act}"),
+                    updated_content: Some(updated.to_owned()),
+                    target_path: Some(target),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn org_dispatch_and_complete_sync_live_task_actor_control_plane() {
+        let dir = std::env::temp_dir().join(format!(
+            "marlin-org-task-sync-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("roadmap.org"), "#+title: Demo\n* TODO Ship N1\n").expect("write");
+
+        let cp = crate::TaskActorControlPlane::new();
+        let reg = BridgeRegistry::new();
+        reg.register_scheme_backend_with_task_actors(
+            dir.clone(),
+            Arc::new(MockOrgTaskBackend),
+            Some(cp.clone()),
+        );
+
+        let disp = reg
+            .dispatch_command("org.dispatch-task roadmap.org\t2\ttask-n1")
+            .await
+            .expect("ok")
+            .expect("handled");
+        assert!(disp.ok);
+        assert!(
+            disp.summary.contains("[TaskActor task-n1 running"),
+            "unexpected dispatch summary: {}",
+            disp.summary
+        );
+        let tid = marlin_agent_runtime::TaskActorId::new("task-n1").unwrap();
+        let snap1 = cp.snapshot();
+        assert_eq!(
+            snap1.actors.get(&tid).expect("registered").cursor.status,
+            marlin_agent_runtime::TaskActorStatus::Running
+        );
+
+        let comp = reg
+            .dispatch_command("org.complete-task roadmap.org\t2\tdone")
+            .await
+            .expect("ok")
+            .expect("handled");
+        assert!(comp.ok);
+        assert!(
+            comp.summary.contains("[TaskActor task-n1 Settled"),
+            "unexpected complete summary: {}",
+            comp.summary
+        );
+        let snap2 = cp.snapshot();
+        assert_eq!(
+            snap2.actors.get(&tid).expect("settled").cursor.status,
+            marlin_agent_runtime::TaskActorStatus::Settled
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn external_task_actor_settlement_auto_syncs_org_file_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "marlin-org-task-reverse-sync-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let org_file = dir.join("roadmap.org");
+        fs::write(&org_file, "#+title: Demo\n* TODO Ship Reverse\n").expect("write");
+
+        let cp = crate::TaskActorControlPlane::new();
+        let reg = BridgeRegistry::new();
+        reg.register_scheme_backend_with_task_actors(
+            dir.clone(),
+            Arc::new(MockOrgTaskBackend),
+            Some(cp.clone()),
+        );
+
+        let disp = reg
+            .dispatch_command("org.dispatch-task roadmap.org\t2\ttask-n1")
+            .await
+            .expect("ok")
+            .expect("handled");
+        assert!(disp.ok);
+
+        // External runtime settles the TaskActor without calling Org UI.
+        let tid = marlin_agent_runtime::TaskActorId::new("task-n1").unwrap();
+        let epoch = cp.snapshot().actors.get(&tid).unwrap().cursor.fencing_epoch;
+        cp.reconcile_receipt(&marlin_agent_runtime::MarlinExecutionReceipt {
+            request_id: marlin_agent_runtime::DispatchRequestId::new("ext-settle-1").unwrap(),
+            task_id: tid,
+            fencing_epoch: epoch,
+            status: marlin_agent_runtime::ExecutionReceiptStatus::Settled,
+        })
+        .expect("reconcile");
+
+        // Reverse watcher should auto-sync DONE + :TASK_STATUS: done back to disk.
+        let mut synced = false;
+        for _ in 0..40 {
+            if let Ok(text) = fs::read_to_string(&org_file)
+                && text.contains("* DONE Ship N1")
+                && text.contains(":TASK_STATUS: done")
+            {
+                synced = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            synced,
+            "expected external TaskActor settlement to auto-sync roadmap.org, got: {:?}",
+            fs::read_to_string(&org_file)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

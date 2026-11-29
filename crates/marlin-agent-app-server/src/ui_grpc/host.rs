@@ -281,7 +281,11 @@ impl MyGoBridgeHost {
         workspace_root: std::path::PathBuf,
         backend: Arc<dyn crate::mygo_host::SchemeBridgeBackend>,
     ) -> Vec<String> {
-        self.bridges.register_scheme_backend(workspace_root, backend)
+        self.bridges.register_scheme_backend_with_task_actors(
+            workspace_root,
+            backend,
+            Some(self.task_actors.clone()),
+        )
     }
 
     /// Access the unified `BridgeRegistry` (e.g. for telemetry or package inspection).

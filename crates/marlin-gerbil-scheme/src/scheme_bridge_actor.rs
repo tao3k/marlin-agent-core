@@ -454,6 +454,62 @@ impl<'rt> SchemeBridgeActor<'rt> {
         ))
     }
 
+    /// Warm Phase-2 bootstrap invoking the in-VM loader closure returned by
+    /// `project_scheme_ui_surface_with_phase2_loader` (`#(namespaces dispatch-proc command-proc)`),
+    /// eliminating a second `resolve_package_export` pass and duplicate UI projection decoding.
+    pub fn bootstrap_from_phase2_loader(
+        runtime: &'rt GerbilRuntime,
+        loader_proc: &RootedSchemeObject<'rt>,
+    ) -> Result<(Self, SchemeBridgeActorHandle), String> {
+        let dummy = GerbilSchemeValue::boolean(false)
+            .to_rooted_object(runtime)
+            .map_err(|e| format!("phase2 dummy: {e}"))?;
+        let boot_vec = runtime
+            .call_rooted(loader_proc, &dummy)
+            .map_err(|e| format!("call marlin-ui-load-bridge-phase2: {e}"))?
+            .into_collection(CollectionKind::Vector)
+            .map_err(|e| format!("phase2 loader result not vector: {e}"))?;
+        if boot_vec.len() != 3 {
+            return Err(format!(
+                "marlin-ui-load-bridge-phase2: expected 3 elements, got {}",
+                boot_vec.len()
+            ));
+        }
+        let mut boot_batch = RootedObjectBatch::default();
+        boot_vec
+            .copy_into(&mut boot_batch)
+            .map_err(|e| format!("copy phase2 vector into batch: {e}"))?;
+
+        let mut namespaces: Vec<String> = project_rooted_scheme_object(
+            boot_batch.root_element(0).map_err(|e| format!("phase2[0]: {e}"))?,
+        )
+        .map_err(|e| format!("project phase2 namespaces: {e}"))?;
+        namespaces.retain(|ns| !ns.is_empty());
+        namespaces.sort();
+
+        let dispatch_proc = boot_batch
+            .root_element(1)
+            .map_err(|e| format!("phase2[1]: {e}"))?;
+        let command_proc = boot_batch
+            .root_element(2)
+            .map_err(|e| format!("phase2[2]: {e}"))?;
+
+        let (tx, rx) = mpsc::sync_channel(MAX_BRIDGE_ACTOR_QUEUE);
+        let handle = SchemeBridgeActorHandle {
+            namespaces: Arc::new(namespaces),
+            tx,
+        };
+        Ok((
+            Self {
+                runtime,
+                dispatch_proc,
+                command_proc,
+                rx,
+            },
+            handle,
+        ))
+    }
+
     /// Runs the resident single-threaded Gambit dispatch loop until all handles
     /// are dropped (or process exit).
     pub fn run_loop(self) {
