@@ -15,8 +15,8 @@ use marlin_agent_protocol::{ModelToolCall, ModelToolName};
 use tempfile::TempDir;
 
 use crate::{
-    ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, ShellToolHandler,
-    TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolDeclarationRequest, ToolParameterName,
+    CapabilityToolDeclarationRequest, ModelToolDeclaration, ModelToolOutcome, ShellToolHandler,
+    TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolCapabilityId, ToolParameterName,
     ToolParameterSpec, ToolRuntime,
 };
 
@@ -67,10 +67,11 @@ fn worktree(path: &Path, state: &Path) -> (ProjectEnvrc, TokioAgentRuntime) {
 
 async fn execute(runtime: &TokioAgentRuntime, path: &Path) -> ModelToolOutcome {
     let name = ModelToolName::new("shell").unwrap();
-    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
-        name: name.clone(),
-        description: "Read the worktree environment".to_owned(),
-        capability: ModelToolCapability::Shell,
+    let declaration =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: name.clone(),
+            description: "Read the worktree environment".to_owned(),
+            capability_id: ToolCapabilityId::shell(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new("command").unwrap(), "")
                 .unwrap(),

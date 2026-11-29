@@ -5,7 +5,7 @@
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedSchemeObject, SchemeScalar,
 };
-use marlin_agent_runtime::ModelToolCapability;
+use marlin_agent_runtime::ToolCapabilityId;
 use marlin_agent_tooling::decode_tooling;
 use std::sync::{OnceLock, mpsc};
 
@@ -13,10 +13,10 @@ use std::sync::{OnceLock, mpsc};
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 #[cfg(feature = "grpc")]
 use marlin_agent_runtime::{
-    ModelToolCatalogError, ModelToolDeclaration, ModelToolGovernance, ModelToolHandler,
-    ModelToolOutcome, RuntimeContext, RuntimeFuture, TokioAgentRuntime,
-    TokioAgentRuntimeBuildRequest, ToolCapabilityId, ToolDeclarationRequest, ToolParameterName,
-    ToolParameterSpec, ToolRuntime, schema_digest_for_definition,
+    CapabilityToolDeclarationRequest, ModelToolCatalogError, ModelToolDeclaration,
+    ModelToolGovernance, ModelToolHandler, ModelToolOutcome, RuntimeContext, RuntimeFuture,
+    TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolParameterName, ToolParameterSpec,
+    ToolRuntime, schema_digest_for_definition,
 };
 #[cfg(feature = "grpc")]
 use marlin_agent_search_engine::{
@@ -257,8 +257,8 @@ fn native_projection_admits_only_unique_ask_declarations() {
         );
         let decoded = decode_tooling(vector(runtime, &[search_decl])).unwrap();
         assert_eq!(decoded.len(), 1);
-        assert_eq!(decoded[0].capability(), ModelToolCapability::Search);
-        assert_eq!(decoded[0].argument(), "query");
+        assert_eq!(decoded[0].capability_id(), &ToolCapabilityId::search());
+        assert_eq!(decoded[0].primary_argument(), Some("query"));
         assert_eq!(decoded[0].parameters().len(), 6);
         let schema = decoded[0].definition().parameters;
         assert_eq!(schema["required"], serde_json::json!(["query"]));
@@ -343,10 +343,10 @@ async fn grpc_search_gateway_executes_symbol_and_graph_queries_with_generation_e
         tmp.path(),
         WorkspaceIndexConfig::default(),
     )));
-    let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+    let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
         name: ModelToolName::new("workspace_search").unwrap(),
         description: "Resident search tool".into(),
-        capability: ModelToolCapability::Search,
+        capability_id: ToolCapabilityId::search(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                 .unwrap(),
@@ -572,10 +572,10 @@ async fn workspace_search_auto_syncs_disk_edits_across_grpc_gateway_and_offer_go
     .unwrap();
 
     let declarations = vec![
-        ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("bash").unwrap(),
             description: "bounded shell".into(),
-            capability: ModelToolCapability::Shell,
+            capability_id: ToolCapabilityId::shell(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("command").unwrap(), "")
                     .unwrap(),
@@ -584,10 +584,10 @@ async fn workspace_search_auto_syncs_disk_edits_across_grpc_gateway_and_offer_go
             output_limit: 4096,
         })
         .unwrap(),
-        ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "resident search".into(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),

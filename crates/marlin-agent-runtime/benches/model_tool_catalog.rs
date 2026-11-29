@@ -9,8 +9,9 @@ use std::{hint::black_box, sync::Arc, time::Duration};
 use criterion::{Criterion, criterion_group, criterion_main};
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 use marlin_agent_runtime::{
-    ModelToolCapability, ModelToolCatalog, ModelToolDeclaration, ModelToolOutcome, RuntimeContext,
-    RuntimeFuture, ToolDeclarationRequest, ToolParameterName, ToolParameterSpec, ToolRuntime,
+    CapabilityToolDeclarationRequest, ModelToolCatalog, ModelToolDeclaration, ModelToolOutcome,
+    RuntimeContext, RuntimeFuture, ToolCapabilityId, ToolParameterName, ToolParameterSpec,
+    ToolRuntime,
 };
 
 struct Handler;
@@ -33,10 +34,10 @@ fn admission(c: &mut Criterion) {
     let name = ModelToolName::new("read_workspace").unwrap();
     catalog
         .register(
-            ModelToolDeclaration::from_request(ToolDeclarationRequest {
+            ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
                 name: name.clone(),
                 description: "Read a bounded workspace fact".into(),
-                capability: ModelToolCapability::Shell,
+                capability_id: ToolCapabilityId::shell(),
                 parameters: vec![
                     ToolParameterSpec::required_string(
                         ToolParameterName::new("command").unwrap(),

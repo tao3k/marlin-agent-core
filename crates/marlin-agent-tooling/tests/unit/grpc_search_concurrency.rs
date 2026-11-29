@@ -12,8 +12,8 @@ mod grpc_concurrency_tests {
 
     use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
     use marlin_agent_runtime::{
-        ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, TokioAgentRuntime,
-        TokioAgentRuntimeBuildRequest, ToolDeclarationRequest, ToolParameterName,
+        CapabilityToolDeclarationRequest, ModelToolDeclaration, ModelToolOutcome,
+        TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolCapabilityId, ToolParameterName,
         ToolParameterSpec, ToolRuntime,
     };
     use marlin_agent_search_engine::{
@@ -178,10 +178,10 @@ mod grpc_concurrency_tests {
                 })
             });
 
-        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "Resident search".into(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),
@@ -377,10 +377,10 @@ mod grpc_concurrency_tests {
             }],
         });
 
-        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "Resident search".into(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),

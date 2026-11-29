@@ -11,8 +11,8 @@ use std::sync::{Arc, RwLock};
 
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 use marlin_agent_runtime::{
-    ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, TokioAgentRuntime,
-    TokioAgentRuntimeBuildRequest, ToolDeclarationRequest, ToolParameterName, ToolParameterSpec,
+    CapabilityToolDeclarationRequest, ModelToolDeclaration, ModelToolOutcome, TokioAgentRuntime,
+    TokioAgentRuntimeBuildRequest, ToolCapabilityId, ToolParameterName, ToolParameterSpec,
     ToolRuntime,
 };
 use marlin_agent_search_engine::{
@@ -92,10 +92,11 @@ async fn l0_exclude_path_prefix_outline_read_file_and_zero_hit_diagnostics() {
         edges: Vec::new(),
     });
 
-    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
-        name: ModelToolName::new("workspace_search").expect("name"),
-        description: "search".to_owned(),
-        capability: ModelToolCapability::Search,
+    let declaration =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("workspace_search").expect("name"),
+            description: "search".to_owned(),
+            capability_id: ToolCapabilityId::search(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new("query").expect("param"), "")
                 .expect("spec"),
@@ -709,10 +710,11 @@ async fn l0_read_file_crate_tests_filters_fixtures_scenarios_and_non_code_config
 
     let index =
         WorkspaceSearchIndex::build_with_config(tmp.path(), WorkspaceIndexConfig::default());
-    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
-        name: ModelToolName::new("workspace_search").expect("name"),
-        description: "search".to_owned(),
-        capability: ModelToolCapability::Search,
+    let declaration =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("workspace_search").expect("name"),
+            description: "search".to_owned(),
+            capability_id: ToolCapabilityId::search(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new("query").expect("param"), "")
                 .expect("spec"),
@@ -780,10 +782,11 @@ async fn l0_brute_search_emits_test_heavy_warning_with_production_retry_template
     }
 
     let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
-    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
-        name: ModelToolName::new("workspace_search").expect("name"),
-        description: "L0 test-heavy warning check".to_owned(),
-        capability: ModelToolCapability::Search,
+    let declaration =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("workspace_search").expect("name"),
+            description: "L0 test-heavy warning check".to_owned(),
+            capability_id: ToolCapabilityId::search(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                 .unwrap(),
@@ -889,10 +892,11 @@ async fn l0_read_file_signature_only_emits_body_drilldown_test_query_and_omitted
     .unwrap();
 
     let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
-    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
-        name: ModelToolName::new("workspace_search").expect("name"),
-        description: "L0 signature-only drilldown check".to_owned(),
-        capability: ModelToolCapability::Search,
+    let declaration =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("workspace_search").expect("name"),
+            description: "L0 signature-only drilldown check".to_owned(),
+            capability_id: ToolCapabilityId::search(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                 .unwrap(),

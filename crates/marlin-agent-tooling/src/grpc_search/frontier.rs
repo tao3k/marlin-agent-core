@@ -33,7 +33,10 @@ fn allocate_scheme_session_id(logical_id: &str) -> SearchDslSessionId {
     } else {
         format!("{prefix}-{seq}")
     };
-    SearchDslSessionId::new(label).expect("sanitized gRPC session id is valid")
+    match SearchDslSessionId::new(label) {
+        Ok(id) => id,
+        Err(_) => unreachable!("sanitized non-empty gRPC session id <= 64 bytes is valid"),
+    }
 }
 
 pub(super) struct SessionFrontierState {

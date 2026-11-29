@@ -548,9 +548,11 @@ impl SingleFlightQueryCache {
                         cache: self,
                         key: Some(key.clone()),
                     };
-                    let compute_fn = compute
-                        .take()
-                        .expect("single-flight leader computes at most once");
+                    let Some(compute_fn) = compute.take() else {
+                        return Err(
+                            "single-flight leader compute closure already consumed".to_owned(),
+                        );
+                    };
                     let outcome = compute_fn().await;
                     self.publish_leader_outcome(key, &outcome);
                     cleanup.key = None;

@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 use marlin_agent_runtime::{
-    CapabilityToolDeclarationRequest, ModelToolCapability, ModelToolCatalog,
-    ModelToolCatalogError, ModelToolDeclaration, ModelToolGovernance, ModelToolHandler,
-    ModelToolOutcome, RuntimeContext, RuntimeFuture, ShellCapabilityBinder, ShellToolHandler,
-    TokioAgentRuntime, ToolCapabilityId, ToolCapabilityRegistry, ToolDeclarationRequest,
-    ToolParameterName, ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType, ToolRuntime,
+    CapabilityToolDeclarationRequest, ModelToolCatalog, ModelToolCatalogError,
+    ModelToolDeclaration, ModelToolGovernance, ModelToolHandler, ModelToolOutcome, RuntimeContext,
+    RuntimeFuture, ShellCapabilityBinder, ShellToolHandler, TokioAgentRuntime, ToolCapabilityId,
+    ToolCapabilityRegistry, ToolParameterName, ToolParameterSpec, ToolParameterSpecRequest,
+    ToolParameterType, ToolRuntime,
 };
 
 struct Handler;
@@ -29,10 +29,10 @@ impl ToolRuntime for Handler {
 }
 
 fn shell_decl(name: &str, description: &str, arg: &str) -> ModelToolDeclaration {
-    ModelToolDeclaration::from_request(ToolDeclarationRequest {
+    ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
         name: ModelToolName::new(name).unwrap(),
         description: description.into(),
-        capability: ModelToolCapability::Shell,
+        capability_id: ToolCapabilityId::shell(),
         parameters: vec![
             ToolParameterSpec::required_string(ToolParameterName::new(arg).unwrap(), "").unwrap(),
         ],
@@ -211,10 +211,10 @@ fn offer_pins_sha256_schema_digests_and_refuses_b11_rug_pull_and_shadow_tools() 
 
 #[test]
 fn multi_parameter_declaration_synthesizes_typed_llm_json_schema_and_enforces_admits() {
-    let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+    let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
         name: ModelToolName::new("workspace_audit").unwrap(),
         description: "Multi-parameter typed audit tool".into(),
-        capability: ModelToolCapability::Search,
+        capability_id: ToolCapabilityId::search(),
         parameters: vec![
             ToolParameterSpec::required_string(
                 ToolParameterName::new("query").unwrap(),
@@ -267,7 +267,7 @@ fn multi_parameter_declaration_synthesizes_typed_llm_json_schema_and_enforces_ad
     })
     .unwrap();
 
-    assert_eq!(decl.argument(), "query");
+    assert_eq!(decl.primary_argument(), Some("query"));
     let def = decl.definition();
     assert_eq!(def.parameters["required"], serde_json::json!(["query"]));
     assert_eq!(def.parameters["additionalProperties"], serde_json::json!(false));

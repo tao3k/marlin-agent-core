@@ -8,8 +8,8 @@ mod grpc_tests {
 
     use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
     use marlin_agent_runtime::{
-        ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, TokioAgentRuntime,
-        TokioAgentRuntimeBuildRequest, ToolDeclarationRequest, ToolParameterName,
+        CapabilityToolDeclarationRequest, ModelToolDeclaration, ModelToolOutcome,
+        TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolCapabilityId, ToolParameterName,
         ToolParameterSpec, ToolRuntime,
     };
     use marlin_agent_search_engine::{
@@ -90,10 +90,10 @@ mod grpc_tests {
             ..Default::default()
         });
 
-        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "gRPC unified search".to_owned(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),
@@ -404,10 +404,10 @@ mod grpc_tests {
         )
         .unwrap();
 
-        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "gRPC unified search".to_owned(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),
@@ -602,10 +602,10 @@ mod grpc_tests {
             ..Default::default()
         });
 
-        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "gRPC unified search".to_owned(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),
@@ -794,10 +794,10 @@ mod grpc_tests {
             ..Default::default()
         });
 
-        let decl = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        let decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
             name: ModelToolName::new("workspace_search").unwrap(),
             description: "gRPC unified search".to_owned(),
-            capability: ModelToolCapability::Search,
+            capability_id: ToolCapabilityId::search(),
             parameters: vec![
                 ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
                     .unwrap(),
