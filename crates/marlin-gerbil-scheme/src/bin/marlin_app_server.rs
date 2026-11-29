@@ -71,9 +71,40 @@ fn run_scheme_vm_plane(
         .map_err(|err| format!("marlin-app-server: failed to initialize embedded Gerbil VM: {err}"))?;
     let _ = runtime.set_package_resolution_progress(PackageResolutionProgress::Quiet);
 
-    // Single-shot bootstrap resolves ONE Scheme export (`marlin-scheme-bridge-bootstrap`)
-    // to project authoritative UI surfaces (commands/keymap/transients/modes/consult)
-    // AND mount the resident unified SchemeBridge actor (`org`, `markdown`, `doc`, `emacs`, `roam`).
+    // Phase 1 (fast UI surface): load ONLY lightweight Emacs keymap/modes/core
+    // modules (zero orgize / dired / markdown) so Desktop/Mobile receive live
+    // SPC <-> C-x keymaps, Magit transients, and Major/Minor/Polymode registries
+    // immediately without waiting for heavy document engines.
+    match marlin_gerbil_scheme::scheme_ui_keymap::project_scheme_ui_surface(
+        &runtime,
+        scheme_dir_str,
+    ) {
+        Ok(fast_surface) => {
+            eprintln!(
+                "marlin-app-server: phase-1 fast UI surface online in {:.1}ms (commands={}, keymap={}, transients={}, mode_records={})",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                fast_surface.commands.len(),
+                fast_surface.keymap.len(),
+                fast_surface.transients.len(),
+                fast_surface.mode_records.len(),
+            );
+            host.set_scheme_mode_records(fast_surface.mode_records);
+            host.set_scheme_ui_surface(
+                fast_surface.commands,
+                fast_surface.keymap,
+                fast_surface.transients,
+            );
+        }
+        Err(err) => {
+            eprintln!(
+                "marlin-app-server: phase-1 fast UI surface skipped ({err}); proceeding to full SchemeBridge bootstrap"
+            );
+        }
+    }
+
+    // Phase 2 (resident SchemeBridge): resolve `marlin-scheme-bridge-bootstrap`
+    // to mount the full unified SchemeBridge actor (`dired`, `doc`, `emacs`,
+    // `markdown`, `org`) and refresh the authoritative UI surface.
     let ws_root = resolve_workspace_root()?;
     let (actor, handle, surface) =
         marlin_gerbil_scheme::scheme_bridge_actor::SchemeBridgeActor::bootstrap(

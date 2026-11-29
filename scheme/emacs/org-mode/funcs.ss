@@ -56,9 +56,15 @@
          (subtitle (str-join meta-parts "  ·  "))
          (cycle-act (string-append "bridge:org.cycle-todo " path "\t" line-str))
          (task-id (record-facet rec "task_id"))
+         (task-status (record-facet rec "task_status"))
          (sched-act (string-append "prompt:Schedule (YYYY-MM-DD):|org.schedule " path "\t" line-str " "))
          (dead-act (string-append "prompt:Deadline (YYYY-MM-DD):|org.deadline " path "\t" line-str " "))
          (tags-act (string-append "prompt:Set Tags (comma/colon):|org.set-tags " path "\t" line-str " "))
+         (dispatch-act (string-append "bridge:org.dispatch-task " path "\t" line-str))
+         (complete-act (string-append "bridge:org.complete-task " path "\t" line-str))
+         (task-lbl (if (string=? task-status "")
+                     (string-append "Task:" task-id)
+                     (string-append "Task:" task-id "·" task-status)))
          (open-act (string-append "open:" path ":" line-str)))
     (mygo-card
       (list
@@ -67,7 +73,12 @@
                   (list
                     (mygo-button todo cycle-act (org-todo-tone todo) #t)
                     (if (string=? prio "") #f (mygo-badge (string-append "[#" prio "]") "warning"))
-                    (if (string=? task-id "") #f (mygo-button (string-append "Task:" task-id) "cmd:task-tab-index" "success" #f))
+                    (if (string=? task-id "")
+                      (mygo-button "Dispatch" dispatch-act "accent" #f)
+                      (mygo-button task-lbl "cmd:task-tab-index" "success" #f))
+                    (if (or (string=? task-id "") (string=? (str-downcase todo) "done"))
+                      #f
+                      (mygo-button "Done" complete-act "success" #f))
                     (mygo-text title "normal" #t #f 13 subtitle #t open-act)
                     (mygo-button "Sched" sched-act "info" #f)
                     (mygo-button "Dead" dead-act "warning" #f)
@@ -175,6 +186,8 @@
     ((string=? action "set-tags") (org-cmd-set-tags arg extra payload))
     ((string=? action "save-source") (org-cmd-save-source arg extra payload))
     ((string=? action "write-results") (org-cmd-write-results arg extra payload))
+    ((string=? action "dispatch-task") (org-cmd-dispatch-task arg extra payload))
+    ((string=? action "complete-task") (org-cmd-complete-task arg extra payload))
     (else (make-bridge-command-vec #f (string-append "Unknown org command: " action) "" arg))))
 
 (def OrgBridgeModule

@@ -905,6 +905,160 @@ impl UnifiedSchemeBridge {
         }
         Ok(resolved)
     }
+
+    /// Confined workspace-root Dired filesystem mutation helper (`mkdir`, `touch`,
+    /// `rename`, `delete`). Refuses workspace root, `.git`, traversal, and symlinks;
+    /// `delete` removes only a regular file or an empty directory (fail-closed).
+    fn execute_confined_dired_command(&self, action: &str, rest: &str) -> Result<String, String> {
+        let ws_canon = self.canonical_workspace_root()?;
+        let guard_not_root_or_git = |p: &Path, label: &str| -> Result<(), String> {
+            if !p.starts_with(&ws_canon) || p == ws_canon {
+                return Err(format!("refusing dired.{action} on workspace root: {label}"));
+            }
+            if p.components()
+                .any(|c| matches!(c, Component::Normal(part) if part == ".git"))
+            {
+                return Err(format!("refusing dired.{action} inside .git: {label}"));
+            }
+            Ok(())
+        };
+
+        match action {
+            "mkdir" => {
+                let raw = rest.trim();
+                let confined = self.confine_scheme_workspace_path(raw)?;
+                guard_not_root_or_git(&confined, raw)?;
+                if let Ok(meta) = fs::symlink_metadata(&confined) {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!("refusing dired.mkdir over symlink: {raw}"));
+                    }
+                    if !meta.is_dir() {
+                        return Err(format!("dired.mkdir target exists as file: {raw}"));
+                    }
+                } else {
+                    fs::create_dir_all(&confined)
+                        .map_err(|e| format!("dired.mkdir {raw}: {e}"))?;
+                }
+                Ok(format!("Created directory {raw}"))
+            }
+            "touch" => {
+                let raw = rest.trim();
+                let confined = self.confine_scheme_workspace_path(raw)?;
+                guard_not_root_or_git(&confined, raw)?;
+                match fs::symlink_metadata(&confined) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!("refusing dired.touch over symlink: {raw}"));
+                    }
+                    Ok(meta) if meta.is_dir() => {
+                        return Err(format!("dired.touch target is a directory: {raw}"));
+                    }
+                    Ok(_) => return Ok(format!("Touched existing file {raw}")),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("lstat {raw}: {e}")),
+                }
+                let parent = confined
+                    .parent()
+                    .ok_or_else(|| format!("invalid dired.touch path: {raw}"))?;
+                if !parent.starts_with(&ws_canon) {
+                    return Err(format!("refusing dired.touch parent outside root: {raw}"));
+                }
+                if !parent.exists() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("create parent for {raw}: {e}"))?;
+                }
+                let parent_canon = fs::canonicalize(parent)
+                    .map_err(|e| format!("canonicalize parent for {raw}: {e}"))?;
+                if !parent_canon.starts_with(&ws_canon) {
+                    return Err(format!("refusing dired.touch canonical parent escape: {raw}"));
+                }
+                let fname = confined
+                    .file_name()
+                    .ok_or_else(|| format!("missing filename for dired.touch: {raw}"))?;
+                let target = parent_canon.join(fname);
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    opts.mode(0o600);
+                }
+                opts.open(&target)
+                    .map_err(|e| format!("dired.touch {raw}: {e}"))?;
+                Ok(format!("Created file {raw}"))
+            }
+            "rename" => {
+                let (src_raw, dst_raw) = if let Some((a, b)) = rest.split_once('\t') {
+                    (a.trim(), b.trim())
+                } else if let Some((a, b)) = rest.split_once(char::is_whitespace) {
+                    (a.trim(), b.trim())
+                } else {
+                    return Err("dired.rename requires `<src>\\t<dst>`".to_owned());
+                };
+                if src_raw.is_empty() || dst_raw.is_empty() {
+                    return Err("dired.rename requires non-empty `<src>` and `<dst>`".to_owned());
+                }
+                let src = self.confine_scheme_workspace_path(src_raw)?;
+                let dst = self.confine_scheme_workspace_path(dst_raw)?;
+                guard_not_root_or_git(&src, src_raw)?;
+                guard_not_root_or_git(&dst, dst_raw)?;
+                let src_meta = fs::symlink_metadata(&src)
+                    .map_err(|e| format!("dired.rename source {src_raw}: {e}"))?;
+                if src_meta.file_type().is_symlink() {
+                    return Err(format!("refusing dired.rename of symlink: {src_raw}"));
+                }
+                if let Ok(dst_meta) = fs::symlink_metadata(&dst) {
+                    if dst_meta.file_type().is_symlink() {
+                        return Err(format!("refusing dired.rename over symlink: {dst_raw}"));
+                    }
+                    return Err(format!("dired.rename destination already exists: {dst_raw}"));
+                }
+                let dst_parent = dst
+                    .parent()
+                    .ok_or_else(|| format!("invalid dired.rename destination: {dst_raw}"))?;
+                if !dst_parent.starts_with(&ws_canon) {
+                    return Err(format!("refusing dired.rename destination parent outside root: {dst_raw}"));
+                }
+                if !dst_parent.exists() {
+                    fs::create_dir_all(dst_parent)
+                        .map_err(|e| format!("create dir for {dst_raw}: {e}"))?;
+                }
+                let dst_parent_canon = fs::canonicalize(dst_parent)
+                    .map_err(|e| format!("canonicalize destination parent {dst_raw}: {e}"))?;
+                if !dst_parent_canon.starts_with(&ws_canon) {
+                    return Err(format!("refusing dired.rename canonical parent escape: {dst_raw}"));
+                }
+                let dst_name = dst
+                    .file_name()
+                    .ok_or_else(|| format!("missing filename for dired.rename: {dst_raw}"))?;
+                let resolved_dst = dst_parent_canon.join(dst_name);
+                fs::rename(&src, &resolved_dst)
+                    .map_err(|e| format!("dired.rename {src_raw} -> {dst_raw}: {e}"))?;
+                Ok(format!("Renamed {src_raw} -> {dst_raw}"))
+            }
+            "delete" => {
+                let raw = rest.trim();
+                let confined = self.confine_scheme_workspace_path(raw)?;
+                guard_not_root_or_git(&confined, raw)?;
+                let meta = fs::symlink_metadata(&confined)
+                    .map_err(|e| format!("dired.delete {raw}: {e}"))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("refusing dired.delete on symlink: {raw}"));
+                }
+                if meta.is_file() {
+                    fs::remove_file(&confined)
+                        .map_err(|e| format!("dired.delete file {raw}: {e}"))?;
+                    Ok(format!("Deleted file {raw}"))
+                } else if meta.is_dir() {
+                    fs::remove_dir(&confined).map_err(|e| {
+                        format!("dired.delete empty directory {raw} (non-empty dirs refused): {e}")
+                    })?;
+                    Ok(format!("Deleted directory {raw}"))
+                } else {
+                    Err(format!("refusing dired.delete on special file: {raw}"))
+                }
+            }
+            _ => Err(format!("unsupported dired action: {action}")),
+        }
+    }
 }
 
 #[tonic::async_trait]
@@ -979,6 +1133,24 @@ impl PackageBridge for UnifiedSchemeBridge {
             return Ok(None);
         }
         let rest = parts.next().unwrap_or("").trim();
+        // Governed workspace-confined Dired mutations:
+        //   - `dired.mkdir <rel>`
+        //   - `dired.touch <rel>`
+        //   - `dired.rename <src>\t<dst>`
+        //   - `dired.delete <rel>` (regular file or empty directory only — fail-closed)
+        if self.namespace == "dired"
+            && matches!(action, "mkdir" | "touch" | "rename" | "delete")
+        {
+            let summary = self.execute_confined_dired_command(action, rest)?;
+            self.cache.clear();
+            return Ok(Some(BridgeCommandOutcome {
+                ok: true,
+                summary,
+                owner_id: self.owner_id.clone(),
+                trajectory: None,
+            }));
+        }
+
         // Governed Org Babel execution: `org.babel-run <path>\t<block-name>\t<lang>\t<code>`
         // Confines `bpath` inside workspace_root before executing, runs inside scrubbed env
         // with strict 5s timeout & bounded 16KB concurrent pipe capture, then delegates to

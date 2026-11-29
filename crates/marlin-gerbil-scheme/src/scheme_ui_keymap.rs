@@ -158,24 +158,47 @@ fn invoke_zero_arg_export<'rt>(
         .map_err(|e| format!("call {export_symbol}: {e}"))
 }
 
-/// Call `:marlin-agent-core/emacs/magit/funcs#marlin-ui-magit-project-grpc-surface`
-/// over the in-process Gerbil VM and project into `marlin.ui.v1` protobuf types.
+/// Single-shot Phase-1 UI projection calling
+/// `:marlin-agent-core/ui-bridge/fast-surface#marlin-ui-fast-surface-bootstrap`
+/// over the in-process Gerbil VM (zero `orgize`/`markdown`/`dired` load) to project
+/// commands, dual keymap, Magit transients, modes, and Consult sources in ONE FFI call.
 #[cfg(not(feature = "external-program"))]
 pub fn project_scheme_ui_surface(
     runtime: &GerbilRuntime,
     scheme_package_dir: &str,
 ) -> Result<ProjectedSchemeUiSurface, String> {
+    use gerbil_scheme::CollectionKind;
+
     let raw = invoke_zero_arg_export(
         runtime,
         scheme_package_dir,
-        ":marlin-agent-core/emacs/magit/funcs",
-        "marlin-ui-magit-project-grpc-surface",
+        ":marlin-agent-core/ui-bridge/fast-surface",
+        "marlin-ui-fast-surface-bootstrap",
     )?;
-    let mut surface = decode_projected_surface_vector(raw)?;
-    if let Ok(records) = project_scheme_modes_records(runtime, scheme_package_dir) {
+    let root = raw
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| format!("fast-surface bootstrap expected 3-element vector: {e}"))?;
+    if root.len() != 3 {
+        return Err(format!(
+            "fast-surface bootstrap expected 3 slots, got {}",
+            root.len()
+        ));
+    }
+    let surface_obj = root
+        .element(0)
+        .map_err(|e| format!("fast-surface slot 0: {e}"))?;
+    let modes_obj = root
+        .element(1)
+        .map_err(|e| format!("fast-surface slot 1: {e}"))?;
+    let consult_obj = root
+        .element(2)
+        .map_err(|e| format!("fast-surface slot 2: {e}"))?;
+
+    let mut surface = decode_projected_surface_vector(surface_obj)?;
+    if let Ok(records) = decode_modes_registry_vector(modes_obj) {
         surface.mode_records = records;
     }
-    if let Ok(consult_records) = project_scheme_consult_sources(runtime, scheme_package_dir) {
+    if let Ok(consult_records) = decode_consult_sources_vector(consult_obj) {
         surface.mode_records.extend(consult_records);
     }
     Ok(surface)

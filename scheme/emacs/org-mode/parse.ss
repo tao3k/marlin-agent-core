@@ -377,7 +377,16 @@
                                                          (let ((k (safe-field field-of p "key")))
                                                            (and (string? k) (string=? (str-downcase k) "worktree")))))
                                                   records)))
-                                    (if wp (str-trim (or (safe-field field-of wp "value") "")) "")))))))
+                                    (if wp (str-trim (or (safe-field field-of wp "value") "")) "")))
+                            (cons "task_status"
+                                  (let ((sp (find (lambda (p)
+                                                    (and (equal? (.ref p 'kind) "node-property")
+                                                         (>= (.ref p 'start) (.ref r 'start))
+                                                         (<= (.ref p 'end) (.ref r 'end))
+                                                         (let ((k (safe-field field-of p "key")))
+                                                           (and (string? k) (string=? (str-downcase k) "task_status")))))
+                                                  records)))
+                                    (if sp (str-trim (or (safe-field field-of sp "value") "")) "")))))))
           (loop (cdr rem) (+ i 1) (cons rec acc)))))))
 
 (def (org-project-agenda path source)

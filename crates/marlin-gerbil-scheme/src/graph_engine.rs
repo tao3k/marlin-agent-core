@@ -330,8 +330,121 @@ fn detour_mode_symbol(mode: DetourMode) -> &'static str {
     }
 }
 
+#[cfg(not(feature = "external-program"))]
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SchemeFalseOrString {
+    Text(String),
+    Flag(bool),
+}
+
+#[cfg(not(feature = "external-program"))]
+impl SchemeFalseOrString {
+    fn into_optional_bounded(self, max_bytes: usize) -> Result<Option<String>, GraphEngineProjectionError> {
+        match self {
+            Self::Flag(false) => Ok(None),
+            Self::Flag(true) => Err(GraphEngineProjectionError::Invalid(
+                "expected #f or string value",
+            )),
+            Self::Text(s) if s.len() <= max_bytes => Ok(Some(s)),
+            Self::Text(_) => Err(GraphEngineProjectionError::Invalid(
+                "string exceeds byte limit",
+            )),
+        }
+    }
+}
+
+#[cfg(not(feature = "external-program"))]
+#[derive(serde::Deserialize)]
+struct RawDispatchVector(
+    u64,
+    bool,
+    String,
+    String,
+    String,
+    u64,
+    String,
+    SchemeFalseOrString,
+    String,
+    SchemeFalseOrString,
+);
+
+#[cfg(not(feature = "external-program"))]
+#[derive(serde::Deserialize)]
+struct RawReconcileVector(u64, bool, u64, String, String);
+
 /// Decodes the 10-slot rooted Scheme vector produced by `marlin_graph_engine_dispatch_vector`
 /// and passes admitted envelopes through Rust's fail-closed `admit_marlin_dispatch` gate.
+#[cfg(not(feature = "external-program"))]
+pub fn decode_graph_engine_dispatch_vector(
+    value: RootedSchemeObject<'_>,
+) -> Result<GraphEngineDispatchProjection, GraphEngineProjectionError> {
+    let RawDispatchVector(
+        version,
+        admitted,
+        request_id_raw,
+        task_id_raw,
+        op_sym,
+        epoch_raw,
+        scope_sym,
+        join_raw,
+        substrate_sym,
+        reason_raw,
+    ) = crate::scheme_types::project_rooted_scheme_object(value)
+        .map_err(|_| GraphEngineProjectionError::Invalid("dispatch vector projection failed"))?;
+    if version != u64::from(MARLIN_GRAPH_ENGINE_ABI_VERSION) {
+        return Err(GraphEngineProjectionError::Invalid(
+            "unsupported graph-engine ABI version",
+        ));
+    }
+    if request_id_raw.len() > MAX_IDENTIFIER_BYTES || task_id_raw.len() > MAX_IDENTIFIER_BYTES {
+        return Err(GraphEngineProjectionError::Invalid(
+            "string exceeds byte limit",
+        ));
+    }
+    let join_raw = join_raw.into_optional_bounded(MAX_IDENTIFIER_BYTES)?;
+    let reason_raw = reason_raw.into_optional_bounded(MAX_REASON_BYTES)?;
+
+    if !admitted {
+        return Ok(GraphEngineDispatchProjection::Rejected {
+            reason: reason_raw.unwrap_or_else(|| "dispatch-rejected".to_owned()),
+        });
+    }
+
+    let request_id = DispatchRequestId::new(request_id_raw)
+        .map_err(|_| GraphEngineProjectionError::Invalid("empty request_id"))?;
+    let task_id = TaskActorId::new(task_id_raw)
+        .map_err(|_| GraphEngineProjectionError::Invalid("empty task_id"))?;
+    let operation = parse_operation(&op_sym)?;
+    let fencing_epoch =
+        FencingEpoch::new(epoch_raw).map_err(GraphEngineProjectionError::DispatchGate)?;
+    let scope_mode = parse_scope_mode(&scope_sym)?;
+    let join_node_id = match join_raw {
+        Some(raw) => Some(
+            GraphConvergenceNodeId::new(raw)
+                .map_err(|_| GraphEngineProjectionError::Invalid("empty join_node_id"))?,
+        ),
+        None => None,
+    };
+    let substrate_target = parse_substrate(&substrate_sym)?;
+
+    let envelope = MarlinDispatchEnvelope {
+        request_id,
+        task_id,
+        operation,
+        fencing_epoch,
+        scope_mode,
+        join_node_id,
+        substrate_target,
+    };
+    let admitted_witness =
+        admit_marlin_dispatch(envelope).map_err(GraphEngineProjectionError::DispatchGate)?;
+    Ok(GraphEngineDispatchProjection::Admitted(admitted_witness))
+}
+
+/// Decodes the 10-slot rooted Scheme vector produced by `marlin_graph_engine_dispatch_vector`
+/// and passes admitted envelopes through Rust's fail-closed `admit_marlin_dispatch` gate.
+#[cfg(feature = "external-program")]
 pub fn decode_graph_engine_dispatch_vector(
     value: RootedSchemeObject<'_>,
 ) -> Result<GraphEngineDispatchProjection, GraphEngineProjectionError> {
@@ -395,6 +508,33 @@ pub fn decode_graph_engine_dispatch_vector(
 }
 
 /// Decodes the 5-slot rooted Scheme vector produced by `marlin_graph_engine_reconcile_receipt_vector`.
+#[cfg(not(feature = "external-program"))]
+pub fn decode_graph_engine_reconcile_vector(
+    value: RootedSchemeObject<'_>,
+) -> Result<ReceiptReconciliationDecision, GraphEngineProjectionError> {
+    let RawReconcileVector(version, accepted, epoch_raw, status_sym, reason_sym) =
+        crate::scheme_types::project_rooted_scheme_object(value)
+            .map_err(|_| GraphEngineProjectionError::Invalid("reconcile vector projection failed"))?;
+    if version != u64::from(MARLIN_GRAPH_ENGINE_ABI_VERSION) {
+        return Err(GraphEngineProjectionError::Invalid(
+            "unsupported graph-engine ABI version",
+        ));
+    }
+    let next_epoch =
+        FencingEpoch::new(epoch_raw).map_err(GraphEngineProjectionError::DispatchGate)?;
+    let next_status = parse_actor_status(&status_sym)?;
+    let reason = parse_reconcile_reason(&reason_sym)?;
+
+    Ok(ReceiptReconciliationDecision {
+        accepted,
+        next_epoch,
+        next_status,
+        reason,
+    })
+}
+
+/// Decodes the 5-slot rooted Scheme vector produced by `marlin_graph_engine_reconcile_receipt_vector`.
+#[cfg(feature = "external-program")]
 pub fn decode_graph_engine_reconcile_vector(
     value: RootedSchemeObject<'_>,
 ) -> Result<ReceiptReconciliationDecision, GraphEngineProjectionError> {

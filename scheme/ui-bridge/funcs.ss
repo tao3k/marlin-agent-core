@@ -12,6 +12,7 @@
         (only-in "../emacs/magit/funcs.ss" marlin-ui-magit-project-grpc-surface)
         (only-in "../emacs/modes/funcs.ss" marlin-modes-project-grpc-registry)
         (only-in "../emacs/core/funcs.ss" marlin-emacs-project-consult-sources)
+        (only-in "./fast-surface.ss" marlin-ui-fast-surface-bootstrap)
         (only-in "../emacs/core/bridge.ss" EmacsBridgeModule)
         (only-in "../emacs/org-mode/funcs.ss" OrgBridgeModule)
         (only-in "../emacs/markdown/funcs.ss" MarkdownBridgeModule)

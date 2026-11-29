@@ -13,6 +13,7 @@
     ((SPC x) (M-x))
     ((SPC SPC) (M-x))
     ((SPC f f) (C-x C-f))
+    ((SPC f d) (C-x d))
     ((SPC f p) (C-c p f))
     ((SPC f r) (C-x C-r))
     ((SPC p f) (C-c p f))
@@ -133,6 +134,7 @@
     ((C-h l) view-lossage "View recent keystrokes and command log")
     ;; Native Emacs ctl-x-map (C-x): files, buffers, windows, popups, tab-bar workspaces, zen, quit
     ((C-x C-f) find-file "Find file (Vertico directory)")
+    ((C-x d) dired "Open workspace *Dired* directory browser")
     ((C-x C-r) recentf-open-files "Open recent file")
     ((C-x b) switch-buffer "Switch buffer")
     ((C-x #\4 b) switch-to-buffer-other-window "Switch buffer in other window")

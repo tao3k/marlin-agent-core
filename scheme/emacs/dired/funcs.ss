@@ -4,7 +4,8 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 ;;; Pure Scheme `*Dired*` workspace directory browser (`dired:view`, `dired:picker`)
-;;; authored declaratively via `mygo-view.ss` — zero Go buffer code required!
+;;; authored declaratively via `mygo-view.ss` with confined write actions
+;;; (`dired.mkdir`, `dired.touch`, `dired.rename`, `dired.delete`) — zero Go buffer code!
 
 (import (only-in :clan/poo/object .o)
         (only-in :std/list/list filter)
@@ -26,6 +27,12 @@
           ((char=? (string-ref clean i) #\/)
            (if (= i 0) "." (substring clean 0 i)))
           (else (loop (- i 1))))))))
+
+(def (dired-join-prefix dir)
+  (let ((d (str-trim dir)))
+    (if (or (string=? d "") (string=? d "."))
+      ""
+      (string-append d "/"))))
 
 ;; Parse `kind\trel_path\tsize_bytes` lines delivered by Rust's workspace-confined
 ;; directory listing payload for `dired:*` queries.
@@ -55,6 +62,8 @@
          (act (if is-dir?
                 (string-append "view:dired:view@" rel)
                 (string-append "open:" rel ":1")))
+         (ren-act (string-append "prompt:Rename " rel " to (rel path):|dired.rename " rel "\t"))
+         (del-act (string-append "bridge:dired.delete " rel))
          (sub (if is-dir? "directory" (string-append sz " bytes"))))
     (mygo-card
       (list
@@ -62,15 +71,20 @@
           (list
             (mygo-badge badge-lbl badge-tone)
             (mygo-text rel "normal" is-dir? #t 13 sub #t act)
-            (mygo-button (if is-dir? "Enter" "Open") act (if is-dir? "info" "accent") #f))
-          10 0 #t)))))
+            (mygo-button (if is-dir? "Enter" "Open") act (if is-dir? "info" "accent") #f)
+            (mygo-button "Rename" ren-act "muted" #f)
+            (mygo-button "Del" del-act "danger" #f))
+          8 0 #t)))))
 
 (def (dired-project-view arg payload)
   (let* ((dir (let ((a (str-trim arg))) (if (string=? a "") "." a)))
          (parent (dired-parent-dir dir))
+         (pfx (dired-join-prefix dir))
          (entries (parse-dired-entries payload))
          (dirs (filter (lambda (e) (string=? (car e) "dir")) entries))
          (files (filter (lambda (e) (not (string=? (car e) "dir"))) entries))
+         (mkdir-act (string-append "prompt:Create Directory (under " dir "):|dired.mkdir " pfx))
+         (touch-act (string-append "prompt:Create File (under " dir "):|dired.touch " pfx))
          (header
            (mygo-header
              (list
@@ -80,8 +94,10 @@
                (if (string=? dir ".")
                  (mygo-badge "ROOT" "muted")
                  (mygo-button ".. Up" (string-append "view:dired:view@" parent) "warning" #f))
-               (mygo-button "Org Agenda" "view:org:view@*" "success" #f)
-               (mygo-button "Refresh" (string-append "view:dired:view@" dir) "info" #f))))
+               (mygo-button "+ Dir" mkdir-act "info" #f)
+               (mygo-button "+ File" touch-act "success" #f)
+               (mygo-button "Org Agenda" "view:org:view@*" "accent" #f)
+               (mygo-button "Refresh" (string-append "view:dired:view@" dir) "muted" #f))))
          (sections
            (if (null? entries)
              (list (mygo-panel "Empty Directory" "normal"
@@ -131,6 +147,6 @@
 (def DiredBridgeModule
   (.o namespace: "dired"
       owner-id: "marlin.scheme.dired"
-      description: "Pure Scheme *Dired* workspace directory browser (declarative MyGo view)"
+      description: "Pure Scheme *Dired* workspace directory browser & confined fs actions (declarative MyGo view)"
       handle-query: dired-handle-query
       handle-command: #f))

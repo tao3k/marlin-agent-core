@@ -296,6 +296,21 @@
         modeline-segments: '(key-mode buffer-name major-mode activity gate-badge)
         new-buffer-actions: '()
         enter-hooks: '()
+        exit-hooks: '())
+    (.o id: 'dired-mode
+        title: "Dired"
+        parent: 'marlin-special-mode
+        read-only: #t
+        display-action: 'reuse-window
+        dedicated: #f
+        local-keymap: (list
+                        (.o key: "g" command: "view:dired:view@." label: "Refresh *Dired*" exit: #t)
+                        (.o key: "+" command: "prompt:Create Directory:|dired.mkdir " label: "Create directory" exit: #t)
+                        (.o key: "n" command: "prompt:Create File:|dired.touch " label: "Create empty file" exit: #t))
+        default-minor-modes: '(meow-normal-mode read-only-mode)
+        modeline-segments: '(key-mode buffer-name major-mode workspace-path gate-badge)
+        new-buffer-actions: '()
+        enter-hooks: '()
         exit-hooks: '())))
 
 ;; 2. Orthogonal Minor Modes (composable on any buffer or globally)
@@ -464,6 +479,7 @@
     (.o prefix: "*conversation*" major-mode: 'marlin-chat-mode creatable: #f create-label: "Conversation (*conversation*)" create-action: "buffer:*conversation*")
     (.o prefix: "*magit" major-mode: 'magit-status-mode creatable: #t create-label: "Magit Status (*magit*)" create-action: "cmd:magit-status")
     (.o prefix: "*Org Agenda*" major-mode: 'org-agenda-mode creatable: #t create-label: "Org Agenda (*Org Agenda*)" create-action: "cmd:org-agenda")
+    (.o prefix: "*Dired*" major-mode: 'dired-mode creatable: #t create-label: "Dired (*Dired*)" create-action: "cmd:dired")
     (.o prefix: "*Agent Room*" major-mode: 'marlin-room-mode creatable: #t create-label: "Agent Room (*Agent Room*)" create-action: "feature:chatroom")
     (.o prefix: "feature:chatroom" major-mode: 'marlin-room-mode creatable: #f create-label: "Agent Room" create-action: "feature:chatroom")
     (.o prefix: "*Workflow Canvas*" major-mode: 'marlin-workflow-mode creatable: #t create-label: "Workflow Canvas (*Workflow Canvas*)" create-action: "feature:webisland")

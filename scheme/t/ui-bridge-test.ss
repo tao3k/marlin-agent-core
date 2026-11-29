@@ -7,7 +7,8 @@
 ;;; real Org Mode (`orgize`) Document IR + workspace Agenda + interactive
 ;;; checkbox/TODO/capture mutations, Markdown IR, Emacs runtime state commands,
 ;;; Org-Roam backlinks, and single-shot `marlin-scheme-bridge-bootstrap`.
-(import (only-in :marlin-agent-core/ui-bridge/funcs
+(import (only-in :std/string/misc string-contains)
+        (only-in :marlin-agent-core/ui-bridge/funcs
                  marlin-scheme-bridge-list-namespaces
                  marlin-scheme-bridge-dispatch
                  marlin-scheme-bridge-command
@@ -97,6 +98,18 @@
              (let ((out (vector-ref with-res 2)))
                (and (string? out) (> (string-length out) (string-length babel-src)))))
   (error "org.write-results failed" with-res))
+
+;; 4d. Verify `org.dispatch-task` & `org.complete-task` (Org x TaskActor two-way orgize edits).
+(def disp-res (marlin-scheme-bridge-command (vector "org" "dispatch-task" "roadmap.org" "2 task-42" org-sample)))
+(unless (and (vector-ref disp-res 0)
+             (let ((out (vector-ref disp-res 2)))
+               (and (string? out) (string-contains out "IN_PROGRESS") (string-contains out "task-42"))))
+  (error "org.dispatch-task failed" disp-res))
+(def done-res (marlin-scheme-bridge-command (vector "org" "complete-task" "roadmap.org" "2 verified" (vector-ref disp-res 2))))
+(unless (and (vector-ref done-res 0)
+             (let ((out (vector-ref done-res 2)))
+               (and (string? out) (string-contains out "* DONE") (string-contains out "verified"))))
+  (error "org.complete-task failed" done-res))
 
 ;; 5. Verify `emacs` modular bridge commands & queries (Kill Ring + Mark Ring).
 (def kpush (marlin-scheme-bridge-command (vector "emacs" "kill-push" "" "hello-marlin" "")))

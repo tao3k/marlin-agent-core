@@ -25,6 +25,8 @@
                  org-edit-append-section
                  org-apply-edit
                  org-apply-edits)
+        (only-in :orgize/languages/org/modules/org-edit/ops
+                 org-edit-upsert-properties)
         "../../ui-elements/bridge-record.ss"
         "./parse.ss")
 (export org-cmd-cycle-todo
@@ -33,7 +35,9 @@
         org-cmd-set-tags
         org-cmd-capture
         org-cmd-save-source
-        org-cmd-write-results)
+        org-cmd-write-results
+        org-cmd-dispatch-task
+        org-cmd-complete-task)
 
 (def (parse-line-number s)
   (let ((n (string->number (str-trim s))))
@@ -222,5 +226,44 @@
           updated
           path)))))
 
-;; --- Scheme-authored Declarative MyGo UI Views (`org:view`, `org:picker`) ---
+;; Dispatch an Org TODO headline to a Marlin TaskActor via `orgize` `org-apply-edits`:
+;; accepts `<line>` or `<line>\t<task_id>` or `<line>\t<task_id>\t<worktree>`,
+;; sets headline keyword to IN_PROGRESS and upserts `:TASK_ID:`, `:WORKTREE:`, `:TASK_STATUS:`.
+(def (org-cmd-dispatch-task path extra payload)
+  (let-values (((target-line raw-rest) (split-line-and-arg extra)))
+    (let* ((bytes (string->utf8 payload))
+           (pred (headline-at-line-pred bytes target-line))
+           (parts (if (string=? raw-rest "") '() (string-split raw-rest #\tab)))
+           (raw-id (if (pair? parts) (str-trim (car parts)) ""))
+           (raw-wt (if (and (pair? parts) (pair? (cdr parts))) (str-trim (cadr parts)) ""))
+           (tid (if (string=? raw-id "")
+                  (string-append "task-L" (number->string target-line))
+                  raw-id))
+           (wt (if (string=? raw-wt "") (string-append "wt/" tid) raw-wt))
+           (ops (list
+                  (org-edit-set-todo pred "IN_PROGRESS")
+                  (org-edit-upsert-properties pred
+                    (list (cons "TASK_ID" tid)
+                          (cons "WORKTREE" wt)
+                          (cons "TASK_STATUS" "running")))))
+           (updated (org-apply-edits payload ops)))
+      (make-bridge-command-vec #t
+        (string-append "Dispatched TaskActor " tid " (" wt ") at line " (number->string target-line))
+        updated
+        path))))
+
+;; Mark a TaskActor-linked Org headline DONE and persist `:TASK_STATUS:` via `orgize`.
+(def (org-cmd-complete-task path extra payload)
+  (let-values (((target-line raw-status) (split-line-and-arg extra)))
+    (let* ((bytes (string->utf8 payload))
+           (pred (headline-at-line-pred bytes target-line))
+           (st (if (string=? raw-status "") "done" raw-status))
+           (ops (list
+                  (org-edit-set-todo pred "DONE")
+                  (org-edit-upsert-properties pred (list (cons "TASK_STATUS" st)))))
+           (updated (org-apply-edits payload ops)))
+      (make-bridge-command-vec #t
+        (string-append "Completed Org TaskActor (" st ") at line " (number->string target-line))
+        updated
+        path))))
 
