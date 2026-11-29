@@ -17,15 +17,41 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use marlin_agent_protocol::{ModelToolCall, ModelToolDefinition, ModelToolName};
-use marlin_agent_runtime::{ModelToolOutcome, RuntimeContext, RuntimeFuture, ToolRuntime};
-use serde_json::{Value, json};
+use marlin_agent_runtime::{
+    AdmittedToolArguments, ModelToolCatalogError, ModelToolDeclaration, ModelToolHandler,
+    ModelToolOutcome, RuntimeContext, RuntimeFuture, ToolCapabilityBinder, ToolCapabilityId,
+    ToolParameterType, ToolRuntime,
+};
+use serde_json::{Map, Value, json};
 
 const SERVICE_PREFIX: &str = "/aitia.marlin.v1.AitiaSidecarGateway/";
 const MAX_GRPC_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const AITIA_REVIEW_TOOL_NAME: &str = "aitia_review_step";
+pub const AITIA_REVIEW_CAPABILITY_ID: &str = "review";
+
+const AITIA_REVIEW_ALLOWED_PARAMS: &[&str] = &[
+    "repo",
+    "base_ref",
+    "plan_sexp",
+    "quint_overlay_name",
+    "quint_overlay_source",
+    "lean_overlay_name",
+    "lean_overlay_source",
+    "vault_dir",
+];
+
+/// Canonical [`ToolCapabilityId`] (`"review"`) for read-only Aitia SDLC review tools.
+#[must_use]
+pub fn aitia_review_capability_id() -> ToolCapabilityId {
+    match ToolCapabilityId::new(AITIA_REVIEW_CAPABILITY_ID) {
+        Ok(id) => id,
+        Err(_) => unreachable!("static 'review' capability id is always valid"),
+    }
+}
 
 /// Raw gRPC-over-HTTP/1.1 response returned by `aitia serve-marlin-grpc`.
 #[derive(Clone, Debug)]
@@ -340,6 +366,7 @@ impl Drop for ManagedAitiaSidecarServer {
 /// sidecar over loopback TCP.
 #[derive(Clone, Debug)]
 pub struct AitiaReviewToolHandler {
+    bound_declaration: Option<ModelToolDeclaration>,
     client: AitiaSidecarGrpcClient,
     default_repo: PathBuf,
     external_vault_dir: Option<PathBuf>,
@@ -353,6 +380,25 @@ impl AitiaReviewToolHandler {
         external_vault_dir: Option<PathBuf>,
     ) -> Self {
         Self {
+            bound_declaration: None,
+            client,
+            default_repo,
+            external_vault_dir,
+        }
+    }
+
+    /// Construct a handler bound to a Scheme-projected [`ModelToolDeclaration`].
+    /// Calls are validated fail-closed via [`ModelToolDeclaration::admit_arguments`]
+    /// and projected from typed snake_case arguments into the `StepReview` gRPC envelope.
+    #[must_use]
+    pub fn from_declaration(
+        declaration: ModelToolDeclaration,
+        client: AitiaSidecarGrpcClient,
+        default_repo: PathBuf,
+        external_vault_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            bound_declaration: Some(declaration),
             client,
             default_repo,
             external_vault_dir,
@@ -362,6 +408,111 @@ impl AitiaReviewToolHandler {
     #[must_use]
     pub fn client(&self) -> &AitiaSidecarGrpcClient {
         &self.client
+    }
+
+    #[must_use]
+    pub fn declaration(&self) -> Option<&ModelToolDeclaration> {
+        self.bound_declaration.as_ref()
+    }
+
+    /// Project typed snake_case [`AdmittedToolArguments`] into the `StepReview`
+    /// gRPC JSON request envelope with fail-closed default `repo` and `vaultDir`.
+    #[must_use]
+    pub fn build_step_review_payload(
+        admitted: &AdmittedToolArguments<'_>,
+        default_repo: &Path,
+        external_vault_dir: Option<&Path>,
+    ) -> Value {
+        let mut obj = Map::new();
+        let repo = admitted
+            .get_str("repo")
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(str::to_owned)
+            .unwrap_or_else(|| default_repo.to_string_lossy().into_owned());
+        obj.insert("repo".to_owned(), Value::String(repo));
+
+        for (param_key, wire_key) in [
+            ("base_ref", "baseRef"),
+            ("plan_sexp", "planSexp"),
+            ("quint_overlay_name", "quintOverlayName"),
+            ("quint_overlay_source", "quintOverlaySource"),
+            ("lean_overlay_name", "leanOverlayName"),
+            ("lean_overlay_source", "leanOverlaySource"),
+        ] {
+            if let Some(value) = admitted.get_str(param_key) {
+                obj.insert(wire_key.to_owned(), Value::String(value.to_owned()));
+            }
+        }
+
+        let vault = admitted
+            .get_str("vault_dir")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| external_vault_dir.map(|p| p.to_string_lossy().into_owned()));
+        if let Some(vault_dir) = vault {
+            obj.insert("vaultDir".to_owned(), Value::String(vault_dir));
+        }
+
+        Value::Object(obj)
+    }
+}
+
+/// Rust-owned [`ToolCapabilityBinder`] for read-only Aitia SDLC review tools
+/// (`capability = "review"`). Refuses mismatched capabilities and undeclared
+/// parameter shapes fail-closed.
+#[derive(Clone, Debug)]
+pub struct AitiaReviewCapabilityBinder {
+    capability_id: ToolCapabilityId,
+    client: AitiaSidecarGrpcClient,
+    default_repo: PathBuf,
+    external_vault_dir: Option<PathBuf>,
+}
+
+impl AitiaReviewCapabilityBinder {
+    /// Construct a review capability binder targeting `client` with fallback
+    /// `default_repo` and optional `external_vault_dir`.
+    #[must_use]
+    pub fn new(
+        client: AitiaSidecarGrpcClient,
+        default_repo: PathBuf,
+        external_vault_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            capability_id: aitia_review_capability_id(),
+            client,
+            default_repo,
+            external_vault_dir,
+        }
+    }
+}
+
+impl ToolCapabilityBinder for AitiaReviewCapabilityBinder {
+    fn capability_id(&self) -> &ToolCapabilityId {
+        &self.capability_id
+    }
+
+    fn bind(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError> {
+        if declaration.capability_id() != &self.capability_id {
+            return Err(ModelToolCatalogError::UnsupportedCapability);
+        }
+        for param in declaration.parameters() {
+            if param.param_type() != ToolParameterType::String
+                || !AITIA_REVIEW_ALLOWED_PARAMS.contains(&param.name().as_str())
+            {
+                return Err(ModelToolCatalogError::InvalidCallSet);
+            }
+        }
+        Ok(Arc::new(AitiaReviewToolHandler::from_declaration(
+            declaration.clone(),
+            self.client.clone(),
+            self.default_repo.clone(),
+            self.external_vault_dir.clone(),
+        )))
     }
 }
 
@@ -374,45 +525,75 @@ impl ToolRuntime for AitiaReviewToolHandler {
         call: ModelToolCall,
         _context: RuntimeContext,
     ) -> RuntimeFuture<ModelToolOutcome> {
+        let bound_declaration = self.bound_declaration.clone();
         let client = self.client.clone();
         let default_repo = self.default_repo.clone();
         let external_vault_dir = self.external_vault_dir.clone();
         Box::pin(async move {
-            if call.name.as_str() != AITIA_REVIEW_TOOL_NAME {
-                return ModelToolOutcome::Failed(format!(
-                    "AitiaReviewToolHandler refused unexpected tool `{}`",
-                    call.name.as_str()
-                ));
-            }
-            let mut req_val = Value::Object(call.arguments);
-            if let Some(obj) = req_val.as_object_mut() {
-                let needs_default_repo = obj
-                    .get("repo")
-                    .and_then(Value::as_str)
-                    .is_none_or(|s| s.trim().is_empty() || s.trim() == ".");
-                if needs_default_repo {
-                    obj.insert(
-                        "repo".to_owned(),
-                        Value::String(default_repo.to_string_lossy().into_owned()),
-                    );
+            let (req_val, output_limit) = if let Some(ref declaration) = bound_declaration {
+                let admitted = match declaration.admit_arguments(&call) {
+                    Ok(args) => args,
+                    Err(reason) => {
+                        return ModelToolOutcome::Failed(format!(
+                            "AitiaReviewToolHandler rejected tool call `{}`: {reason}",
+                            call.name.as_str()
+                        ));
+                    }
+                };
+                let payload = Self::build_step_review_payload(
+                    &admitted,
+                    &default_repo,
+                    external_vault_dir.as_deref(),
+                );
+                (payload, Some(declaration.output_limit()))
+            } else {
+                if call.name.as_str() != AITIA_REVIEW_TOOL_NAME {
+                    return ModelToolOutcome::Failed(format!(
+                        "AitiaReviewToolHandler refused unexpected tool `{}`",
+                        call.name.as_str()
+                    ));
                 }
-                if let Some(vault) = external_vault_dir {
-                    let missing_vault = obj
-                        .get("vaultDir")
+                let mut req_val = Value::Object(call.arguments);
+                if let Some(obj) = req_val.as_object_mut() {
+                    let needs_default_repo = obj
+                        .get("repo")
                         .and_then(Value::as_str)
-                        .is_none_or(|s| s.trim().is_empty());
-                    if missing_vault {
+                        .is_none_or(|s| s.trim().is_empty() || s.trim() == ".");
+                    if needs_default_repo {
                         obj.insert(
-                            "vaultDir".to_owned(),
-                            Value::String(vault.to_string_lossy().into_owned()),
+                            "repo".to_owned(),
+                            Value::String(default_repo.to_string_lossy().into_owned()),
                         );
                     }
+                    if let Some(vault) = external_vault_dir {
+                        let missing_vault = obj
+                            .get("vaultDir")
+                            .and_then(Value::as_str)
+                            .is_none_or(|s| s.trim().is_empty());
+                        if missing_vault {
+                            obj.insert(
+                                "vaultDir".to_owned(),
+                                Value::String(vault.to_string_lossy().into_owned()),
+                            );
+                        }
+                    }
                 }
-            }
+                (req_val, None)
+            };
             let res = tokio::task::spawn_blocking(move || client.step_review(&req_val)).await;
             match res {
                 Ok(Ok(resp)) => match serde_json::to_string(&resp) {
-                    Ok(body) => ModelToolOutcome::Completed(body),
+                    Ok(body) => {
+                        if let Some(limit) = output_limit
+                            && body.len() > limit
+                        {
+                            return ModelToolOutcome::Failed(format!(
+                                "aitia StepReview response ({} bytes) exceeded declared output_limit ({limit} bytes)",
+                                body.len()
+                            ));
+                        }
+                        ModelToolOutcome::Completed(body)
+                    }
                     Err(e) => ModelToolOutcome::Failed(format!("serialize StepReview JSON: {e}")),
                 },
                 Ok(Err(err)) => ModelToolOutcome::Failed(err),

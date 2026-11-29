@@ -20,7 +20,7 @@ const MAX_TOOL_PARAMETERS: usize = 16;
 const MAX_PARAM_DESCRIPTION_BYTES: usize = 1024;
 const MAX_ENUM_VALUES: usize = 32;
 const MAX_ENUM_VALUE_BYTES: usize = 128;
-const MAX_STRING_ARG_BYTES: usize = 8 * 1024;
+const MAX_STRING_ARG_BYTES: usize = 32 * 1024;
 const MAX_ARRAY_ARG_ITEMS: usize = 64;
 const MAX_ARRAY_ITEM_BYTES: usize = 1024;
 

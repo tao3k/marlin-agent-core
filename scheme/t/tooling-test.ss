@@ -8,7 +8,10 @@
         (only-in :marlin-agent-core/tooling/types
                  ToolCapabilityIdType
                  NativeToolDeclarations)
-        (only-in :marlin-agent-core/tooling/objects ToolingCatalogValue)
+        (only-in :marlin-agent-core/tooling/objects
+                 AitiaReviewToolDeclaration
+                 ToolingCatalogValue
+                 ToolingCatalogWithAitiaReviewValue)
         (only-in :marlin-agent-core/tooling/funcs
                  deftool
                  extend-tooling-catalog
@@ -133,4 +136,27 @@
              (eq? (vector-ref (vector-ref extensible-proj 4) 2) 'workspace-status)
              (= (vector-length (vector-ref (vector-ref extensible-proj 4) 4)) 0))
   (error "extensible capability deftool projection failed v0.19 contract" extensible-proj))
+
+;; P3: Declarative read-only Aitia review capability declaration & opt-in catalog
+(def aitia-catalog-proj (project-tooling ToolingCatalogWithAitiaReviewValue))
+(def aitia-decl (vector-ref aitia-catalog-proj 2))
+(def aitia-params (vector-ref aitia-decl 4))
+(unless (and (element? NativeToolDeclarations aitia-catalog-proj)
+             (= (vector-length aitia-catalog-proj) 3)
+             (equal? aitia-decl (project-tool AitiaReviewToolDeclaration))
+             (eq? (vector-ref aitia-decl 0) 'aitia_review_step)
+             (eq? (vector-ref aitia-decl 2) 'review)
+             (eq? (vector-ref aitia-decl 3) 'ask)
+             (= (vector-length aitia-params) 8)
+             (eq? (vector-ref (vector-ref aitia-params 0) 0) 'repo)
+             (eq? (vector-ref (vector-ref aitia-params 1) 0) 'base_ref)
+             (eq? (vector-ref (vector-ref aitia-params 2) 0) 'plan_sexp)
+             (eq? (vector-ref (vector-ref aitia-params 3) 0) 'quint_overlay_name)
+             (eq? (vector-ref (vector-ref aitia-params 4) 0) 'quint_overlay_source)
+             (eq? (vector-ref (vector-ref aitia-params 5) 0) 'lean_overlay_name)
+             (eq? (vector-ref (vector-ref aitia-params 6) 0) 'lean_overlay_source)
+             (eq? (vector-ref (vector-ref aitia-params 7) 0) 'vault_dir)
+             (= (vector-ref aitia-decl 5) 60)
+             (= (vector-ref aitia-decl 6) 131072))
+  (error "AitiaReviewToolDeclaration projection failed v0.19 contract" aitia-decl))
 (displayln "TOOLING-OK")

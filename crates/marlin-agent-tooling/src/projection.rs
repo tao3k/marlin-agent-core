@@ -4,9 +4,7 @@
 
 //! One native Scheme value projection for any declared tool capability.
 
-use std::{collections::HashSet, fmt::Display, sync::Arc, sync::RwLock};
-#[cfg(feature = "grpc")]
-use std::path::PathBuf;
+use std::{collections::HashSet, fmt::Display, path::PathBuf, sync::Arc, sync::RwLock};
 
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierBuffer, IdentifierKind, ObjectKind,
@@ -14,12 +12,10 @@ use gerbil_scheme::{
 };
 use marlin_agent_protocol::ModelToolName;
 #[cfg(feature = "grpc")]
+use marlin_agent_runtime::{ModelToolHandler, ShellCapabilityBinder, ToolCapabilityBinder};
 use marlin_agent_runtime::{
-    ModelToolCatalog, ModelToolCatalogError, ModelToolHandler, ShellCapabilityBinder,
-    ToolCapabilityBinder, ToolCapabilityRegistry,
-};
-use marlin_agent_runtime::{
-    CapabilityToolDeclarationRequest, ModelToolDeclaration, ToolCapabilityId, ToolParameterName,
+    CapabilityToolDeclarationRequest, ModelToolCatalog, ModelToolCatalogError,
+    ModelToolDeclaration, ToolCapabilityId, ToolCapabilityRegistry, ToolParameterName,
     ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType,
 };
 use marlin_agent_search_engine::WorkspaceSearchIndex;
@@ -260,9 +256,25 @@ pub fn default_grpc_capability_registry(
     registry
 }
 
+/// Register the read-only Aitia SDLC review capability (`"review"`) on an
+/// extensible Rust-owned [`ToolCapabilityRegistry`].
+pub fn register_aitia_review_capability(
+    registry: &mut ToolCapabilityRegistry,
+    client: crate::AitiaSidecarGrpcClient,
+    default_repo: PathBuf,
+    external_vault_dir: Option<PathBuf>,
+) -> Result<(), ModelToolCatalogError> {
+    registry
+        .register_binder(Arc::new(crate::AitiaReviewCapabilityBinder::new(
+            client,
+            default_repo,
+            external_vault_dir,
+        )))
+        .map(|_| ())
+}
+
 /// Bind every admitted Scheme declaration through an extensible Rust-owned
 /// [`ToolCapabilityRegistry`]. Unknown capabilities fail closed.
-#[cfg(feature = "grpc")]
 pub fn catalog_from_declarations_with_registry(
     declarations: impl IntoIterator<Item = ModelToolDeclaration>,
     registry: &ToolCapabilityRegistry,

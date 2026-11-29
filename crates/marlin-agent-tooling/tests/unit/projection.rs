@@ -5,7 +5,7 @@
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedSchemeObject, SchemeScalar,
 };
-use marlin_agent_runtime::{ModelToolCapability, ToolCapabilityId};
+use marlin_agent_runtime::ModelToolCapability;
 use marlin_agent_tooling::decode_tooling;
 use std::sync::{OnceLock, mpsc};
 
@@ -15,8 +15,8 @@ use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 use marlin_agent_runtime::{
     ModelToolCatalogError, ModelToolDeclaration, ModelToolGovernance, ModelToolHandler,
     ModelToolOutcome, RuntimeContext, RuntimeFuture, TokioAgentRuntime,
-    TokioAgentRuntimeBuildRequest, ToolDeclarationRequest, ToolParameterName, ToolParameterSpec,
-    ToolRuntime, schema_digest_for_definition,
+    TokioAgentRuntimeBuildRequest, ToolCapabilityId, ToolDeclarationRequest, ToolParameterName,
+    ToolParameterSpec, ToolRuntime, schema_digest_for_definition,
 };
 #[cfg(feature = "grpc")]
 use marlin_agent_search_engine::{
@@ -30,10 +30,12 @@ use marlin_agent_search_engine::{
 use marlin_agent_tooling::grpc_search::GetToolSchemaRequest;
 #[cfg(feature = "grpc")]
 use marlin_agent_tooling::{
+    AITIA_REVIEW_CAPABILITY_ID, AITIA_REVIEW_TOOL_NAME, AitiaSidecarGrpcClient,
     GrpcSearchToolHandler, LoopbackSearchGrpcServer, SearchGatewayIndexHandle,
     SearchGatewayService, catalog_from_declarations_with_grpc_search,
     catalog_from_declarations_with_registry, declaration_from_tool_schema_entry,
-    default_grpc_capability_registry, tool_schema_entries_from_declarations,
+    default_grpc_capability_registry, register_aitia_review_capability,
+    tool_schema_entries_from_declarations,
 };
 #[cfg(feature = "grpc")]
 use std::sync::{Arc, RwLock};
@@ -882,6 +884,192 @@ fn scheme_ffi_projects_extensible_custom_capabilities_and_binds_via_registry() {
         assert_eq!(
             status_out,
             ModelToolOutcome::Completed("ok:zero-param".into())
+        );
+    });
+}
+
+#[cfg(feature = "grpc")]
+#[test]
+fn native_projection_binds_aitia_review_capability_fail_closed_until_registered() {
+    with_shared_test_gerbil_vm(|runtime| {
+        let review_params = vector(
+            runtime,
+            &[
+                param_entry(runtime, "repo", "string", "Target repo", false, None),
+                param_entry(runtime, "base_ref", "string", "Base ref", false, None),
+                param_entry(runtime, "plan_sexp", "string", "Plan S-expr", false, None),
+                param_entry(
+                    runtime,
+                    "quint_overlay_name",
+                    "string",
+                    "Quint name",
+                    false,
+                    None,
+                ),
+                param_entry(
+                    runtime,
+                    "quint_overlay_source",
+                    "string",
+                    "Quint source",
+                    false,
+                    None,
+                ),
+                param_entry(
+                    runtime,
+                    "lean_overlay_name",
+                    "string",
+                    "Lean name",
+                    false,
+                    None,
+                ),
+                param_entry(
+                    runtime,
+                    "lean_overlay_source",
+                    "string",
+                    "Lean source",
+                    false,
+                    None,
+                ),
+                param_entry(runtime, "vault_dir", "string", "Vault dir", false, None),
+            ],
+        );
+        let review_decl = vector(
+            runtime,
+            &[
+                symbol(runtime, AITIA_REVIEW_TOOL_NAME),
+                runtime
+                    .string_from_utf8("Read-only progressive Aitia SDLC review step.")
+                    .unwrap()
+                    .into_object(),
+                symbol(runtime, AITIA_REVIEW_CAPABILITY_ID),
+                symbol(runtime, "ask"),
+                review_params,
+                runtime.scalar_object(SchemeScalar::Fixnum(60)).unwrap(),
+                runtime.scalar_object(SchemeScalar::Fixnum(131072)).unwrap(),
+            ],
+        );
+        let search_params = vector(
+            runtime,
+            &[param_entry(
+                runtime,
+                "query",
+                "string",
+                "Search DSL query",
+                true,
+                None,
+            )],
+        );
+        let search_decl = vector(
+            runtime,
+            &[
+                symbol(runtime, "workspace_search"),
+                runtime
+                    .string_from_utf8("Resident search")
+                    .unwrap()
+                    .into_object(),
+                symbol(runtime, "search"),
+                symbol(runtime, "ask"),
+                search_params,
+                runtime.scalar_object(SchemeScalar::Fixnum(15)).unwrap(),
+                runtime.scalar_object(SchemeScalar::Fixnum(65536)).unwrap(),
+            ],
+        );
+        let decoded = decode_tooling(vector(
+            runtime,
+            &[declaration(runtime, "bash", "ask"), search_decl, review_decl],
+        ))
+        .expect("decode bash + workspace_search + aitia_review_step");
+        assert_eq!(decoded.len(), 3);
+        assert_eq!(decoded[2].name().as_str(), AITIA_REVIEW_TOOL_NAME);
+        assert_eq!(decoded[2].capability_id().as_str(), AITIA_REVIEW_CAPABILITY_ID);
+        assert_eq!(decoded[2].primary_argument(), None);
+        assert_eq!(decoded[2].parameters().len(), 8);
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (owner, _ev) =
+            TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+        let service = SearchGatewayService::with_index_handle(
+            SearchGatewayIndexHandle::empty(),
+            Vec::new(),
+            shared_test_search_dsl_session_runner(),
+            owner.context(),
+        );
+        let server = LoopbackSearchGrpcServer::spawn_on(rt.handle(), service, &owner)
+            .expect("spawn loopback gRPC");
+        let session_id = Arc::new(RwLock::new(
+            SearchDslSessionId::new("p3-aitia-ffi").unwrap(),
+        ));
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Default registry (shell + search) MUST fail closed on `review` capability!
+        let mut registry = default_grpc_capability_registry(
+            tmp.path().to_path_buf(),
+            server.client(),
+            Arc::clone(&session_id),
+        );
+        assert_eq!(
+            catalog_from_declarations_with_registry(decoded.clone(), &registry).err(),
+            Some(ModelToolCatalogError::UnsupportedCapability)
+        );
+
+        // Register AitiaReviewCapabilityBinder -> catalog binds all 3 tools cleanly!
+        let aitia_client = AitiaSidecarGrpcClient::new(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 9)),
+            Some("test-token".to_owned()),
+        );
+        register_aitia_review_capability(
+            &mut registry,
+            aitia_client,
+            tmp.path().to_path_buf(),
+            None,
+        )
+        .expect("register aitia review capability");
+
+        let catalog = catalog_from_declarations_with_registry(decoded, &registry)
+            .expect("bind bash + workspace_search + aitia_review_step");
+        let offer = catalog.offer();
+        assert_eq!(offer.definitions().len(), 3);
+        assert_eq!(offer.pinned_schema_digests().len(), 3);
+        assert!(
+            offer
+                .pinned_schema_digests()
+                .contains_key(AITIA_REVIEW_TOOL_NAME)
+        );
+
+        // Zero-arg discovery call and multi-param overlay call both admitted; unknown arg rejected!
+        let discovery = ModelToolCall {
+            id: ModelToolCallId::new("aitia-1").unwrap(),
+            name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).unwrap(),
+            arguments: serde_json::Map::new(),
+        };
+        let overlay = ModelToolCall {
+            id: ModelToolCallId::new("aitia-2").unwrap(),
+            name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).unwrap(),
+            arguments: serde_json::json!({
+                "base_ref": "HEAD",
+                "plan_sexp": "(aitia-review-plan (repo \"demo\"))",
+                "lean_overlay_name": "Auth.lean"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        let unknown = ModelToolCall {
+            id: ModelToolCallId::new("aitia-bad").unwrap(),
+            name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).unwrap(),
+            arguments: serde_json::json!({ "unknown_flag": true })
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        assert_eq!(offer.admit_calls(&[discovery, overlay]), Ok(()));
+        assert_eq!(
+            offer.admit_calls(&[unknown]),
+            Err(ModelToolCatalogError::InvalidCallSet)
         );
     });
 }

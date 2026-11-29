@@ -15,9 +15,10 @@ mod projection;
 mod search_scheduler;
 
 pub use aitia_review_tool::{
-    AITIA_REVIEW_TOOL_NAME, AitiaGrpcRawResponse, AitiaMagitFinding, AitiaMagitOverlaySummary,
-    AitiaMagitReviewSnapshot, AitiaReviewToolHandler, AitiaSidecarGrpcClient,
-    ManagedAitiaSidecarServer,
+    AITIA_REVIEW_CAPABILITY_ID, AITIA_REVIEW_TOOL_NAME, AitiaGrpcRawResponse, AitiaMagitFinding,
+    AitiaMagitOverlaySummary, AitiaMagitReviewSnapshot, AitiaReviewCapabilityBinder,
+    AitiaReviewToolHandler, AitiaSidecarGrpcClient, ManagedAitiaSidecarServer,
+    aitia_review_capability_id,
 };
 #[cfg(feature = "grpc")]
 pub use grpc_search::{
@@ -29,10 +30,11 @@ pub use grpc_search::{
 #[cfg(feature = "grpc")]
 pub use projection::{
     GrpcSearchCapabilityBinder, catalog_from_declarations_with_grpc_search,
-    catalog_from_declarations_with_registry, default_grpc_capability_registry,
+    default_grpc_capability_registry,
 };
 pub use projection::{
-    SharedWorkspaceSearchIndex, ToolingProjectionError, decode_tooling, project_linked,
+    SharedWorkspaceSearchIndex, ToolingProjectionError, catalog_from_declarations_with_registry,
+    decode_tooling, project_linked, register_aitia_review_capability,
 };
 #[cfg(feature = "grpc")]
 pub use search_scheduler::{
