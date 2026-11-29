@@ -5,7 +5,7 @@
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedSchemeObject, SchemeScalar,
 };
-use marlin_agent_runtime::ModelToolCapability;
+use marlin_agent_runtime::{ModelToolCapability, ToolCapabilityId};
 use marlin_agent_tooling::decode_tooling;
 use std::sync::{OnceLock, mpsc};
 
@@ -13,7 +13,8 @@ use std::sync::{OnceLock, mpsc};
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 #[cfg(feature = "grpc")]
 use marlin_agent_runtime::{
-    ModelToolDeclaration, ModelToolGovernance, ModelToolOutcome, TokioAgentRuntime,
+    ModelToolCatalogError, ModelToolDeclaration, ModelToolGovernance, ModelToolHandler,
+    ModelToolOutcome, RuntimeContext, RuntimeFuture, TokioAgentRuntime,
     TokioAgentRuntimeBuildRequest, ToolDeclarationRequest, ToolParameterName, ToolParameterSpec,
     ToolRuntime, schema_digest_for_definition,
 };
@@ -31,7 +32,8 @@ use marlin_agent_tooling::grpc_search::GetToolSchemaRequest;
 use marlin_agent_tooling::{
     GrpcSearchToolHandler, LoopbackSearchGrpcServer, SearchGatewayIndexHandle,
     SearchGatewayService, catalog_from_declarations_with_grpc_search,
-    declaration_from_tool_schema_entry, tool_schema_entries_from_declarations,
+    catalog_from_declarations_with_registry, declaration_from_tool_schema_entry,
+    default_grpc_capability_registry, tool_schema_entries_from_declarations,
 };
 #[cfg(feature = "grpc")]
 use std::sync::{Arc, RwLock};
@@ -695,4 +697,191 @@ async fn workspace_search_auto_syncs_disk_edits_across_grpc_gateway_and_offer_go
         }
         other => panic!("expected Completed, got {other:?}"),
     }
+}
+
+#[cfg(feature = "grpc")]
+struct SchemeCustomCapabilityHandler {
+    declaration: ModelToolDeclaration,
+}
+
+#[cfg(feature = "grpc")]
+impl ToolRuntime for SchemeCustomCapabilityHandler {
+    type Invocation = ModelToolCall;
+    type Output = ModelToolOutcome;
+
+    fn run_tool(
+        &self,
+        call: ModelToolCall,
+        _context: RuntimeContext,
+    ) -> RuntimeFuture<Self::Output> {
+        let declaration = self.declaration.clone();
+        Box::pin(async move {
+            let args = match declaration.admit_arguments(&call) {
+                Ok(args) => args,
+                Err(err) => return ModelToolOutcome::Failed(err.into()),
+            };
+            if declaration.parameters().is_empty() {
+                return ModelToolOutcome::Completed("ok:zero-param".into());
+            }
+            let limit = args.require_i64("limit").unwrap_or(-1);
+            let include_stats = args.get_bool("include_stats").unwrap_or(false);
+            ModelToolOutcome::Completed(format!("git-inspect:limit={limit},stats={include_stats}"))
+        })
+    }
+}
+
+#[cfg(feature = "grpc")]
+#[test]
+fn scheme_ffi_projects_extensible_custom_capabilities_and_binds_via_registry() {
+    with_shared_test_gerbil_vm(|runtime| {
+        let git_params = vector(
+            runtime,
+            &[
+                param_entry(runtime, "limit", "integer", "Max commits", true, None),
+                param_entry(
+                    runtime,
+                    "include_stats",
+                    "boolean",
+                    "Include diffstat",
+                    false,
+                    None,
+                ),
+            ],
+        );
+        let git_decl = vector(
+            runtime,
+            &[
+                symbol(runtime, "git_recent_commits"),
+                runtime
+                    .string_from_utf8("Inspect recent commits")
+                    .unwrap()
+                    .into_object(),
+                symbol(runtime, "git-inspect"),
+                symbol(runtime, "ask"),
+                git_params,
+                runtime.scalar_object(SchemeScalar::Fixnum(10)).unwrap(),
+                runtime.scalar_object(SchemeScalar::Fixnum(4096)).unwrap(),
+            ],
+        );
+        let status_decl = vector(
+            runtime,
+            &[
+                symbol(runtime, "workspace_status"),
+                runtime
+                    .string_from_utf8("Zero-param workspace status")
+                    .unwrap()
+                    .into_object(),
+                symbol(runtime, "workspace-status"),
+                symbol(runtime, "ask"),
+                vector(runtime, &[]),
+                runtime.scalar_object(SchemeScalar::Fixnum(5)).unwrap(),
+                runtime.scalar_object(SchemeScalar::Fixnum(2048)).unwrap(),
+            ],
+        );
+        let decoded = decode_tooling(vector(
+            runtime,
+            &[
+                declaration(runtime, "bash", "ask"),
+                git_decl,
+                status_decl,
+            ],
+        ))
+        .expect("decode mixed built-in + custom Scheme tool declarations");
+        assert_eq!(decoded.len(), 3);
+        assert_eq!(decoded[0].capability_id(), &ToolCapabilityId::shell());
+        assert_eq!(decoded[1].capability_id().as_str(), "git-inspect");
+        assert_eq!(decoded[1].primary_argument(), None);
+        assert_eq!(decoded[2].capability_id().as_str(), "workspace-status");
+        assert_eq!(decoded[2].primary_argument(), None);
+        assert!(decoded[2].parameters().is_empty());
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (owner, _ev) =
+            TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+        let service = SearchGatewayService::with_index_handle(
+            SearchGatewayIndexHandle::empty(),
+            Vec::new(),
+            shared_test_search_dsl_session_runner(),
+            owner.context(),
+        );
+        let server = LoopbackSearchGrpcServer::spawn_on(rt.handle(), service, &owner)
+            .expect("spawn loopback gRPC");
+        let session_id = Arc::new(RwLock::new(
+            SearchDslSessionId::new("ext-cap-test").unwrap(),
+        ));
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Default registry ONLY has shell + search: custom Scheme capabilities fail closed!
+        let mut registry = default_grpc_capability_registry(
+            tmp.path().to_path_buf(),
+            server.client(),
+            Arc::clone(&session_id),
+        );
+        assert_eq!(
+            catalog_from_declarations_with_registry(decoded.clone(), &registry).err(),
+            Some(ModelToolCatalogError::UnsupportedCapability)
+        );
+
+        // Register Rust-owned binders for `git-inspect` and `workspace-status` without any dispatcher match!
+        registry
+            .register_fn(ToolCapabilityId::new("git-inspect").unwrap(), |decl| {
+                let handler: Arc<ModelToolHandler> = Arc::new(SchemeCustomCapabilityHandler {
+                    declaration: decl.clone(),
+                });
+                Ok(handler)
+            })
+            .unwrap();
+        registry
+            .register_fn(ToolCapabilityId::new("workspace-status").unwrap(), |decl| {
+                let handler: Arc<ModelToolHandler> = Arc::new(SchemeCustomCapabilityHandler {
+                    declaration: decl.clone(),
+                });
+                Ok(handler)
+            })
+            .unwrap();
+
+        let catalog = catalog_from_declarations_with_registry(decoded.clone(), &registry)
+            .expect("bind built-in + custom capabilities through registry");
+        let offer = catalog.offer();
+        assert_eq!(offer.definitions().len(), 3);
+        assert_eq!(offer.pinned_schema_digests().len(), 3);
+
+        let git_call = ModelToolCall {
+            id: ModelToolCallId::new("ffi-git-1").unwrap(),
+            name: ModelToolName::new("git_recent_commits").unwrap(),
+            arguments: serde_json::json!({ "limit": 7, "include_stats": true })
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let status_call = ModelToolCall {
+            id: ModelToolCallId::new("ffi-status-1").unwrap(),
+            name: ModelToolName::new("workspace_status").unwrap(),
+            arguments: serde_json::Map::new(),
+        };
+        assert_eq!(
+            offer.admit_calls(&[git_call.clone(), status_call.clone()]),
+            Ok(())
+        );
+        let git_handler = registry.bind_declaration(&decoded[1]).unwrap();
+        let status_handler = registry.bind_declaration(&decoded[2]).unwrap();
+        let (git_out, status_out) = rt.block_on(async {
+            (
+                git_handler.run_tool(git_call, owner.context()).await,
+                status_handler.run_tool(status_call, owner.context()).await,
+            )
+        });
+        assert_eq!(
+            git_out,
+            ModelToolOutcome::Completed("git-inspect:limit=7,stats=true".into())
+        );
+        assert_eq!(
+            status_out,
+            ModelToolOutcome::Completed("ok:zero-param".into())
+        );
+    });
 }

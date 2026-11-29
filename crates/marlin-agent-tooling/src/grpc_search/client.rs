@@ -228,13 +228,13 @@ impl ToolRuntime for GrpcSearchToolHandler {
             .map(|g| g.as_str().to_owned())
             .unwrap_or_else(|_| "default".to_owned());
         Box::pin(async move {
-            if !declaration.admits(&call) {
-                return ModelToolOutcome::Failed("invalid search tool arguments".into());
-            }
-            let query = call.arguments[declaration.argument()]
-                .as_str()
-                .expect("admitted string query")
-                .to_owned();
+            let args = match declaration.admit_arguments(&call) {
+                Ok(args) => args,
+                Err(_) => return ModelToolOutcome::Failed("invalid search tool arguments".into()),
+            };
+            let Some(query) = args.primary_str().map(ToOwned::to_owned) else {
+                return ModelToolOutcome::Failed("missing search query argument".into());
+            };
             let req = SearchStepRequest {
                 session_id,
                 tool_name: declaration.definition().name.as_str().to_owned(),

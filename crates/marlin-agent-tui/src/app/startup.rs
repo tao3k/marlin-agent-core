@@ -101,9 +101,10 @@ pub(super) fn build_tool_catalog(
         });
     }
     let declarations = super::super::linked_ui::tooling_declarations(req.scheme_runtime)?;
+    let search_cap = marlin_agent_runtime::ToolCapabilityId::search();
     let search_decls: Vec<_> = declarations
         .iter()
-        .filter(|decl| decl.capability() == marlin_agent_runtime::ModelToolCapability::Search)
+        .filter(|decl| decl.capability_id() == &search_cap)
         .cloned()
         .collect();
     let service = marlin_agent_tooling::SearchGatewayService::with_lazy_async_runner(

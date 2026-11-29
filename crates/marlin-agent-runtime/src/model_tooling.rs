@@ -24,12 +24,88 @@ const MAX_STRING_ARG_BYTES: usize = 8 * 1024;
 const MAX_ARRAY_ARG_ITEMS: usize = 64;
 const MAX_ARRAY_ITEM_BYTES: usize = 1024;
 
-/// A host implementation family. Adding another declaration of an existing
-/// capability does not add a Rust dispatcher branch.
+/// Built-in host implementation family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelToolCapability {
     Shell,
     Search,
+}
+
+/// Validated domain identifier for a Rust-owned host capability family
+/// (1..=64 ASCII lowercase letters, digits, hyphens, or underscores; starts
+/// with an ASCII lowercase letter). Adding another Scheme tool declaration for
+/// any registered capability never requires editing a Rust dispatcher `match`.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ToolCapabilityId(String);
+
+impl ToolCapabilityId {
+    /// Admit a bounded tool capability identifier.
+    pub fn new(raw: impl Into<String>) -> Result<Self, &'static str> {
+        let id = raw.into();
+        let valid = !id.is_empty()
+            && id.len() <= 64
+            && id.as_bytes()[0].is_ascii_lowercase()
+            && id.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || byte == b'-'
+                    || byte == b'_'
+            });
+        if valid {
+            Ok(Self(id))
+        } else {
+            Err("invalid tool capability id")
+        }
+    }
+
+    /// Canonical identifier for the built-in shell capability (`"shell"`).
+    #[must_use]
+    pub fn shell() -> Self {
+        Self("shell".to_owned())
+    }
+
+    /// Canonical identifier for the built-in search capability (`"search"`).
+    #[must_use]
+    pub fn search() -> Self {
+        Self("search".to_owned())
+    }
+
+    /// Convert a built-in [`ModelToolCapability`] into its canonical [`ToolCapabilityId`].
+    #[must_use]
+    pub fn from_builtin(capability: ModelToolCapability) -> Self {
+        match capability {
+            ModelToolCapability::Shell => Self::shell(),
+            ModelToolCapability::Search => Self::search(),
+        }
+    }
+
+    /// Project this capability identifier to a built-in [`ModelToolCapability`], if applicable.
+    #[must_use]
+    pub fn as_builtin(&self) -> Option<ModelToolCapability> {
+        match self.0.as_str() {
+            "shell" => Some(ModelToolCapability::Shell),
+            "search" => Some(ModelToolCapability::Search),
+            _ => None,
+        }
+    }
+
+    /// Borrow the validated capability identifier.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ToolCapabilityId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl From<ModelToolCapability> for ToolCapabilityId {
+    fn from(capability: ModelToolCapability) -> Self {
+        Self::from_builtin(capability)
+    }
 }
 
 /// The Scheme policy's required authorization. A declaration cannot grant it.
@@ -273,7 +349,7 @@ impl ToolParameterSpec {
     }
 }
 
-/// Named fields for admitting one Scheme tool declaration into the Rust host.
+/// Named fields for admitting one built-in Scheme tool declaration into the Rust host.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolDeclarationRequest {
     pub name: ModelToolName,
@@ -284,25 +360,130 @@ pub struct ToolDeclarationRequest {
     pub output_limit: usize,
 }
 
+/// Named fields for admitting any Scheme tool declaration backed by an
+/// extensible Rust-owned [`ToolCapabilityId`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CapabilityToolDeclarationRequest {
+    pub name: ModelToolName,
+    pub description: String,
+    pub capability_id: ToolCapabilityId,
+    pub parameters: Vec<ToolParameterSpec>,
+    pub timeout_seconds: u64,
+    pub output_limit: usize,
+}
+
+/// Fail-closed typed view over an admitted [`ModelToolCall`]'s JSON arguments.
+#[derive(Clone, Copy, Debug)]
+pub struct AdmittedToolArguments<'a> {
+    declaration: &'a ModelToolDeclaration,
+    arguments: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+impl<'a> AdmittedToolArguments<'a> {
+    /// Borrow the primary required string parameter value, if this declaration defines one.
+    #[must_use]
+    pub fn primary_str(&self) -> Option<&'a str> {
+        let name = self.declaration.primary_argument()?;
+        self.get_str(name)
+    }
+
+    /// Borrow an optional string parameter value by name.
+    #[must_use]
+    pub fn get_str(&self, name: &str) -> Option<&'a str> {
+        self.arguments.get(name)?.as_str()
+    }
+
+    /// Borrow a required string parameter value by name.
+    pub fn require_str(&self, name: &str) -> Result<&'a str, &'static str> {
+        self.get_str(name).ok_or("missing required string argument")
+    }
+
+    /// Read an optional integer parameter value by name.
+    #[must_use]
+    pub fn get_i64(&self, name: &str) -> Option<i64> {
+        self.arguments.get(name)?.as_i64()
+    }
+
+    /// Read a required integer parameter value by name.
+    pub fn require_i64(&self, name: &str) -> Result<i64, &'static str> {
+        self.get_i64(name)
+            .ok_or("missing required integer argument")
+    }
+
+    /// Read an optional finite floating-point parameter value by name.
+    #[must_use]
+    pub fn get_f64(&self, name: &str) -> Option<f64> {
+        self.arguments
+            .get(name)?
+            .as_f64()
+            .filter(|v| v.is_finite())
+    }
+
+    /// Read a required finite floating-point parameter value by name.
+    pub fn require_f64(&self, name: &str) -> Result<f64, &'static str> {
+        self.get_f64(name).ok_or("missing required number argument")
+    }
+
+    /// Read an optional boolean parameter value by name.
+    #[must_use]
+    pub fn get_bool(&self, name: &str) -> Option<bool> {
+        self.arguments.get(name)?.as_bool()
+    }
+
+    /// Read a required boolean parameter value by name.
+    pub fn require_bool(&self, name: &str) -> Result<bool, &'static str> {
+        self.get_bool(name)
+            .ok_or("missing required boolean argument")
+    }
+
+    /// Read an optional string-array parameter value by name.
+    #[must_use]
+    pub fn get_string_array(&self, name: &str) -> Option<Vec<&'a str>> {
+        let items = self.arguments.get(name)?.as_array()?;
+        items.iter().map(serde_json::Value::as_str).collect()
+    }
+
+    /// Read a required string-array parameter value by name.
+    pub fn require_string_array(&self, name: &str) -> Result<Vec<&'a str>, &'static str> {
+        self.get_string_array(name)
+            .ok_or("missing required string-array argument")
+    }
+}
+
 /// A bounded, admitted snapshot of a selected Scheme tool declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelToolDeclaration {
     pub(crate) name: ModelToolName,
     description: String,
-    capability: ModelToolCapability,
+    capability_id: ToolCapabilityId,
     pub(crate) governance: ModelToolGovernance,
     parameters: Vec<ToolParameterSpec>,
-    primary_argument_index: usize,
+    primary_argument_index: Option<usize>,
     timeout: Duration,
     output_limit: usize,
 }
 
 impl ModelToolDeclaration {
-    /// Admit a typed [`ToolDeclarationRequest`] projected from Scheme tooling.
+    /// Admit a typed built-in [`ToolDeclarationRequest`] projected from Scheme tooling.
     pub fn from_request(request: ToolDeclarationRequest) -> Result<Self, &'static str> {
+        Self::from_capability_request(CapabilityToolDeclarationRequest {
+            name: request.name,
+            description: request.description,
+            capability_id: ToolCapabilityId::from_builtin(request.capability),
+            parameters: request.parameters,
+            timeout_seconds: request.timeout_seconds,
+            output_limit: request.output_limit,
+        })
+    }
+
+    /// Admit a typed [`CapabilityToolDeclarationRequest`] for any registered
+    /// Rust-owned capability (including multi-parameter non-string and
+    /// zero-parameter declarations).
+    pub fn from_capability_request(
+        request: CapabilityToolDeclarationRequest,
+    ) -> Result<Self, &'static str> {
         if request.description.trim().is_empty()
             || request.description.len() > 4096
-            || request.parameters.is_empty()
             || request.parameters.len() > MAX_TOOL_PARAMETERS
             || !(1..=120).contains(&request.timeout_seconds)
             || !(1..=1024 * 1024).contains(&request.output_limit)
@@ -318,12 +499,14 @@ impl ModelToolDeclaration {
         let primary_argument_index = request
             .parameters
             .iter()
-            .position(|param| param.required && param.param_type == ToolParameterType::String)
-            .ok_or("capability requires a required string primary parameter")?;
+            .position(|param| param.required && param.param_type == ToolParameterType::String);
+        if request.capability_id.as_builtin().is_some() && primary_argument_index.is_none() {
+            return Err("built-in shell/search capability requires a required string primary parameter");
+        }
         Ok(Self {
             name: request.name,
             description: request.description,
-            capability: request.capability,
+            capability_id: request.capability_id,
             governance: ModelToolGovernance::Ask,
             parameters: request.parameters,
             primary_argument_index,
@@ -338,10 +521,26 @@ impl ModelToolDeclaration {
         &self.name
     }
 
-    /// Host capability family backing this declaration.
+    /// Extensible host capability identifier backing this declaration.
+    #[must_use]
+    pub fn capability_id(&self) -> &ToolCapabilityId {
+        &self.capability_id
+    }
+
+    /// Built-in host capability family, if this declaration selects `shell` or `search`.
+    #[must_use]
+    pub fn builtin_capability(&self) -> Option<ModelToolCapability> {
+        self.capability_id.as_builtin()
+    }
+
+    /// Built-in host capability family backing a built-in declaration.
+    ///
+    /// Prefer [`Self::capability_id`] or [`Self::builtin_capability`] when handling
+    /// arbitrary extensible Scheme tool declarations.
     #[must_use]
     pub fn capability(&self) -> ModelToolCapability {
-        self.capability
+        self.builtin_capability()
+            .expect("built-in ModelToolCapability; use capability_id() for custom capabilities")
     }
 
     /// Required runtime governance gate.
@@ -350,10 +549,32 @@ impl ModelToolDeclaration {
         self.governance
     }
 
-    /// Primary required string argument name (e.g. `command` for shell, `query` for search).
+    /// Primary required string argument name (e.g. `command` for shell, `query` for search),
+    /// or `None` for custom capability tools without a required string parameter.
+    #[must_use]
+    pub fn primary_argument(&self) -> Option<&str> {
+        self.primary_argument_index
+            .map(|idx| self.parameters[idx].name.as_str())
+    }
+
+    /// Primary required string argument name (empty when [`Self::primary_argument`] is `None`).
     #[must_use]
     pub fn argument(&self) -> &str {
-        self.parameters[self.primary_argument_index].name.as_str()
+        self.primary_argument().unwrap_or("")
+    }
+
+    /// Validate `call` fail-closed and return a typed argument reader.
+    pub fn admit_arguments<'a>(
+        &'a self,
+        call: &'a ModelToolCall,
+    ) -> Result<AdmittedToolArguments<'a>, &'static str> {
+        if !self.admits(call) {
+            return Err("invalid tool arguments");
+        }
+        Ok(AdmittedToolArguments {
+            declaration: self,
+            arguments: &call.arguments,
+        })
     }
 
     /// Full ordered list of admitted typed parameter specifications.
@@ -449,12 +670,13 @@ impl ToolRuntime for ShellToolHandler {
         let workspace = self.workspace.clone();
         let declaration = self.declaration.clone();
         Box::pin(async move {
-            if !declaration.admits(&call) {
-                return ModelToolOutcome::Failed("invalid shell tool arguments".into());
-            }
-            let command = call.arguments[declaration.argument()]
-                .as_str()
-                .expect("admitted string command");
+            let args = match declaration.admit_arguments(&call) {
+                Ok(args) => args,
+                Err(_) => return ModelToolOutcome::Failed("invalid shell tool arguments".into()),
+            };
+            let Some(command) = args.primary_str() else {
+                return ModelToolOutcome::Failed("missing shell command argument".into());
+            };
             let script = format!("exec 2>&1\n{command}");
             let workspace = if let Some(binding) = context.active_working_copy() {
                 binding.working_copy.path.clone()

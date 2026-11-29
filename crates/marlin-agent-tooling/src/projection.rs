@@ -14,9 +14,12 @@ use gerbil_scheme::{
 };
 use marlin_agent_protocol::ModelToolName;
 #[cfg(feature = "grpc")]
-use marlin_agent_runtime::{ModelToolCatalog, ModelToolCatalogError, ModelToolHandler};
 use marlin_agent_runtime::{
-    ModelToolCapability, ModelToolDeclaration, ToolDeclarationRequest, ToolParameterName,
+    ModelToolCatalog, ModelToolCatalogError, ModelToolHandler, ShellCapabilityBinder,
+    ToolCapabilityBinder, ToolCapabilityRegistry,
+};
+use marlin_agent_runtime::{
+    CapabilityToolDeclarationRequest, ModelToolDeclaration, ToolCapabilityId, ToolParameterName,
     ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType,
 };
 use marlin_agent_search_engine::WorkspaceSearchIndex;
@@ -111,7 +114,7 @@ fn decode_tool_parameters(
     value: RootedSchemeObject<'_>,
 ) -> Result<Vec<ToolParameterSpec>, ToolingProjectionError> {
     let params = native(value.into_collection(CollectionKind::Vector))?;
-    if params.is_empty() || params.len() > 16 {
+    if params.len() > 16 {
         return Err(ToolingProjectionError::Invalid("tool parameter count"));
     }
     let mut specs = Vec::with_capacity(params.len());
@@ -170,15 +173,8 @@ fn decode_tool_entry(
         return Err(ToolingProjectionError::Invalid("duplicate tool name"));
     }
     let description = string(native(entry.element(1))?)?;
-    let capability = match symbol(native(entry.element(2))?)?.as_str() {
-        "shell" => ModelToolCapability::Shell,
-        "search" => ModelToolCapability::Search,
-        _ => {
-            return Err(ToolingProjectionError::Invalid(
-                "unsupported tool capability",
-            ));
-        }
-    };
+    let capability_id = ToolCapabilityId::new(symbol(native(entry.element(2))?)?)
+        .map_err(ToolingProjectionError::Invalid)?;
     if symbol(native(entry.element(3))?)? != "ask" {
         return Err(ToolingProjectionError::Invalid("tool must ask"));
     }
@@ -188,15 +184,90 @@ fn decode_tool_entry(
     let name = ModelToolName::new(name).map_err(ToolingProjectionError::Invalid)?;
     let output_limit = usize::try_from(output_limit)
         .map_err(|_| ToolingProjectionError::Invalid("output limit overflow"))?;
-    ModelToolDeclaration::from_request(ToolDeclarationRequest {
+    ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
         name,
         description,
-        capability,
+        capability_id,
         parameters,
         timeout_seconds,
         output_limit,
     })
     .map_err(ToolingProjectionError::Invalid)
+}
+
+/// Built-in [`ToolCapabilityBinder`] for HTTP/2 `tonic` gRPC search tools (`"search"`).
+#[cfg(feature = "grpc")]
+pub struct GrpcSearchCapabilityBinder {
+    capability_id: ToolCapabilityId,
+    client: crate::SearchGatewayClient<tonic::transport::Channel>,
+    session_id: Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
+}
+
+#[cfg(feature = "grpc")]
+impl GrpcSearchCapabilityBinder {
+    /// Construct a gRPC search capability binder backed by `client` and a
+    /// shared logical `session_id` cell.
+    #[must_use]
+    pub fn new(
+        client: crate::SearchGatewayClient<tonic::transport::Channel>,
+        session_id: Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
+    ) -> Self {
+        Self {
+            capability_id: ToolCapabilityId::search(),
+            client,
+            session_id,
+        }
+    }
+}
+
+#[cfg(feature = "grpc")]
+impl ToolCapabilityBinder for GrpcSearchCapabilityBinder {
+    fn capability_id(&self) -> &ToolCapabilityId {
+        &self.capability_id
+    }
+
+    fn bind(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError> {
+        if declaration.primary_argument().is_none() {
+            return Err(ModelToolCatalogError::InvalidCallSet);
+        }
+        Ok(Arc::new(crate::GrpcSearchToolHandler::new(
+            declaration.clone(),
+            self.client.clone(),
+            Arc::clone(&self.session_id),
+        )))
+    }
+}
+
+/// Build the default Rust-owned [`ToolCapabilityRegistry`] pre-populated with
+/// `shell` ([`ShellCapabilityBinder`]) and `search` ([`GrpcSearchCapabilityBinder`]).
+/// Hosts can register additional capability binders via `register_binder` or
+/// `register_fn` without adding a Rust dispatcher `match`.
+#[cfg(feature = "grpc")]
+#[must_use]
+pub fn default_grpc_capability_registry(
+    workspace: PathBuf,
+    client: crate::SearchGatewayClient<tonic::transport::Channel>,
+    session_id: Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
+) -> ToolCapabilityRegistry {
+    let mut registry = ToolCapabilityRegistry::new();
+    let _ = registry.register_binder(Arc::new(ShellCapabilityBinder::new(workspace)));
+    let _ = registry.register_binder(Arc::new(GrpcSearchCapabilityBinder::new(
+        client, session_id,
+    )));
+    registry
+}
+
+/// Bind every admitted Scheme declaration through an extensible Rust-owned
+/// [`ToolCapabilityRegistry`]. Unknown capabilities fail closed.
+#[cfg(feature = "grpc")]
+pub fn catalog_from_declarations_with_registry(
+    declarations: impl IntoIterator<Item = ModelToolDeclaration>,
+    registry: &ToolCapabilityRegistry,
+) -> Result<ModelToolCatalog, ModelToolCatalogError> {
+    registry.bind_declarations(declarations)
 }
 
 /// Bind every admitted Scheme declaration to host capabilities with search tools
@@ -208,23 +279,8 @@ pub fn catalog_from_declarations_with_grpc_search(
     client: crate::SearchGatewayClient<tonic::transport::Channel>,
     session_id: Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
 ) -> Result<ModelToolCatalog, ModelToolCatalogError> {
-    let mut catalog = ModelToolCatalog::new();
-    for declaration in declarations {
-        match declaration.capability() {
-            ModelToolCapability::Shell => {
-                catalog.register_declaration(declaration, workspace.clone())?;
-            }
-            ModelToolCapability::Search => {
-                let handler: Arc<ModelToolHandler> = Arc::new(crate::GrpcSearchToolHandler::new(
-                    declaration.clone(),
-                    client.clone(),
-                    Arc::clone(&session_id),
-                ));
-                catalog.register(declaration, handler)?;
-            }
-        }
-    }
-    Ok(catalog)
+    let registry = default_grpc_capability_registry(workspace, client, session_id);
+    catalog_from_declarations_with_registry(declarations, &registry)
 }
 
 /// Project the same selected declaration through the linked AOT programme.

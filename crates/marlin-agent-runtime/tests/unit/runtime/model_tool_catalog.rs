@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
 use marlin_agent_runtime::{
-    ModelToolCapability, ModelToolCatalog, ModelToolCatalogError, ModelToolDeclaration,
-    ModelToolGovernance, ModelToolOutcome, RuntimeContext, RuntimeFuture, ShellToolHandler,
-    TokioAgentRuntime, ToolDeclarationRequest, ToolParameterName, ToolParameterSpec,
-    ToolParameterSpecRequest, ToolParameterType, ToolRuntime,
+    CapabilityToolDeclarationRequest, ModelToolCapability, ModelToolCatalog,
+    ModelToolCatalogError, ModelToolDeclaration, ModelToolGovernance, ModelToolHandler,
+    ModelToolOutcome, RuntimeContext, RuntimeFuture, ShellCapabilityBinder, ShellToolHandler,
+    TokioAgentRuntime, ToolCapabilityId, ToolCapabilityRegistry, ToolDeclarationRequest,
+    ToolParameterName, ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType, ToolRuntime,
 };
 
 struct Handler;
@@ -311,4 +312,237 @@ fn multi_parameter_declaration_synthesizes_typed_llm_json_schema_and_enforces_ad
     assert!(!decl.admits(&make_call(serde_json::json!({ "query": "ok", "unknown": 1 }))));
     assert!(!decl.admits(&make_call(serde_json::json!({ "mode": "fast" }))));
     assert!(!decl.admits(&make_call(serde_json::json!({ "query": "ok", "paths": [""] }))));
+}
+
+struct TypedArgsEchoHandler {
+    declaration: ModelToolDeclaration,
+}
+
+impl ToolRuntime for TypedArgsEchoHandler {
+    type Invocation = ModelToolCall;
+    type Output = ModelToolOutcome;
+
+    fn run_tool(
+        &self,
+        call: ModelToolCall,
+        _context: RuntimeContext,
+    ) -> RuntimeFuture<Self::Output> {
+        let declaration = self.declaration.clone();
+        Box::pin(async move {
+            let args = match declaration.admit_arguments(&call) {
+                Ok(args) => args,
+                Err(err) => return ModelToolOutcome::Failed(err.into()),
+            };
+            if declaration.parameters().is_empty() {
+                return ModelToolOutcome::Completed("status:healthy".into());
+            }
+            let limit = match args.require_i64("limit") {
+                Ok(v) => v,
+                Err(err) => return ModelToolOutcome::Failed(err.into()),
+            };
+            let include_stats = args.get_bool("include_stats").unwrap_or(false);
+            let tags = args.get_string_array("tags").unwrap_or_default();
+            ModelToolOutcome::Completed(format!(
+                "limit={limit};stats={include_stats};tags={}",
+                tags.join(",")
+            ))
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extensible_capability_registry_binds_custom_multi_and_zero_param_tools_fail_closed() {
+    assert!(ToolCapabilityId::new("").is_err());
+    assert!(ToolCapabilityId::new("BadCap").is_err());
+    assert!(ToolCapabilityId::new("1cap").is_err());
+    let git_cap = ToolCapabilityId::new("git-inspect").unwrap();
+    let status_cap = ToolCapabilityId::new("workspace-status").unwrap();
+    let unbound_cap = ToolCapabilityId::new("unregistered-cap").unwrap();
+
+    // Built-in shell/search STILL fail closed without a required string primary parameter.
+    assert!(
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("bad_shell").unwrap(),
+            description: "Shell without string arg".into(),
+            capability_id: ToolCapabilityId::shell(),
+            parameters: vec![
+                ToolParameterSpec::from_request(ToolParameterSpecRequest {
+                    name: ToolParameterName::new("limit").unwrap(),
+                    param_type: ToolParameterType::Integer,
+                    description: "Not a string".into(),
+                    required: true,
+                    allowed_values: Vec::new(),
+                })
+                .unwrap(),
+            ],
+            timeout_seconds: 5,
+            output_limit: 1024,
+        })
+        .is_err()
+    );
+
+    // Custom capability #1: multi-parameter tool with NO required string primary parameter.
+    let git_decl = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+        name: ModelToolName::new("git_recent_commits").unwrap(),
+        description: "Inspect recent git commits".into(),
+        capability_id: git_cap.clone(),
+        parameters: vec![
+            ToolParameterSpec::from_request(ToolParameterSpecRequest {
+                name: ToolParameterName::new("limit").unwrap(),
+                param_type: ToolParameterType::Integer,
+                description: "Commit cap".into(),
+                required: true,
+                allowed_values: Vec::new(),
+            })
+            .unwrap(),
+            ToolParameterSpec::from_request(ToolParameterSpecRequest {
+                name: ToolParameterName::new("include_stats").unwrap(),
+                param_type: ToolParameterType::Boolean,
+                description: "Include diffstat".into(),
+                required: false,
+                allowed_values: Vec::new(),
+            })
+            .unwrap(),
+            ToolParameterSpec::from_request(ToolParameterSpecRequest {
+                name: ToolParameterName::new("tags").unwrap(),
+                param_type: ToolParameterType::StringArray,
+                description: "Optional tags".into(),
+                required: false,
+                allowed_values: Vec::new(),
+            })
+            .unwrap(),
+        ],
+        timeout_seconds: 10,
+        output_limit: 4096,
+    })
+    .unwrap();
+    assert_eq!(git_decl.primary_argument(), None);
+    assert_eq!(git_decl.builtin_capability(), None);
+    assert_eq!(git_decl.capability_id(), &git_cap);
+
+    // Custom capability #2: zero-parameter tool.
+    let status_decl =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("workspace_status").unwrap(),
+            description: "Return bounded workspace status".into(),
+            capability_id: status_cap.clone(),
+            parameters: Vec::new(),
+            timeout_seconds: 5,
+            output_limit: 2048,
+        })
+        .unwrap();
+    assert_eq!(status_decl.primary_argument(), None);
+    assert_eq!(
+        status_decl.definition().parameters,
+        serde_json::json!({
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+        })
+    );
+
+    // Unregistered capability declaration must be refused fail-closed at bind time.
+    let unbound_decl =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("orphan_tool").unwrap(),
+            description: "Tool selecting an unregistered capability".into(),
+            capability_id: unbound_cap,
+            parameters: Vec::new(),
+            timeout_seconds: 5,
+            output_limit: 1024,
+        })
+        .unwrap();
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut registry = ToolCapabilityRegistry::new();
+    registry
+        .register_binder(Arc::new(ShellCapabilityBinder::new(
+            workspace.path().to_path_buf(),
+        )))
+        .unwrap();
+    assert_eq!(
+        registry
+            .register_binder(Arc::new(ShellCapabilityBinder::new(
+                workspace.path().to_path_buf(),
+            )))
+            .err(),
+        Some(ModelToolCatalogError::DuplicateCapability)
+    );
+    registry
+        .register_fn(git_cap.clone(), |decl| {
+            let handler: Arc<ModelToolHandler> = Arc::new(TypedArgsEchoHandler {
+                declaration: decl.clone(),
+            });
+            Ok(handler)
+        })
+        .unwrap();
+    registry
+        .register_fn(status_cap.clone(), |decl| {
+            let handler: Arc<ModelToolHandler> = Arc::new(TypedArgsEchoHandler {
+                declaration: decl.clone(),
+            });
+            Ok(handler)
+        })
+        .unwrap();
+    assert!(registry.supports(&git_cap));
+    assert!(registry.supports(&status_cap));
+
+    // Unregistered capability fails closed.
+    assert_eq!(
+        registry.bind_declarations([unbound_decl]).err(),
+        Some(ModelToolCatalogError::UnsupportedCapability)
+    );
+
+    // Bind built-in shell + custom multi-param + custom 0-param tools through one registry!
+    let catalog = registry
+        .bind_declarations([
+            shell_decl("bash", "Run bounded shell", "command"),
+            git_decl.clone(),
+            status_decl.clone(),
+        ])
+        .unwrap();
+    let offer = catalog.offer();
+    assert_eq!(offer.definitions().len(), 3);
+    assert_eq!(offer.pinned_schema_digests().len(), 3);
+
+    let git_call = ModelToolCall {
+        id: ModelToolCallId::new("c-git").unwrap(),
+        name: ModelToolName::new("git_recent_commits").unwrap(),
+        arguments: serde_json::json!({
+            "limit": 5,
+            "include_stats": true,
+            "tags": ["release", "v0.19"]
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    let status_call = ModelToolCall {
+        id: ModelToolCallId::new("c-status").unwrap(),
+        name: ModelToolName::new("workspace_status").unwrap(),
+        arguments: serde_json::Map::new(),
+    };
+    assert_eq!(
+        offer.admit_calls(&[git_call.clone(), status_call.clone()]),
+        Ok(())
+    );
+    let mut bad_status = status_call.clone();
+    bad_status.arguments.insert("extra".into(), true.into());
+    assert_eq!(
+        offer.admit_calls(&[bad_status]),
+        Err(ModelToolCatalogError::InvalidCallSet)
+    );
+
+    let (owner, _) = TokioAgentRuntime::new(4);
+    let git_handler = registry.bind_declaration(&git_decl).unwrap();
+    assert_eq!(
+        git_handler.run_tool(git_call, owner.context()).await,
+        ModelToolOutcome::Completed("limit=5;stats=true;tags=release,v0.19".into())
+    );
+    let status_handler = registry.bind_declaration(&status_decl).unwrap();
+    assert_eq!(
+        status_handler.run_tool(status_call, owner.context()).await,
+        ModelToolOutcome::Completed("status:healthy".into())
+    );
 }

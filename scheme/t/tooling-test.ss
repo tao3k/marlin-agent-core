@@ -2,8 +2,12 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 (import (only-in :clan/poo/object .get)
+        (only-in :clan/poo/type element?)
         (only-in :std/string/misc string-contains)
         (only-in :marlin-agent-core/init marlin-agent-core.init.exports)
+        (only-in :marlin-agent-core/tooling/types
+                 ToolCapabilityIdType
+                 NativeToolDeclarations)
         (only-in :marlin-agent-core/tooling/objects ToolingCatalogValue)
         (only-in :marlin-agent-core/tooling/funcs
                  deftool
@@ -98,4 +102,35 @@
              (= (vector-length extended-proj) 3)
              (eq? (vector-ref (vector-ref extended-proj 2) 0) 'workspace_audit))
   (error "multi-parameter deftool or extend-tooling-catalog mismatch" custom-proj))
+
+;; P1: Extensible non-shell/search capabilities (no required string param + 0-param tool)
+(deftool GitRecentCommitsTool
+  name: git_recent_commits
+  description: "List recent git commits with optional diffstat."
+  capability: git-inspect
+  params:
+  ((limit integer "Maximum commits to list" required?: #t)
+   (include_stats boolean "Include diffstat" required?: #f)))
+
+(deftool WorkspaceStatusTool
+  name: workspace_status
+  description: "Return bounded workspace health summary."
+  capability: workspace-status
+  params: ())
+
+(def extensible-proj
+  (project-tooling
+    (extend-tooling-catalog ToolingCatalogValue
+                            (list WorkspaceAuditTool GitRecentCommitsTool WorkspaceStatusTool))))
+(unless (and (element? ToolCapabilityIdType 'git-inspect)
+             (element? ToolCapabilityIdType 'workspace_status)
+             (not (element? ToolCapabilityIdType 'BadCap))
+             (not (element? ToolCapabilityIdType '1invalid))
+             (element? NativeToolDeclarations extensible-proj)
+             (= (vector-length extensible-proj) 5)
+             (eq? (vector-ref (vector-ref extensible-proj 3) 2) 'git-inspect)
+             (= (vector-length (vector-ref (vector-ref extensible-proj 3) 4)) 2)
+             (eq? (vector-ref (vector-ref extensible-proj 4) 2) 'workspace-status)
+             (= (vector-length (vector-ref (vector-ref extensible-proj 4) 4)) 0))
+  (error "extensible capability deftool projection failed v0.19 contract" extensible-proj))
 (displayln "TOOLING-OK")

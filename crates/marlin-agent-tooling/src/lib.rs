@@ -27,7 +27,10 @@ pub use grpc_search::{
     tool_schema_entries_from_declarations,
 };
 #[cfg(feature = "grpc")]
-pub use projection::catalog_from_declarations_with_grpc_search;
+pub use projection::{
+    GrpcSearchCapabilityBinder, catalog_from_declarations_with_grpc_search,
+    catalog_from_declarations_with_registry, default_grpc_capability_registry,
+};
 pub use projection::{
     SharedWorkspaceSearchIndex, ToolingProjectionError, decode_tooling, project_linked,
 };

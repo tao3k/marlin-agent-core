@@ -64,10 +64,12 @@ pub use model_gateway::{
 };
 pub use model_tool_catalog::{
     ModelToolCatalog, ModelToolCatalogError, ModelToolHandler, ModelToolOffer, ModelToolOutcome,
+    ShellCapabilityBinder, ToolCapabilityBinder, ToolCapabilityRegistry,
     schema_digest_for_definition,
 };
 pub use model_tooling::{
-    ModelToolCapability, ModelToolDeclaration, ModelToolGovernance, ShellToolHandler,
+    AdmittedToolArguments, CapabilityToolDeclarationRequest, ModelToolCapability,
+    ModelToolDeclaration, ModelToolGovernance, ShellToolHandler, ToolCapabilityId,
     ToolDeclarationRequest, ToolParameterName, ToolParameterSpec, ToolParameterSpecRequest,
     ToolParameterType,
 };

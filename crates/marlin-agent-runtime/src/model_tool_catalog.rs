@@ -20,8 +20,8 @@ use ring::digest::{Context as Sha256Context, SHA256};
 use tracing::Instrument;
 
 use crate::{
-    ModelToolDeclaration, ModelToolGovernance, RuntimeContext, ShellToolHandler, ToolRuntime,
-    observability::{RUNTIME_KIND_TOOL, TARGET_RUNTIME_SPAN},
+    ModelToolDeclaration, ModelToolGovernance, RuntimeContext, ShellToolHandler, ToolCapabilityId,
+    ToolRuntime, observability::{RUNTIME_KIND_TOOL, TARGET_RUNTIME_SPAN},
 };
 use std::path::PathBuf;
 
@@ -62,13 +62,167 @@ pub struct ModelToolOffer {
     pinned_schema_digests: BTreeMap<String, String>,
 }
 
-/// Rejection at the runtime offer boundary.
+/// Rejection at the runtime offer or capability-binding boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelToolCatalogError {
     DuplicateName,
     InvalidCallSet,
     UnregisteredTool,
     SchemaRugPullDetected,
+    UnsupportedCapability,
+    DuplicateCapability,
+}
+
+/// Rust-owned capability factory binding an admitted Scheme [`ModelToolDeclaration`]
+/// to a live [`ModelToolHandler`]. Scheme declarations can only select capabilities
+/// registered in a [`ToolCapabilityRegistry`]; unknown capabilities fail closed.
+pub trait ToolCapabilityBinder: Send + Sync {
+    /// Capability identifier owned by this binder.
+    fn capability_id(&self) -> &ToolCapabilityId;
+
+    /// Construct a handler bound to `declaration`.
+    fn bind(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError>;
+}
+
+/// Built-in [`ToolCapabilityBinder`] for workspace-scoped shell tools (`"shell"`).
+pub struct ShellCapabilityBinder {
+    capability_id: ToolCapabilityId,
+    workspace: PathBuf,
+}
+
+impl ShellCapabilityBinder {
+    /// Create a shell capability binder anchored to `workspace`.
+    #[must_use]
+    pub fn new(workspace: PathBuf) -> Self {
+        Self {
+            capability_id: ToolCapabilityId::shell(),
+            workspace,
+        }
+    }
+}
+
+impl ToolCapabilityBinder for ShellCapabilityBinder {
+    fn capability_id(&self) -> &ToolCapabilityId {
+        &self.capability_id
+    }
+
+    fn bind(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError> {
+        if declaration.primary_argument().is_none() {
+            return Err(ModelToolCatalogError::InvalidCallSet);
+        }
+        Ok(Arc::new(ShellToolHandler::new(
+            self.workspace.clone(),
+            declaration.clone(),
+        )))
+    }
+}
+
+struct FnCapabilityBinder<F> {
+    capability_id: ToolCapabilityId,
+    factory: F,
+}
+
+impl<F> ToolCapabilityBinder for FnCapabilityBinder<F>
+where
+    F: Fn(&ModelToolDeclaration) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn capability_id(&self) -> &ToolCapabilityId {
+        &self.capability_id
+    }
+
+    fn bind(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError> {
+        (self.factory)(declaration)
+    }
+}
+
+/// Extensible Rust-owned registry mapping [`ToolCapabilityId`] values declared
+/// in Scheme to concrete [`ToolCapabilityBinder`] factories.
+#[derive(Default)]
+pub struct ToolCapabilityRegistry {
+    binders: HashMap<ToolCapabilityId, Arc<dyn ToolCapabilityBinder>>,
+}
+
+impl ToolCapabilityRegistry {
+    /// Create an empty capability registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a reusable [`ToolCapabilityBinder`]. Duplicate capability IDs fail closed.
+    pub fn register_binder(
+        &mut self,
+        binder: Arc<dyn ToolCapabilityBinder>,
+    ) -> Result<&mut Self, ModelToolCatalogError> {
+        let key = binder.capability_id().clone();
+        if self.binders.contains_key(&key) {
+            return Err(ModelToolCatalogError::DuplicateCapability);
+        }
+        self.binders.insert(key, binder);
+        Ok(self)
+    }
+
+    /// Register a closure-backed capability factory for `capability_id`.
+    pub fn register_fn<F>(
+        &mut self,
+        capability_id: ToolCapabilityId,
+        factory: F,
+    ) -> Result<&mut Self, ModelToolCatalogError>
+    where
+        F: Fn(&ModelToolDeclaration) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.register_binder(Arc::new(FnCapabilityBinder {
+            capability_id,
+            factory,
+        }))
+    }
+
+    /// Check whether `capability_id` is backed by a registered Rust binder.
+    #[must_use]
+    pub fn supports(&self, capability_id: &ToolCapabilityId) -> bool {
+        self.binders.contains_key(capability_id)
+    }
+
+    /// Bind one admitted Scheme declaration to its registered Rust handler.
+    pub fn bind_declaration(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError> {
+        let binder = self
+            .binders
+            .get(declaration.capability_id())
+            .ok_or(ModelToolCatalogError::UnsupportedCapability)?;
+        binder.bind(declaration)
+    }
+
+    /// Bind an entire admitted Scheme declaration set into a [`ModelToolCatalog`].
+    /// Refuses duplicate tool names and any undeclared/unregistered capability fail-closed.
+    pub fn bind_declarations(
+        &self,
+        declarations: impl IntoIterator<Item = ModelToolDeclaration>,
+    ) -> Result<ModelToolCatalog, ModelToolCatalogError> {
+        let mut catalog = ModelToolCatalog::new();
+        for declaration in declarations {
+            let handler = self.bind_declaration(&declaration)?;
+            catalog.register(declaration, handler)?;
+        }
+        Ok(catalog)
+    }
 }
 
 /// Computes a canonical SHA-256 digest (`sha256:<64 hex>`) binding a tool's
