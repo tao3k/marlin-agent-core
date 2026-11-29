@@ -11,4 +11,5 @@
   namespace: ""
   owner-id: "marlin.scheme"
   description: ""
-  handle-query: #f)
+  handle-query: #f
+  handle-command: #f)

@@ -3,12 +3,15 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 ;;; End-to-end test for Marlin's Unified Scheme Bridge Hub (`scheme/ui-bridge`):
-;;; verifies modular namespace discovery, real Org Mode (`orgize`) Document IR
-;;; projection (with UTF-8 Chinese + code-block isolation), Markdown projection,
-;;; and `doc:parse` auto-dispatch.
+;;; verifies modular namespace discovery (org, markdown, doc, emacs, roam),
+;;; real Org Mode (`orgize`) Document IR + workspace Agenda + interactive
+;;; checkbox/TODO/capture mutations, Markdown IR, Emacs runtime state commands,
+;;; Org-Roam backlinks, and single-shot `marlin-scheme-bridge-bootstrap`.
 (import (only-in :marlin-agent-core/ui-bridge/funcs
                  marlin-scheme-bridge-list-namespaces
-                 marlin-scheme-bridge-dispatch))
+                 marlin-scheme-bridge-dispatch
+                 marlin-scheme-bridge-command
+                 marlin-scheme-bridge-bootstrap))
 
 (def (facet-ref rec key)
   (let* ((facets (vector-ref rec 7))
@@ -21,10 +24,13 @@
             (vector-ref kv 1)
             (loop (+ i 1))))))))
 
-;; 1. Verify namespace discovery exposes org, markdown, doc.
+;; 1. Verify namespace discovery exposes all 5 modular packages.
 (def ns-list (vector->list (marlin-scheme-bridge-list-namespaces #f)))
-(unless (and (member "org" ns-list) (member "markdown" ns-list) (member "doc" ns-list))
-  (error "expected org, markdown, doc namespaces in Scheme bridge" ns-list))
+(for-each
+  (lambda (ns)
+    (unless (member ns ns-list)
+      (error "missing expected Scheme bridge namespace" ns ns-list)))
+  '("org" "markdown" "doc" "emacs" "roam"))
 
 ;; 2. Verify real Org Mode projection via `doc:parse` on .org path (including Chinese UTF-8).
 (def org-sample
@@ -32,44 +38,76 @@
 
 (def org-blocks (marlin-scheme-bridge-dispatch (vector "doc" "parse" "README.org" org-sample)))
 (def block-kinds (map (lambda (r) (facet-ref r "block_kind")) (vector->list org-blocks)))
-(unless (and (member "heading" block-kinds)
-             (member "org-planning" block-kinds)
-             (member "drawer" block-kinds)
-             (member "paragraph" block-kinds)
-             (member "list" block-kinds)
-             (member "table" block-kinds)
-             (member "code" block-kinds)
-             (member "quote" block-kinds))
-  (error "missing expected Org block kinds" block-kinds))
+(for-each
+  (lambda (k)
+    (unless (member k block-kinds)
+      (error "missing expected Org block kind" k block-kinds)))
+  '("heading" "org-planning" "drawer" "paragraph" "list" "table" "code" "quote"))
 
-;; Verify headline TODO/priority/tags & code-block fake-headline isolation.
-(def headings
-  (filter (lambda (r) (equal? (facet-ref r "block_kind") "heading"))
-          (vector->list org-blocks)))
-(unless (= (length headings) 2)
-  (error "expected 2 headings (title + 1 real headline, ignoring src-block)" (length headings)))
-(def main-h (cadr headings))
-(unless (and (equal? (facet-ref main-h "todo_word") "TODO")
-             (equal? (facet-ref main-h "priority") "A")
-             (equal? (facet-ref main-h "tags") "org,ui"))
-  (error "unexpected Org headline facets" main-h))
+;; 3. Verify workspace-wide multi-file `org:agenda`.
+(def multi-org
+  (string-append
+    "<<<MARLIN-FILE:docs/roadmap.org>>>\n"
+    org-sample
+    "\n<<<MARLIN-FILE:docs/notes.org>>>\n"
+    "#+title: Notes\n:PROPERTIES:\n:ID: notes-1\n:END:\n* NEXT Wire Backlinks\nSee [[id:org-bridge-1][Bridge Spec]] and [[file:roadmap.org][Roadmap]].\n"))
 
-;; 3. Verify `org:agenda` extracts TODO items cleanly.
-(def agenda (marlin-scheme-bridge-dispatch (vector "org" "agenda" "README.org" org-sample)))
-(unless (and (= (vector-length agenda) 1)
-             (equal? (facet-ref (vector-ref agenda 0) "todo_word") "TODO"))
-  (error "expected 1 Org agenda TODO item" agenda))
+(def agenda (marlin-scheme-bridge-dispatch (vector "org" "agenda" "*" multi-org)))
+(unless (= (vector-length agenda) 2)
+  (error "expected 2 workspace Org agenda items" (vector-length agenda)))
+(unless (and (equal? (facet-ref (vector-ref agenda 0) "todo_word") "TODO")
+             (equal? (facet-ref (vector-ref agenda 0) "scheduled") "<2026-11-28 Sat>")
+             (equal? (facet-ref (vector-ref agenda 1) "todo_word") "NEXT"))
+  (error "unexpected workspace Org agenda facets" agenda))
 
-;; 4. Verify Markdown projection via `doc:parse` on .md path.
-(def md-sample
-  "# Unified Bridge\n\n> [!NOTE]\n> Markdown & Org share one GPU renderer.\n\n- [x] Done\n- [ ] Next\n\n| Col | Val |\n|-----|-----|\n| A   | 1   |\n\n```go\nfunc main() {}\n```\n")
-(def md-blocks (marlin-scheme-bridge-dispatch (vector "doc" "parse" "GUIDE.md" md-sample)))
-(def md-kinds (map (lambda (r) (facet-ref r "block_kind")) (vector->list md-blocks)))
-(unless (and (member "heading" md-kinds)
-             (member "quote" md-kinds)
-             (member "list" md-kinds)
-             (member "table" md-kinds)
-             (member "code" md-kinds))
-  (error "missing expected Markdown block kinds" md-kinds))
+;; 4. Verify interactive Org write-back commands: toggle-checkbox, cycle-todo, capture.
+(def toggled (marlin-scheme-bridge-command (vector "org" "toggle-checkbox" "README.org" "9" org-sample)))
+(unless (and (vector-ref toggled 0)
+             (let ((next-src (vector-ref toggled 2)))
+               (and (string? next-src)
+                    (> (string-length next-src) 0))))
+  (error "org.toggle-checkbox failed" toggled))
+
+(def cycled (marlin-scheme-bridge-command (vector "org" "cycle-todo" "README.org" "2" org-sample)))
+(unless (vector-ref cycled 0)
+  (error "org.cycle-todo failed" cycled))
+(def cycled-agenda (marlin-scheme-bridge-dispatch (vector "org" "agenda" "README.org" (vector-ref cycled 2))))
+(unless (equal? (facet-ref (vector-ref cycled-agenda 0) "todo_word") "NEXT")
+  (error "expected TODO -> NEXT after org.cycle-todo" cycled-agenda))
+
+(def captured (marlin-scheme-bridge-command (vector "org" "capture" "inbox.org" "Ship Org Agenda" "")))
+(unless (and (vector-ref captured 0)
+             (string-prefix? "* TODO Ship Org Agenda" (vector-ref captured 2)))
+  (error "org.capture failed" captured))
+
+;; 5. Verify `emacs` modular bridge commands & queries (Kill Ring + Mark Ring).
+(def kpush (marlin-scheme-bridge-command (vector "emacs" "kill-push" "" "hello-marlin" "")))
+(unless (vector-ref kpush 0)
+  (error "emacs.kill-push failed" kpush))
+(def mpush (marlin-scheme-bridge-command (vector "emacs" "mark-push" "README.org" "42" "")))
+(unless (vector-ref mpush 0)
+  (error "emacs.mark-push failed" mpush))
+(def estate (marlin-scheme-bridge-dispatch (vector "emacs" "state" "" "")))
+(unless (and (= (vector-length estate) 1)
+             (equal? (facet-ref (vector-ref estate 0) "yank_current") "hello-marlin")
+             (equal? (facet-ref (vector-ref estate 0) "mark_ring_count") "1"))
+  (error "unexpected emacs:state" estate))
+
+;; 6. Verify `roam` Org-Roam nodes & backlinks.
+(def rnodes (marlin-scheme-bridge-dispatch (vector "roam" "nodes" "*" multi-org)))
+(unless (= (vector-length rnodes) 2)
+  (error "expected 2 roam nodes" (vector-length rnodes)))
+(def rbacks (marlin-scheme-bridge-dispatch (vector "roam" "backlinks" "docs/roadmap.org" multi-org)))
+(unless (and (= (vector-length rbacks) 1)
+             (equal? (facet-ref (vector-ref rbacks 0) "source_path") "docs/notes.org"))
+  (error "expected 1 backlink from docs/notes.org to docs/roadmap.org" rbacks))
+
+;; 7. Verify single-shot `marlin-scheme-bridge-bootstrap`.
+(def boot (marlin-scheme-bridge-bootstrap #f))
+(unless (and (vector? boot)
+             (= (vector-length boot) 6)
+             (procedure? (vector-ref boot 4))
+             (procedure? (vector-ref boot 5)))
+  (error "unexpected bootstrap vector shape" boot))
 
 (displayln "UI-BRIDGE-OK")

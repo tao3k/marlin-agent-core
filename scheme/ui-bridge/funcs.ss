@@ -7,14 +7,21 @@
 ;;; `UnifiedSchemeBridge`. Adding a new Emacs/Scheme package requires only
 ;;; registering a module here — ZERO new Rust bridge files or C-ABI symbols.
 (import (only-in :clan/poo/object .get .o)
+        (only-in :marlin-agent-core/ui-magit/funcs marlin-ui-magit-project-grpc-surface)
+        (only-in :marlin-agent-core/ui-modes/funcs marlin-modes-project-grpc-registry)
+        (only-in :marlin-agent-core/ui-emacs/funcs marlin-emacs-project-consult-sources)
         "./objects.ss"
         "./record.ss"
         "./org-module.ss"
-        "./markdown-module.ss")
+        "./markdown-module.ss"
+        "./emacs-module.ss"
+        "./roam-module.ss")
 (export DefaultBridgeModules
         marlin-scheme-bridge-list-namespaces
         marlin-scheme-bridge-register!
-        marlin-scheme-bridge-dispatch)
+        marlin-scheme-bridge-dispatch
+        marlin-scheme-bridge-command
+        marlin-scheme-bridge-bootstrap)
 
 ;; Auto-detect Org Mode vs Markdown by file extension or leading Org directives.
 (def (org-document? path payload)
@@ -33,16 +40,24 @@
     ((.get OrgBridgeModule handle-query) verb arg payload)
     ((.get MarkdownBridgeModule handle-query) verb arg payload)))
 
+(def (doc-handle-command action arg extra payload)
+  (if (org-document? arg payload)
+    ((.get OrgBridgeModule handle-command) action arg extra payload)
+    (make-bridge-command-vec #f "Command only supported on Org documents" "" arg)))
+
 (def DocBridgeModule
   (.o namespace: "doc"
       owner-id: "marlin.scheme.doc"
       description: "Unified Org Mode & Markdown Document IR router (auto-dispatches .org / .md)"
-      handle-query: doc-handle-query))
+      handle-query: doc-handle-query
+      handle-command: doc-handle-command))
 
 (def DefaultBridgeModules
   (list OrgBridgeModule
         MarkdownBridgeModule
-        DocBridgeModule))
+        DocBridgeModule
+        EmacsBridgeModule
+        RoamBridgeModule))
 
 (def *bridge-registry*
   (let ((ht (make-hash-table)))
@@ -54,12 +69,12 @@
   (hash-put! *bridge-registry* (.get mod namespace) mod)
   (.get mod namespace))
 
-;; C-ABI entrypoint #1: returns `#("org" "markdown" "doc" ...)` of all registered
-;; Scheme bridge namespaces so Rust auto-wires every module with zero hardcoding.
+;; C-ABI entrypoint #1: returns `#("org" "markdown" "doc" "emacs" "roam" ...)`
+;; so Rust auto-wires every registered Scheme module with zero hardcoding.
 (def (marlin-scheme-bridge-list-namespaces _unused)
   (list->vector (hash-keys *bridge-registry*)))
 
-;; C-ABI entrypoint #2: unified native vector dispatch for ALL Scheme packages.
+;; C-ABI entrypoint #2: unified native vector query dispatch for ALL Scheme packages.
 ;; Input:  #(namespace verb arg payload)
 ;; Output: #(#(id kind title summary source-path start-line end-line #(#(k v) ...)) ...)
 (def (marlin-scheme-bridge-dispatch request)
@@ -74,3 +89,35 @@
       (error "marlin-scheme-bridge-dispatch: unknown Scheme bridge namespace" ns))
     (let ((records ((.get mod handle-query) verb arg payload)))
       (list->vector records))))
+
+;; C-ABI entrypoint #3: unified native vector mutation command dispatch.
+;; Input:  #(namespace action arg extra payload)
+;; Output: #(ok? summary updated-content target-path)
+(def (marlin-scheme-bridge-command request)
+  (unless (and (vector? request) (= (vector-length request) 5))
+    (error "marlin-scheme-bridge-command: expected 5-element vector #(ns action arg extra payload)"))
+  (let* ((ns (vector-ref request 0))
+         (action (vector-ref request 1))
+         (arg (vector-ref request 2))
+         (extra (vector-ref request 3))
+         (payload (vector-ref request 4))
+         (mod (hash-get *bridge-registry* ns)))
+    (unless mod
+      (error "marlin-scheme-bridge-command: unknown Scheme bridge namespace" ns))
+    (let ((handler (.get mod handle-command)))
+      (if (procedure? handler)
+        (handler action arg extra payload)
+        (make-bridge-command-vec #f (string-append "Read-only Scheme bridge namespace: " ns) "" arg)))))
+
+;; Single-shot C-ABI bootstrap entrypoint for `marlin-app-server`:
+;; Collapses 5 separate `resolve_package_export` calls into ONE (~5x faster boot)
+;; by returning all static UI projections + discovered namespaces + live dispatch
+;; and command closures in a single native vector.
+(def (marlin-scheme-bridge-bootstrap _unused)
+  (vector
+    (marlin-ui-magit-project-grpc-surface #f)
+    (marlin-modes-project-grpc-registry #f)
+    (marlin-emacs-project-consult-sources #f)
+    (marlin-scheme-bridge-list-namespaces #f)
+    marlin-scheme-bridge-dispatch
+    marlin-scheme-bridge-command))

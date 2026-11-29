@@ -116,6 +116,13 @@ where
         }
     }
 
+    /// Invalidates all cached entries (e.g. after a SchemeBridge mutation write-back).
+    pub fn clear(&self) {
+        if let Ok(mut map) = self.entries.write() {
+            map.clear();
+        }
+    }
+
     /// Spawns a deduplicated background refresh when a Tokio runtime is active.
     /// Concurrent requests for the same `key` coalesce into a single execution.
     pub fn spawn_background<F, Fut>(&self, key: K, loader: F)
@@ -293,10 +300,19 @@ pub trait PackageBridge: Send + Sync {
     }
 }
 
+/// Typed mutation outcome returned by `SchemeBridgeBackend::dispatch_command`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemeCommandResult {
+    pub ok: bool,
+    pub summary: String,
+    pub updated_content: Option<String>,
+    pub target_path: Option<String>,
+}
+
 /// Resident single-threaded Gerbil Scheme VM backend plugged once into
-/// `BridgeRegistry`. Every Scheme-owned package (`org`, `markdown`, `doc`, and
-/// any future Scheme module registered in `scheme/ui-bridge`) is served through
-/// this single uniform trait with zero per-package Rust bridge boilerplate.
+/// `BridgeRegistry`. Every Scheme-owned package (`org`, `markdown`, `doc`,
+/// `emacs`, `roam`, and any future Scheme module registered in `scheme/ui-bridge`)
+/// is served through this single uniform trait with zero per-package Rust bridge boilerplate.
 pub trait SchemeBridgeBackend: Send + Sync {
     /// Lists all namespaces dynamically exported by `scheme/ui-bridge`.
     fn namespaces(&self) -> Vec<String>;
@@ -312,9 +328,37 @@ pub trait SchemeBridgeBackend: Send + Sync {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static>,
     >;
+
+    /// Invokes `marlin-scheme-bridge-command(#(namespace action arg extra payload))`
+    /// over native Gerbil C-ABI FFI for interactive mutations (Org checkbox/TODO/capture,
+    /// Emacs kill-ring/mark-ring/jumper/hooks, etc.).
+    fn dispatch_command(
+        &self,
+        namespace: &str,
+        action: &str,
+        arg: Option<&str>,
+        extra: &str,
+        payload: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<SchemeCommandResult, String>> + Send + 'static>,
+    > {
+        let ns = namespace.to_owned();
+        let act = action.to_owned();
+        let _ = (arg, extra, payload);
+        Box::pin(async move {
+            Ok(SchemeCommandResult {
+                ok: false,
+                summary: format!("command {ns}.{act} not implemented by backend"),
+                updated_content: None,
+                target_path: None,
+            })
+        })
+    }
 }
 
 const MAX_SCHEME_BRIDGE_FILE_BYTES: u64 = 512 * 1024;
+const MAX_WORKSPACE_ORG_FILES: usize = 128;
+const MAX_WORKSPACE_ORG_BUNDLE_BYTES: usize = 512 * 1024;
 const SCHEME_BRIDGE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Single generic `PackageBridge` adapter serving ANY namespace declared inside
@@ -346,24 +390,130 @@ impl UnifiedSchemeBridge {
         }
     }
 
-    fn resolve_file_payload(&self, arg: Option<&str>) -> Result<(String, String, u128), String> {
+    fn expand_workspace_path(&self, raw: &str) -> PathBuf {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Ok(home) = std::env::var("HOME")
+        {
+            return PathBuf::from(home).join(rest);
+        }
+        let p = Path::new(trimmed);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.workspace_root.join(p)
+        }
+    }
+
+    /// Collects workspace `.org` files into a multi-file manifest for workspace-wide
+    /// `org:agenda` and `roam:*` queries, returning `(bundle_text, aggregate_mtime_hash)`.
+    fn collect_workspace_org_bundle(&self) -> (String, u128) {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, u128)>) {
+            if out.len() >= MAX_WORKSPACE_ORG_FILES {
+                return;
+            }
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            let mut dirs = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with('.')
+                    || matches!(
+                        name_str.as_ref(),
+                        "target" | "node_modules" | "dist" | "build" | "vendor"
+                    )
+                {
+                    continue;
+                }
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("org"))
+                {
+                    let mtime = entry
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    out.push((rel, path, mtime));
+                    if out.len() >= MAX_WORKSPACE_ORG_FILES {
+                        return;
+                    }
+                }
+            }
+            dirs.sort();
+            for sub in dirs {
+                walk(root, &sub, out);
+                if out.len() >= MAX_WORKSPACE_ORG_FILES {
+                    return;
+                }
+            }
+        }
+
+        let mut files = Vec::new();
+        walk(&self.workspace_root, &self.workspace_root, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut bundle = String::new();
+        let mut agg_hash: u128 = files.len() as u128;
+        for (rel, path, mtime) in files {
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if bundle.len() + bytes.len() + rel.len() + 32 > MAX_WORKSPACE_ORG_BUNDLE_BYTES {
+                break;
+            }
+            agg_hash = agg_hash.wrapping_mul(1099511628211).wrapping_add(mtime);
+            bundle.push_str("<<<MARLIN-FILE:");
+            bundle.push_str(&rel);
+            bundle.push_str(">>>\n");
+            bundle.push_str(&String::from_utf8_lossy(&bytes));
+            if !bundle.ends_with('\n') {
+                bundle.push('\n');
+            }
+        }
+        (bundle, agg_hash)
+    }
+
+    fn needs_workspace_org_bundle(&self, verb: &str, arg: Option<&str>) -> bool {
+        if self.namespace == "roam" {
+            return true;
+        }
+        if self.namespace == "org" && verb == "agenda" {
+            return matches!(
+                arg.map(str::trim),
+                None | Some("") | Some("*") | Some("workspace")
+            );
+        }
+        false
+    }
+
+    fn resolve_file_payload(
+        &self,
+        verb: &str,
+        arg: Option<&str>,
+    ) -> Result<(String, String, u128), String> {
+        if self.needs_workspace_org_bundle(verb, arg) {
+            let (bundle, hash) = self.collect_workspace_org_bundle();
+            let display_arg = arg.map(str::trim).unwrap_or("*").to_owned();
+            return Ok((display_arg, bundle, hash));
+        }
         let Some(raw) = arg.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok((String::new(), String::new(), 0));
         };
-        let expanded = if let Some(rest) = raw.strip_prefix("~/") {
-            if let Ok(home) = std::env::var("HOME") {
-                PathBuf::from(home).join(rest)
-            } else {
-                PathBuf::from(raw)
-            }
-        } else {
-            let p = Path::new(raw);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                self.workspace_root.join(p)
-            }
-        };
+        let expanded = self.expand_workspace_path(raw);
         let meta = match fs::metadata(&expanded) {
             Ok(m) if m.is_file() => m,
             _ => return Ok((raw.to_owned(), String::new(), 0)),
@@ -391,6 +541,52 @@ impl UnifiedSchemeBridge {
             .into_owned();
         Ok((display_path, text, mtime_nanos))
     }
+
+    /// Safely resolves `target` inside `self.workspace_root` (rejecting path traversal)
+    /// and atomically writes `updated` to disk.
+    fn write_workspace_file_atomic(&self, target: &str, updated: &str) -> Result<PathBuf, String> {
+        let ws_canon = fs::canonicalize(&self.workspace_root)
+            .unwrap_or_else(|_| self.workspace_root.clone());
+        let candidate = self.expand_workspace_path(target);
+        let resolved = if candidate.exists() {
+            fs::canonicalize(&candidate)
+                .map_err(|e| format!("canonicalize {}: {e}", candidate.display()))?
+        } else {
+            let parent = candidate
+                .parent()
+                .ok_or_else(|| format!("invalid target path: {target}"))?;
+            if !parent.exists() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+            }
+            let parent_canon = fs::canonicalize(parent)
+                .map_err(|e| format!("canonicalize parent {}: {e}", parent.display()))?;
+            let fname = candidate
+                .file_name()
+                .ok_or_else(|| format!("missing filename: {target}"))?;
+            parent_canon.join(fname)
+        };
+        if !resolved.starts_with(&ws_canon) {
+            return Err(format!(
+                "refusing SchemeBridge write outside workspace root: {}",
+                resolved.display()
+            ));
+        }
+        let tmp_name = format!(
+            ".{}.marlin-tmp-{}",
+            resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("org"),
+            std::process::id()
+        );
+        let tmp_path = resolved.with_file_name(tmp_name);
+        fs::write(&tmp_path, updated.as_bytes())
+            .map_err(|e| format!("write temp {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, &resolved)
+            .map_err(|e| format!("atomic rename {}: {e}", resolved.display()))?;
+        Ok(resolved)
+    }
 }
 
 #[tonic::async_trait]
@@ -409,7 +605,7 @@ impl PackageBridge for UnifiedSchemeBridge {
         arg: Option<&str>,
         _raw_query: &str,
     ) -> Result<Vec<GraphRecordView>, String> {
-        let (resolved_arg, payload, mtime_nanos) = self.resolve_file_payload(arg)?;
+        let (resolved_arg, payload, mtime_nanos) = self.resolve_file_payload(verb, arg)?;
         let cache_key = format!("{}|{}|{}|{}", self.namespace, verb, resolved_arg, mtime_nanos);
         let ns = self.namespace.clone();
         let verb_owned = verb.to_owned();
@@ -448,6 +644,78 @@ impl PackageBridge for UnifiedSchemeBridge {
                 },
             )
             .await
+    }
+
+    async fn execute_command(
+        &self,
+        raw_command: &str,
+    ) -> Result<Option<BridgeCommandOutcome>, String> {
+        let trimmed = raw_command.trim();
+        let prefix = format!("{}.", self.namespace);
+        let Some(after_ns) = trimmed.strip_prefix(&prefix) else {
+            return Ok(None);
+        };
+        let mut parts = after_ns.splitn(2, char::is_whitespace);
+        let action = parts.next().unwrap_or("").trim();
+        if action.is_empty() {
+            return Ok(None);
+        }
+        let rest = parts.next().unwrap_or("").trim();
+        let (arg_str, extra_str) = if let Some((a, b)) = rest.split_once('\t') {
+            (a.trim(), b.trim())
+        } else if let Some((a, b)) = rest.split_once(char::is_whitespace) {
+            (a.trim(), b.trim())
+        } else {
+            (rest, "")
+        };
+
+        let (resolved_arg, payload) = if !arg_str.is_empty() {
+            let expanded = self.expand_workspace_path(arg_str);
+            if expanded.is_file() {
+                let bytes = fs::read(&expanded)
+                    .map_err(|e| format!("read {}: {e}", expanded.display()))?;
+                (
+                    arg_str.to_owned(),
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                )
+            } else {
+                (arg_str.to_owned(), String::new())
+            }
+        } else {
+            (String::new(), String::new())
+        };
+
+        let arg_opt = if resolved_arg.is_empty() {
+            None
+        } else {
+            Some(resolved_arg.as_str())
+        };
+        let res = self
+            .backend
+            .dispatch_command(&self.namespace, action, arg_opt, extra_str, &payload)
+            .await?;
+
+        if res.ok
+            && let Some(updated) = res.updated_content.as_deref().filter(|s| !s.is_empty())
+        {
+            let write_target = res
+                .target_path
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or(arg_opt)
+                .ok_or_else(|| {
+                    "SchemeBridge command returned content without target path".to_owned()
+                })?;
+            self.write_workspace_file_atomic(write_target, updated)?;
+            self.cache.clear();
+        }
+
+        Ok(Some(BridgeCommandOutcome {
+            ok: res.ok,
+            summary: res.summary,
+            owner_id: self.owner_id.clone(),
+            trajectory: None,
+        }))
     }
 }
 

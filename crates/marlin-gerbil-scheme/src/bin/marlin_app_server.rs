@@ -94,11 +94,18 @@ fn run_scheme_vm_plane(
     };
     let _ = runtime.set_package_resolution_progress(PackageResolutionProgress::Quiet);
 
-    match marlin_gerbil_scheme::scheme_ui_keymap::project_scheme_ui_surface(&runtime, scheme_dir_str)
-    {
-        Ok(surface) => {
+    // Single-shot bootstrap resolves ONE Scheme export (`marlin-scheme-bridge-bootstrap`)
+    // to project authoritative UI surfaces (commands/keymap/transients/modes/consult)
+    // AND mount the resident unified SchemeBridge actor (`org`, `markdown`, `doc`, `emacs`, `roam`).
+    let ws_root = resolve_workspace_root();
+    match marlin_gerbil_scheme::scheme_bridge_actor::SchemeBridgeActor::bootstrap(
+        &runtime,
+        scheme_dir_str,
+    ) {
+        Ok((actor, handle, surface)) => {
+            let mounted = host.register_scheme_backend(ws_root, Arc::new(handle));
             eprintln!(
-                "marlin-app-server: projected authoritative Scheme UI surface via C-ABI FFI in {:.1}ms (commands={}, keymap={}, transients={}, mode_records={})",
+                "marlin-app-server: single-shot Scheme bootstrap online in {:.1}ms (commands={}, keymap={}, transients={}, mode_records={}, namespaces={mounted:?})",
                 t0.elapsed().as_secs_f64() * 1000.0,
                 surface.commands.len(),
                 surface.keymap.len(),
@@ -107,31 +114,12 @@ fn run_scheme_vm_plane(
             );
             host.set_scheme_mode_records(surface.mode_records);
             host.set_scheme_ui_surface(surface.commands, surface.keymap, surface.transients);
-        }
-        Err(err) => {
-            eprintln!(
-                "marlin-app-server: Scheme UI keymap/mode FFI projection failed (build `just scheme-build`?): {err}"
-            );
-        }
-    }
-
-    // Mount the ONE unified SchemeBridge actor onto the host BridgeRegistry,
-    // auto-exposing every Scheme package (`org`, `markdown`, `doc`, and any
-    // future module in `scheme/ui-bridge`) on the resident main OS thread.
-    let ws_root = resolve_workspace_root();
-    match marlin_gerbil_scheme::scheme_bridge_actor::SchemeBridgeActor::open(
-        &runtime,
-        scheme_dir_str,
-    ) {
-        Ok((actor, handle)) => {
-            let mounted = host.register_scheme_backend(ws_root, Arc::new(handle));
-            eprintln!(
-                "marlin-app-server: resident unified SchemeBridge online (namespaces={mounted:?})"
-            );
             actor.run_loop();
         }
         Err(err) => {
-            eprintln!("marlin-app-server: unified SchemeBridge actor unavailable: {err}");
+            eprintln!(
+                "marlin-app-server: single-shot Scheme bootstrap failed (build `just scheme-build`?): {err}"
+            );
         }
     }
 }

@@ -240,4 +240,5 @@
   (.o namespace: "markdown"
       owner-id: "marlin.scheme.markdown"
       description: "Modular Gerbil Scheme Markdown projector emitting unified doc.block IR"
-      handle-query: markdown-handle-query))
+      handle-query: markdown-handle-query
+      handle-command: #f))

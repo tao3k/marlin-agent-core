@@ -4,7 +4,7 @@
 
 ;;; Select the modules owned by Marlin.
 
-(import (only-in :tao3k/yuanxu/prelude yuanxu!))
+(import (only-in :tao3k/yuanxu/lang yuanxu!))
 
 (yuanxu!
   :load-modules "."
@@ -26,8 +26,8 @@
   (ui-workspaces)
   (ui-modes)
   (ui-emacs)
-  (ui-bridge)
   (ui-magit)
+  (ui-bridge)
   (search-engine)
   (repair +ast-patch)
   (search-dsl)

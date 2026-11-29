@@ -366,40 +366,207 @@
                       (list (cons "level" lvl) (cons "todo_word" todo)))))
           (loop (cdr rem) (+ i 1) (cons rec acc)))))))
 
-;; Extract TODO/NEXT/WAITING/DONE agenda items (`org:agenda@<path>`).
-(def (org-project-agenda path source)
+(def *extra-todo-keywords* '("TODO" "NEXT" "WAITING" "HOLD" "DONE" "CANCELLED"))
+
+(def (extract-headline-todo-and-title raw-todo raw-title)
+  (let ((t (or raw-todo ""))
+        (title (or raw-title "")))
+    (if (not (string=? t ""))
+      (values t title)
+      (let* ((trimmed (str-trim title))
+             (matched (find (lambda (kw)
+                              (or (string=? trimmed kw)
+                                  (string-prefix? (string-append kw " ") trimmed)))
+                            *extra-todo-keywords*)))
+        (if matched
+          (let ((klen (string-length matched)))
+            (values matched
+                    (if (> (string-length trimmed) klen)
+                      (str-trim (substring trimmed klen (string-length trimmed)))
+                      "")))
+          (values "" title))))))
+
+;; Extract TODO/NEXT/WAITING/DONE agenda items (`org:agenda@<path>` or workspace bundle).
+(def (org-project-agenda-single path source start-idx)
   (let* ((projected (marlin-context-org-source-graph source))
          (owned (.get projected source))
          (bytes (string->bytes owned))
          (g (.get projected graph))
          (field-of (.get g field-of))
+         (by-parent (index-children (.get g records)))
          (headlines (sort-list (filter (lambda (r)
                                          (and (equal? (.get r kind) "headline")
-                                              (let ((tw (safe-field field-of r "todo-keyword")))
-                                                (and (string? tw) (not (string=? tw ""))))))
+                                              (let-values (((tw _t)
+                                                            (extract-headline-todo-and-title
+                                                              (safe-field field-of r "todo-keyword")
+                                                              (safe-field field-of r "title"))))
+                                                (not (string=? tw "")))))
                                        (.get g records))
                                (lambda (a b) (< (.get a start) (.get b start))))))
-    (let loop ((rem headlines) (i 0) (acc '()))
+    (let loop ((rem headlines) (i start-idx) (acc '()))
       (if (null? rem)
-        (reverse acc)
+        (values (reverse acc) i)
         (let* ((r (car rem))
-               (todo (or (safe-field field-of r "todo-keyword") ""))
                (prio (or (safe-field field-of r "priority") ""))
-               (title (or (safe-field field-of r "title") ""))
                (tags (as-string-list (safe-field field-of r "tags")))
                (line (byte-offset->line bytes (.get r start)))
-               (rec (make-bridge-record-vec
-                      (string-append "org:agenda:" (number->string i))
-                      "org.agenda_item"
-                      title
-                      todo
-                      path
-                      line
-                      line
-                      (list (cons "todo_word" todo)
-                            (cons "priority" prio)
-                            (cons "tags" (str-join tags ","))))))
-          (loop (cdr rem) (+ i 1) (cons rec acc)))))))
+               (children (or (hash-get by-parent (.get r id)) '()))
+               (plan (find (lambda (c) (equal? (.get c kind) "planning")) children))
+               (plan-pairs
+                 (if plan
+                   (let ((ks (as-string-list (safe-field field-of plan "key")))
+                         (vs (as-string-list (safe-field field-of plan "value"))))
+                     (let ploop ((rk ks) (rv vs) (pacc '()))
+                       (if (or (null? rk) (null? rv))
+                         (reverse pacc)
+                         (ploop (cdr rk) (cdr rv)
+                                (cons (cons (str-downcase (car rk)) (car rv)) pacc)))))
+                   '()))
+               (scheduled (or (let ((p (assoc "scheduled" plan-pairs))) (and p (cdr p))) ""))
+               (deadline (or (let ((p (assoc "deadline" plan-pairs))) (and p (cdr p))) "")))
+          (let-values (((todo title)
+                        (extract-headline-todo-and-title
+                          (safe-field field-of r "todo-keyword")
+                          (safe-field field-of r "title"))))
+            (let ((rec (make-bridge-record-vec
+                         (string-append "org:agenda:" (number->string i))
+                         "org.agenda_item"
+                         title
+                         todo
+                         path
+                         line
+                         line
+                         (list (cons "todo_word" todo)
+                               (cons "priority" prio)
+                               (cons "tags" (str-join tags ","))
+                               (cons "scheduled" scheduled)
+                               (cons "deadline" deadline)
+                               (cons "path" path)))))
+              (loop (cdr rem) (+ i 1) (cons rec acc)))))))))
+
+(def (org-project-agenda path source)
+  (let ((files (parse-multi-file-payload path source)))
+    (let loop ((rem files) (idx 0) (acc '()))
+      (if (null? rem)
+        acc
+        (let-values (((recs next-idx)
+                      (org-project-agenda-single (caar rem) (cdar rem) idx)))
+          (loop (cdr rem) next-idx (append acc recs)))))))
+
+;; --- Pure Org Mode Mutation Commands (`org.toggle-checkbox`, `org.cycle-todo`, `org.capture`) ---
+
+(def (parse-line-number s)
+  (let ((n (string->number (str-trim s))))
+    (if (and (exact-integer? n) (> n 0)) n 1)))
+
+(def (replace-nth xs idx1 fn)
+  (let loop ((rem xs) (i 1) (acc '()))
+    (cond
+      ((null? rem) (values (reverse acc) #f))
+      ((= i idx1)
+       (let-values (((next changed?) (fn (car rem))))
+         (values (append (reverse (cons next acc)) (cdr rem)) changed?)))
+      (else (loop (cdr rem) (+ i 1) (cons (car rem) acc))))))
+
+(def (toggle-checkbox-in-line line)
+  (let ((len (string-length line)))
+    (let loop ((i 0))
+      (cond
+        ((>= (+ i 3) len) (values line #f))
+        ((and (char=? (string-ref line i) #\[)
+              (char=? (string-ref line (+ i 2)) #\])
+              (let ((ch (string-ref line (+ i 1))))
+                (or (char=? ch #\space) (char=? ch #\X) (char=? ch #\x) (char=? ch #\-))))
+         (let* ((ch (string-ref line (+ i 1)))
+                (next-ch (if (or (char=? ch #\X) (char=? ch #\x)) " " "X"))
+                (updated (string-append (substring line 0 (+ i 1))
+                                        next-ch
+                                        (substring line (+ i 2) len))))
+           (values updated #t)))
+        (else (loop (+ i 1)))))))
+
+(def (org-cmd-toggle-checkbox path extra payload)
+  (let* ((target-line (parse-line-number extra))
+         (lines (str-split-lines payload)))
+    (let-values (((updated changed?) (replace-nth lines target-line toggle-checkbox-in-line)))
+      (if changed?
+        (make-bridge-command-vec
+          #t
+          (string-append "Toggled checkbox at " path ":" (number->string target-line))
+          (str-join updated "\n")
+          path)
+        (make-bridge-command-vec
+          #f
+          (string-append "No Org checkbox found at line " (number->string target-line))
+          ""
+          path)))))
+
+(def *org-todo-states* '("TODO" "NEXT" "WAITING" "DONE"))
+
+(def (next-todo-state cur)
+  (cond
+    ((not cur) "TODO")
+    ((string=? cur "TODO") "NEXT")
+    ((string=? cur "NEXT") "WAITING")
+    ((string=? cur "WAITING") "DONE")
+    (else #f)))
+
+(def (cycle-todo-in-line line)
+  (let ((len (string-length line)))
+    (let count-stars ((s 0))
+      (if (and (< s len) (char=? (string-ref line s) #\*))
+        (count-stars (+ s 1))
+        (if (or (= s 0) (>= s len) (not (char=? (string-ref line s) #\space)))
+          (values line #f)
+          (let* ((stars (substring line 0 s))
+                 (rest (str-trim (substring line (+ s 1) len)))
+                 (matched (find (lambda (kw)
+                                  (or (string=? rest kw)
+                                      (string-prefix? (string-append kw " ") rest)))
+                                *org-todo-states*))
+                 (body (if matched
+                         (let ((klen (string-length matched)))
+                           (if (> (string-length rest) klen)
+                             (str-trim (substring rest klen (string-length rest)))
+                             ""))
+                         rest))
+                 (next-kw (next-todo-state matched))
+                 (updated (if next-kw
+                            (if (string=? body "")
+                              (string-append stars " " next-kw)
+                              (string-append stars " " next-kw " " body))
+                            (string-append stars " " body))))
+            (values updated #t)))))))
+
+(def (org-cmd-cycle-todo path extra payload)
+  (let* ((target-line (parse-line-number extra))
+         (lines (str-split-lines payload)))
+    (let-values (((updated changed?) (replace-nth lines target-line cycle-todo-in-line)))
+      (if changed?
+        (make-bridge-command-vec
+          #t
+          (string-append "Cycled TODO state at " path ":" (number->string target-line))
+          (str-join updated "\n")
+          path)
+        (make-bridge-command-vec
+          #f
+          (string-append "No Org headline found at line " (number->string target-line))
+          ""
+          path)))))
+
+(def (org-cmd-capture path extra payload)
+  (let* ((title (str-trim extra))
+         (clean-title (if (string=? title "") "Captured Note" title))
+         (entry (string-append "* TODO " clean-title "\n"))
+         (updated (cond
+                    ((string=? (str-trim payload) "") entry)
+                    ((str-suffix? "\n" payload) (string-append payload "\n" entry))
+                    (else (string-append payload "\n\n" entry)))))
+    (make-bridge-command-vec
+      #t
+      (string-append "Captured TODO into " path ": " clean-title)
+      updated
+      path)))
 
 (def (org-handle-query verb arg payload)
   (cond
@@ -407,8 +574,16 @@
     ((string=? verb "agenda") (org-project-agenda arg payload))
     (else (org-project-blocks arg payload))))
 
+(def (org-handle-command action arg extra payload)
+  (cond
+    ((string=? action "toggle-checkbox") (org-cmd-toggle-checkbox arg extra payload))
+    ((string=? action "cycle-todo") (org-cmd-cycle-todo arg extra payload))
+    ((string=? action "capture") (org-cmd-capture arg extra payload))
+    (else (make-bridge-command-vec #f (string-append "Unknown org command: " action) "" arg))))
+
 (def OrgBridgeModule
   (.o namespace: "org"
       owner-id: "marlin.scheme.org"
-      description: "Authoritative Gerbil Scheme Org Mode parser & projector (orgize)"
-      handle-query: org-handle-query))
+      description: "Authoritative Gerbil Scheme Org Mode parser, projector & editor (orgize)"
+      handle-query: org-handle-query
+      handle-command: org-handle-command))
