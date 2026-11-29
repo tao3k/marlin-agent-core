@@ -774,15 +774,65 @@ fn append_cross_language_ffi_section(
     }
 }
 
+/// Grouped `find-impact` render payload carrying the compact role/layer summary,
+/// deterministic per-layer L0 `read-file` hydration checklist, and bounded body lines.
+pub(super) struct GroupedImpactRender {
+    pub summary: String,
+    pub next_reads: Option<String>,
+    pub lines: Vec<String>,
+}
+
+fn impact_file_priority(by_role: &ImpactRoleSites<'_>) -> usize {
+    IMPACT_ROLE_ORDER
+        .iter()
+        .position(|role| by_role.get(role).is_some_and(|sites| !sites.is_empty()))
+        .unwrap_or(IMPACT_ROLE_ORDER.len())
+}
+
+fn build_impact_layer_next_reads(
+    prod_files: &ImpactFilesByRole<'_>,
+    ffi_hits: &[CrossFfiBoundaryHit],
+    max_layers: usize,
+) -> Option<String> {
+    let mut best_by_layer: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for (&path, by_role) in prod_files {
+        let layer = impact_layer_key(path);
+        let priority = impact_file_priority(by_role);
+        best_by_layer
+            .entry(layer)
+            .and_modify(|cur| {
+                if (priority, path) < (cur.0, cur.1.as_str()) {
+                    *cur = (priority, path.to_owned());
+                }
+            })
+            .or_insert_with(|| (priority, path.to_owned()));
+    }
+    for hit in ffi_hits {
+        let layer = impact_layer_key(&hit.ffi_path);
+        best_by_layer
+            .entry(layer)
+            .or_insert_with(|| (0, hit.ffi_path.clone()));
+    }
+    if best_by_layer.is_empty() {
+        return None;
+    }
+    let cmds: Vec<String> = best_by_layer
+        .into_values()
+        .take(max_layers)
+        .map(|(_, path)| format!("(read-file \"{path}\" signature-only?: #t)"))
+        .collect();
+    Some(cmds.join(", "))
+}
+
 /// Group `find-impact` `(role, scope, symbol, path, line)` rows into a
-/// production-first blast-radius summary, affected-crate/layer matrix, inline
-/// target definition snippets, auto-followed cross-language FFI boundaries, and
-/// per-file role lines.
+/// production-first blast-radius summary, affected-crate/layer matrix,
+/// per-layer L0 hydration checklist, inline target definition snippets,
+/// auto-followed cross-language FFI boundaries, and per-file role lines.
 pub(super) fn render_grouped_impact_lines(
     rows: &[SearchDslStructuredRow],
     index: Option<&WorkspaceSearchIndex>,
     body_budget: usize,
-) -> (String, Vec<String>) {
+) -> GroupedImpactRender {
     let mut prod_counts: HashMap<&str, usize> = HashMap::new();
     let mut test_counts: HashMap<&str, usize> = HashMap::new();
     let mut prod_files: ImpactFilesByRole<'_> = BTreeMap::new();
@@ -824,6 +874,7 @@ pub(super) fn render_grouped_impact_lines(
         .for_each(|hit| {
             *prod_layers.entry(impact_layer_key(&hit.ffi_path)).or_insert(0) += 1;
         });
+    let next_reads = build_impact_layer_next_reads(&prod_files, &ffi_hits, 6);
     let layer_rollup = if prod_layers.is_empty() {
         String::new()
     } else {
@@ -882,7 +933,11 @@ pub(super) fn render_grouped_impact_lines(
             lines.push(line);
         }
     }
-    (summary, lines)
+    GroupedImpactRender {
+        summary,
+        next_reads,
+        lines,
+    }
 }
 
 #[cfg(test)]

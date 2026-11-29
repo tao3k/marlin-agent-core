@@ -203,12 +203,17 @@ fn grouped_impact_renderer_orders_prod_before_test_and_summarizes_roles() {
         },
     ];
     assert!(is_impact_row_shape(&rows));
-    let (summary, lines) = render_grouped_impact_lines(&rows, None, 4096);
+    let rendered = render_grouped_impact_lines(&rows, None, 4096);
     assert_eq!(
-        summary,
+        rendered.summary,
         "prod(2: def=1, caller=1) | test(1: ref=1)\naffected_layers: crates/a(2)"
     );
-    let joined = lines.join("");
+    assert_eq!(
+        rendered.next_reads.as_deref(),
+        Some("(read-file \"crates/a/src/types.rs\" signature-only?: #t)"),
+        "next_reads must pick the highest-priority prod file (def before caller) per affected layer"
+    );
+    let joined = rendered.lines.join("");
     let prod_pos = joined.find("[PROD]").expect("PROD section");
     let test_pos = joined.find("[TEST]").expect("TEST section");
     assert!(prod_pos < test_pos, "PROD must appear before TEST: {joined}");
@@ -269,17 +274,114 @@ fn grouped_impact_renderer_follows_cross_language_ffi_boundaries_automatically()
         path: Some("crates/search-engine/src/edb_bridge/runner.rs".to_owned()),
         line: Some(1),
     }];
-    let (summary, lines) = render_grouped_impact_lines(&rows, Some(&index), 8192);
+    let rendered = render_grouped_impact_lines(&rows, Some(&index), 8192);
     assert!(
-        summary.contains("scheme/c-abi(1)"),
-        "expected scheme/c-abi layer in affected_layers summary: {summary}"
+        rendered.summary.contains("scheme/c-abi(1)"),
+        "expected scheme/c-abi layer in affected_layers summary: {}",
+        rendered.summary
     );
-    let joined = lines.join("");
+    let next_reads = rendered
+        .next_reads
+        .as_deref()
+        .expect("next_reads checklist for multi-layer impact");
+    assert!(
+        next_reads.contains("(read-file \"crates/search-engine/src/edb_bridge/runner.rs\" signature-only?: #t)")
+            && next_reads.contains("(read-file \"scheme/c-abi/search-dsl.ss\" signature-only?: #t)"),
+        "next_reads must include both Rust and auto-followed Scheme FFI layers: {next_reads}"
+    );
+    let joined = rendered.lines.join("");
     assert!(
         joined.contains("[CROSS-LANGUAGE FFI BOUNDARY]")
             && joined.contains("marlin-search-dsl-eval-edb (c-abi: marlin_search_dsl_eval_edb)")
             && joined.contains("scheme/c-abi/search-dsl.ss:L5 [def: L1]")
             && joined.contains("(def (marlin-search-dsl-eval-edb input)"),
         "expected auto-followed cross-language FFI section with inline Scheme def: {joined}"
+    );
+}
+
+#[test]
+fn ascent_text_renderer_prioritizes_prod_rows_and_emits_exact_truncation_recovery_hint() {
+    use super::super::render::{AscentRenderInputs, render_ascent_search_text};
+    use super::super::types::{SearchDslDecodeContext, SearchDslExecutionMode};
+    use agent_semantic_search::{WorkspaceEdbPrefilter, WorkspaceIndexConfig, WorkspaceSearchIndex};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
+    let snapshot = index.project_prefiltered_edb(&WorkspaceEdbPrefilter {
+        languages: &[],
+        documents: &[],
+        path_prefix: None,
+        extension: None,
+        required_tokens: &[],
+        max_files: 8,
+        max_facts: 64,
+    });
+    let rows = vec![
+        SearchDslStructuredRow {
+            cells: vec![
+                "TestHelper".to_owned(),
+                "fn".to_owned(),
+                "crates/marlin-agent-stream/tests/stream_test.rs".to_owned(),
+                "12".to_owned(),
+            ],
+            display: "TestHelper | fn | crates/marlin-agent-stream/tests/stream_test.rs:12"
+                .to_owned(),
+            path: Some("crates/marlin-agent-stream/tests/stream_test.rs".to_owned()),
+            line: Some(12),
+        },
+        SearchDslStructuredRow {
+            cells: vec![
+                "ModelStreamingGateway".to_owned(),
+                "trait".to_owned(),
+                "crates/marlin-agent-stream/src/gateway.rs".to_owned(),
+                "40".to_owned(),
+            ],
+            display: "ModelStreamingGateway | trait | crates/marlin-agent-stream/src/gateway.rs:40"
+                .to_owned(),
+            path: Some("crates/marlin-agent-stream/src/gateway.rs".to_owned()),
+            line: Some(40),
+        },
+        SearchDslStructuredRow {
+            cells: vec![
+                "validate_stream_turn".to_owned(),
+                "fn".to_owned(),
+                "crates/marlin-agent-stream/src/gateway.rs".to_owned(),
+                "88".to_owned(),
+            ],
+            display: "validate_stream_turn | fn | crates/marlin-agent-stream/src/gateway.rs:88"
+                .to_owned(),
+            path: Some("crates/marlin-agent-stream/src/gateway.rs".to_owned()),
+            line: Some(88),
+        },
+    ];
+    let rendered = render_ascent_search_text(AscentRenderInputs {
+        snapshot: &snapshot,
+        ctx: SearchDslDecodeContext {
+            output_limit: 4096,
+            index: None,
+            prefilter: None,
+        },
+        mode: SearchDslExecutionMode::Ascent,
+        relation: "answer",
+        rows: &rows,
+        total_results: 65,
+        repairs: &[],
+        canonical_query: None,
+        explicit_context: None,
+    });
+    let prod_pos = rendered
+        .find("ModelStreamingGateway")
+        .expect("prod row present");
+    let test_pos = rendered.find("TestHelper").expect("test row present");
+    assert!(
+        prod_pos < test_pos,
+        "production rows must be ordered ahead of test rows in generic L1 output:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("exclude-tests?: #t")
+            && rendered.contains("path-prefix: \"crates/marlin-agent-stream/\"")
+            && rendered.contains("limit: 65")
+            && rendered.contains("(read-file \"crates/marlin-agent-stream/src/gateway.rs\" signature-only?: #t)"),
+        "truncation recovery hint must carry top prod crate prefix, exact limit: 65, and top prod read-file:\n{rendered}"
     );
 }

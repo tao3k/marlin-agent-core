@@ -10,9 +10,9 @@ use std::sync::{Arc, RwLock};
 
 use marlin_agent_protocol::{ModelToolCall, ModelToolName};
 use marlin_agent_runtime::{
-    ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, RuntimeContext, RuntimeFuture,
-    RuntimeTask, TokioAgentRuntime, ToolDeclarationRequest, ToolParameterName, ToolParameterSpec,
-    ToolParameterSpecRequest, ToolParameterType, ToolRuntime,
+    CapabilityToolDeclarationRequest, ModelToolDeclaration, ModelToolOutcome, RuntimeContext,
+    RuntimeFuture, RuntimeTask, TokioAgentRuntime, ToolCapabilityId, ToolParameterName,
+    ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType, ToolRuntime,
 };
 use marlin_agent_search_engine::SearchDslSessionId;
 use tokio::sync::oneshot;
@@ -121,9 +121,9 @@ impl Drop for LoopbackSearchGrpcServer {
     }
 }
 
-/// Convert declared read-only search [`ModelToolDeclaration`]s into protobuf
+/// Convert declared read-only [`ModelToolDeclaration`]s into protobuf
 /// [`ToolSchemaEntry`] records served by `GetToolSchema`, preserving the full
-/// multi-parameter typed schema declared in Scheme.
+/// multi-parameter typed schema and extensible [`ToolCapabilityId`] declared in Scheme.
 #[must_use]
 pub fn tool_schema_entries_from_declarations(
     declarations: &[ModelToolDeclaration],
@@ -133,7 +133,7 @@ pub fn tool_schema_entries_from_declarations(
         .map(|decl| ToolSchemaEntry {
             name: decl.definition().name.as_str().to_owned(),
             description: decl.definition().description.clone(),
-            argument_name: decl.argument().to_owned(),
+            argument_name: decl.primary_argument().unwrap_or_default().to_owned(),
             timeout_seconds: u32::try_from(decl.timeout().as_secs()).unwrap_or(u32::MAX),
             output_limit: u32::try_from(decl.output_limit()).unwrap_or(u32::MAX),
             read_only: true,
@@ -148,13 +148,15 @@ pub fn tool_schema_entries_from_declarations(
                     allowed_values: param.allowed_values().to_vec(),
                 })
                 .collect(),
+            capability_id: decl.capability_id().as_str().to_owned(),
         })
         .collect()
 }
 
-/// Reconstruct a validated read-only search [`ModelToolDeclaration`] from a
-/// remote `marlin.search.v1.SearchGateway/GetToolSchema` [`ToolSchemaEntry`],
-/// preserving the exact B11 SHA-256 [`marlin_agent_runtime::schema_digest_for_definition`].
+/// Reconstruct a validated read-only [`ModelToolDeclaration`] from a remote
+/// `marlin.search.v1.SearchGateway/GetToolSchema` [`ToolSchemaEntry`],
+/// preserving the exact [`ToolCapabilityId`] and B11 SHA-256
+/// [`marlin_agent_runtime::schema_digest_for_definition`].
 pub fn declaration_from_tool_schema_entry(
     entry: &ToolSchemaEntry,
 ) -> Result<ModelToolDeclaration, &'static str> {
@@ -162,6 +164,11 @@ pub fn declaration_from_tool_schema_entry(
         return Err("search gateway schema entry must certify read_only=true");
     }
     let name = ModelToolName::new(entry.name.clone())?;
+    let capability_id = if entry.capability_id.trim().is_empty() {
+        ToolCapabilityId::search()
+    } else {
+        ToolCapabilityId::new(entry.capability_id.clone())?
+    };
     let parameters = entry
         .parameters
         .iter()
@@ -175,10 +182,10 @@ pub fn declaration_from_tool_schema_entry(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    ModelToolDeclaration::from_request(ToolDeclarationRequest {
+    ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
         name,
         description: entry.description.clone(),
-        capability: ModelToolCapability::Search,
+        capability_id,
         parameters,
         timeout_seconds: u64::from(entry.timeout_seconds),
         output_limit: usize::try_from(entry.output_limit).map_err(|_| "output limit overflow")?,

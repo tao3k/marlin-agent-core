@@ -518,30 +518,86 @@ fn append_zero_hit_diagnostic(
     append_nearest_symbol_recovery(rendered_text, snapshot, index, prefilter);
 }
 
+fn path_layer_prefix(path: &str) -> Option<String> {
+    let mut segs = path.split('/').filter(|s| !s.is_empty());
+    match (segs.next(), segs.next(), segs.next()) {
+        (Some(a), Some(b), Some(_)) => Some(format!("{a}/{b}/")),
+        (Some(a), Some(_), None) => Some(format!("{a}/")),
+        _ => None,
+    }
+}
+
+fn row_is_test_like(row: &SearchDslStructuredRow) -> bool {
+    if let Some(path) = row.path.as_deref() {
+        return is_test_like_recovery_path(path);
+    }
+    row.cells.iter().any(|c| is_test_like_recovery_path(c))
+}
+
+fn prioritize_prod_rows(rows: &[SearchDslStructuredRow]) -> Vec<&SearchDslStructuredRow> {
+    let mut prod = Vec::with_capacity(rows.len());
+    let mut tests = Vec::new();
+    for row in rows {
+        if row_is_test_like(row) {
+            tests.push(row);
+        } else {
+            prod.push(row);
+        }
+    }
+    prod.extend(tests);
+    prod
+}
+
+fn top_prod_prefix_and_file<'a>(rows: &[&'a SearchDslStructuredRow]) -> (Option<String>, Option<&'a str>) {
+    let mut prefix_counts: HashMap<String, usize> = HashMap::new();
+    let mut file_counts: HashMap<&'a str, usize> = HashMap::new();
+    for row in rows {
+        if let Some(path) = row.path.as_deref()
+            && !is_test_like_recovery_path(path)
+        {
+            *file_counts.entry(path).or_insert(0) += 1;
+            if let Some(prefix) = path_layer_prefix(path) {
+                *prefix_counts.entry(prefix).or_insert(0) += 1;
+            }
+        }
+    }
+    let top_prefix = prefix_counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(p, _)| p);
+    let top_file = file_counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(f, _)| f);
+    (top_prefix, top_file)
+}
+
 fn format_truncation_next_query_hint(
     snapshot: &WorkspaceEdbSnapshot,
-    rows: &[SearchDslStructuredRow],
+    rows: &[&SearchDslStructuredRow],
+    total_results: usize,
     prefilter: Option<&OwnedWorkspaceEdbPrefilter>,
 ) -> String {
-    let looks_like_test = |p: &str| {
-        let lc = p.to_ascii_lowercase();
-        lc.contains("/tests/") || lc.starts_with("tests/") || lc.contains("_test.") || lc.contains("/t/")
-    };
-    let test_rows = rows
-        .iter()
-        .filter(|r| r.cells.iter().any(|c| looks_like_test(c)))
-        .count();
+    let test_rows = rows.iter().filter(|r| row_is_test_like(r)).count();
+    let (top_prod_prefix, top_prod_file) = top_prod_prefix_and_file(rows);
     let mut hints = Vec::new();
     if test_rows > 0 {
         hints.push("exclude-tests?: #t".to_owned());
     }
     if prefilter.and_then(|pf| pf.path_prefix.as_deref()).is_none() {
-        let sample_prefix = infer_sample_path_prefix(snapshot)
+        let sample_prefix = top_prod_prefix
+            .or_else(|| infer_sample_path_prefix(snapshot))
             .unwrap_or_else(|| "<dir>/".to_owned());
         hints.push(format!("path-prefix: \"{sample_prefix}\""));
     }
-    hints.push("name-all: (\"stem1\" \"stem2\")".to_owned());
-    hints.push("or raise limit:".to_owned());
+    if total_results <= 120 {
+        hints.push(format!("limit: {total_results}"));
+    } else {
+        hints.push("name-all: (\"stem1\" \"stem2\")".to_owned());
+    }
+    if let Some(file) = top_prod_file {
+        hints.push(format!("or (read-file \"{file}\" signature-only?: #t)"));
+    }
     hints.join(", ")
 }
 
@@ -565,7 +621,13 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
     let grouped_collision_mode = is_collision_row_shape(rows) && explicit_context.is_none();
     let grouped_impact_mode =
         !grouped_collision_mode && is_impact_row_shape(rows) && explicit_context.is_none();
-    let (body_lines, grouped_collisions_meta, impact_summary) = if grouped_collision_mode {
+    let ordered_rows: Vec<&SearchDslStructuredRow> = if grouped_collision_mode || grouped_impact_mode
+    {
+        rows.iter().collect()
+    } else {
+        prioritize_prod_rows(rows)
+    };
+    let (body_lines, grouped_collisions_meta, impact_meta) = if grouped_collision_mode {
         let rendered = render_grouped_collision_lines(rows, ctx.index, body_budget);
         (
             rendered.lines,
@@ -573,19 +635,27 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
             None,
         )
     } else if grouped_impact_mode {
-        let (summary, lines) = render_grouped_impact_lines(rows, ctx.index, body_budget);
-        (lines, None, Some(summary))
+        let rendered = render_grouped_impact_lines(rows, ctx.index, body_budget);
+        (
+            rendered.lines,
+            None,
+            Some((rendered.summary, rendered.next_reads)),
+        )
     } else {
         // Attach zero-I/O RAM source snippets automatically for concise L1 Ascent results
         // (or whenever the query explicitly requests `(context N)`), eliminating follow-up grep rounds.
         let effective_context = match explicit_context {
             Some(n) => Some(n.min(8)),
-            None if ctx.index.is_some() && !rows.is_empty() && rows.len() <= 8 => Some(1),
-            None if ctx.index.is_some() && !rows.is_empty() && rows.len() <= 20 => Some(0),
+            None if ctx.index.is_some() && !ordered_rows.is_empty() && ordered_rows.len() <= 8 => {
+                Some(1)
+            }
+            None if ctx.index.is_some() && !ordered_rows.is_empty() && ordered_rows.len() <= 20 => {
+                Some(0)
+            }
             None => None,
         };
         let mut body_bytes = 0usize;
-        let lines: Vec<String> = rows
+        let lines: Vec<String> = ordered_rows
             .iter()
             .map(|row| format_ascent_row_with_context(row, ctx.index, effective_context))
             .take_while(|line| {
@@ -628,8 +698,11 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
             );
         }
     }
-    if let Some(summary) = impact_summary {
+    if let Some((summary, next_reads)) = impact_meta {
         let _ = writeln!(rendered_text, "impact_summary: {summary}");
+        if let Some(checklist) = next_reads {
+            let _ = writeln!(rendered_text, "next_reads: {checklist}");
+        }
     }
     if ctx
         .prefilter
@@ -644,9 +717,9 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
     if !grouped_collision_mode
         && truncated
         && returned_results > 1
-        && rows.first().is_some_and(|r| r.cells.len() >= 2)
+        && ordered_rows.first().is_some_and(|r| r.cells.len() >= 2)
     {
-        let distinct_keys: HashSet<&str> = rows
+        let distinct_keys: HashSet<&str> = ordered_rows
             .iter()
             .take(returned_results)
             .filter_map(|r| r.cells.first().map(String::as_str))
@@ -656,7 +729,12 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
             "sampling: diverse-by-key ({} distinct keys across {returned_results} returned rows)",
             distinct_keys.len()
         );
-        if let Some(top_keys) = summarize_top_keys(&rows[..returned_results], 5) {
+        let top_slice: Vec<SearchDslStructuredRow> = ordered_rows
+            .iter()
+            .take(returned_results)
+            .map(|r| (*r).clone())
+            .collect();
+        if let Some(top_keys) = summarize_top_keys(&top_slice, 5) {
             let _ = writeln!(rendered_text, "top_keys: {top_keys}");
         }
     }
@@ -672,7 +750,12 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
     rendered_text.extend(body_lines);
     if truncated {
         let omitted = total_results.saturating_sub(returned_results);
-        let hint = format_truncation_next_query_hint(snapshot, &rows[..returned_results], ctx.prefilter);
+        let hint = format_truncation_next_query_hint(
+            snapshot,
+            &ordered_rows[..returned_results],
+            total_results,
+            ctx.prefilter,
+        );
         let _ = writeln!(
             rendered_text,
             "... (+{omitted} omitted; next_query: narrow via {hint})"

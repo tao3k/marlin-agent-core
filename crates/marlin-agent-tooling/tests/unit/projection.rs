@@ -806,12 +806,33 @@ fn scheme_ffi_projects_extensible_custom_capabilities_and_binds_via_registry() {
             TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
         let service = SearchGatewayService::with_index_handle(
             SearchGatewayIndexHandle::empty(),
-            Vec::new(),
+            tool_schema_entries_from_declarations(&decoded[1..]),
             shared_test_search_dsl_session_runner(),
             owner.context(),
         );
         let server = LoopbackSearchGrpcServer::spawn_on(rt.handle(), service, &owner)
             .expect("spawn loopback gRPC");
+        // Verify HTTP/2 gRPC GetToolSchema round-trips custom multi-param (`git-inspect`)
+        // AND 0-param (`workspace-status`) tools with exact B11 SHA-256 preservation!
+        let remote_entries = rt
+            .block_on(async {
+                let mut client = server.client();
+                client.get_tool_schema(GetToolSchemaRequest {}).await
+            })
+            .expect("GetToolSchema RPC")
+            .into_inner()
+            .tools;
+        assert_eq!(remote_entries.len(), 2);
+        let remote_status = declaration_from_tool_schema_entry(&remote_entries[1])
+            .expect("reconstruct 0-param declaration from gRPC GetToolSchema");
+        assert_eq!(remote_status.capability_id().as_str(), "workspace-status");
+        assert_eq!(remote_status.primary_argument(), None);
+        assert!(remote_status.parameters().is_empty());
+        assert_eq!(
+            schema_digest_for_definition(&remote_status.definition()),
+            schema_digest_for_definition(&decoded[2].definition()),
+            "remote GetToolSchema must preserve exact B11 SHA-256 digest for 0-param custom tool"
+        );
         let session_id = Arc::new(RwLock::new(
             SearchDslSessionId::new("ext-cap-test").unwrap(),
         ));
@@ -994,12 +1015,32 @@ fn native_projection_binds_aitia_review_capability_fail_closed_until_registered(
             TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
         let service = SearchGatewayService::with_index_handle(
             SearchGatewayIndexHandle::empty(),
-            Vec::new(),
+            tool_schema_entries_from_declarations(&decoded[1..]),
             shared_test_search_dsl_session_runner(),
             owner.context(),
         );
         let server = LoopbackSearchGrpcServer::spawn_on(rt.handle(), service, &owner)
             .expect("spawn loopback gRPC");
+        // Verify HTTP/2 gRPC GetToolSchema round-trips BOTH `workspace_search` (capability="search")
+        // AND `aitia_review_step` (capability="review", 0 required params) with exact B11 SHA-256 digests!
+        let remote_entries = rt
+            .block_on(async {
+                let mut client = server.client();
+                client.get_tool_schema(GetToolSchemaRequest {}).await
+            })
+            .expect("GetToolSchema RPC")
+            .into_inner()
+            .tools;
+        assert_eq!(remote_entries.len(), 2);
+        let remote_review = declaration_from_tool_schema_entry(&remote_entries[1])
+            .expect("reconstruct review declaration from gRPC GetToolSchema");
+        assert_eq!(remote_review.capability_id().as_str(), AITIA_REVIEW_CAPABILITY_ID);
+        assert_eq!(remote_review.primary_argument(), None);
+        assert_eq!(
+            schema_digest_for_definition(&remote_review.definition()),
+            schema_digest_for_definition(&decoded[2].definition()),
+            "remote GetToolSchema must preserve exact B11 SHA-256 digest for optional-param review tool"
+        );
         let session_id = Arc::new(RwLock::new(
             SearchDslSessionId::new("p3-aitia-ffi").unwrap(),
         ));

@@ -39,6 +39,7 @@ message ToolSchemaEntry {
   uint32 output_limit = 5;
   bool read_only = 6;
   repeated ToolParameterEntry parameters = 7;
+  string capability_id = 8;
 }
 
 message GetToolSchemaResponse {
