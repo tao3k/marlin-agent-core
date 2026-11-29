@@ -7,7 +7,7 @@
 ;;; Better-Jumper, Hooks, Bookmarks, Consult virtual sources) through the ONE
 ;;; unified SchemeBridge with zero per-package Rust bridge code.
 (import (only-in :clan/poo/object .get .o)
-        (only-in :marlin-agent-core/emacs/core/funcs
+        (only-in "./funcs.ss"
                  marlin-emacs-make-session
                  marlin-emacs-kill-push
                  marlin-emacs-yank-current
@@ -20,8 +20,8 @@
                  marlin-emacs-add-hook
                  marlin-emacs-run-hooks
                  marlin-emacs-project-consult-sources)
-        "./record.ss"
-        "./mygo-view.ss")
+        "../../ui-elements/bridge-record.ss"
+        "../../ui-elements/mygo-view.ss")
 (export EmacsBridgeModule)
 
 (def *emacs-session* (marlin-emacs-make-session))

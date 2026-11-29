@@ -208,6 +208,7 @@ fn read_nonneg_usize(obj: RootedSchemeObject<'_>) -> Result<usize, AtomicEffectA
     }
 }
 
+#[cfg(feature = "external-program")]
 fn read_bool(obj: RootedSchemeObject<'_>) -> Result<bool, AtomicEffectAbiError> {
     match obj
         .as_ref()
@@ -414,6 +415,27 @@ pub fn encode_scheme_atomic_receipt_vector<'vm>(
 }
 
 /// Decodes an 8-slot rooted `FleetAuditCapsule.` vector from `marlin-fleet-workbench-controller-audit-capsule-vector`.
+#[cfg(not(feature = "external-program"))]
+pub fn decode_fleet_audit_capsule_vector(
+    obj: RootedSchemeObject<'_>,
+) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {
+    let raw: (usize, usize, usize, usize, usize, bool, bool, bool) =
+        crate::scheme_types::project_rooted_scheme_object(obj)
+            .map_err(|e| AtomicEffectAbiError(format!("project 8-slot audit capsule: {e}")))?;
+    Ok(FleetAuditCapsuleProjection {
+        active_actor_count: raw.0,
+        archived_actor_count: raw.1,
+        peek_count: raw.2,
+        total_active_defeaters: raw.3,
+        total_human_inbox_items: raw.4,
+        favored_path_collapsed: raw.5,
+        authenticates_evidence: raw.6,
+        authorizes_effect: raw.7,
+    })
+}
+
+/// Decodes an 8-slot rooted `FleetAuditCapsule.` vector from `marlin-fleet-workbench-controller-audit-capsule-vector`.
+#[cfg(feature = "external-program")]
 pub fn decode_fleet_audit_capsule_vector(
     obj: RootedSchemeObject<'_>,
 ) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {

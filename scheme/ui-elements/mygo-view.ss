@@ -2,9 +2,9 @@
 ;;;
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-;;; Declarative Scheme -> MyGo Component DSL (`scheme/ui-bridge/mygo-view.ss`).
+;;; Declarative Scheme -> MyGo Component DSL (`scheme/ui-elements/mygo-view.ss`).
 ;;;
-;;; Lets ANY Scheme package (`org`, `roam`, `emacs`, `dired`, `lsp`, ...)
+;;; Lets ANY Scheme package (`org`, `dired`, `emacs`, `lsp`, ...)
 ;;; author complete, interactive 120Hz Desktop & Mobile UI buffers and
 ;;; Minibuffer pickers purely in Scheme — with ZERO Go or Rust package code!
 ;;;
@@ -12,7 +12,7 @@
 ;;; into uniform `ui.node` native C-ABI vectors transported through the single
 ;;; `UnifiedSchemeBridge` and rendered natively by Go `buffer.RenderSchemeView`.
 (import (only-in :clan/poo/object .get .o)
-        "./record.ss")
+        "./bridge-record.ss")
 (export mygo-col
         mygo-row
         mygo-header

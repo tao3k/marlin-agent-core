@@ -11,9 +11,9 @@
 
 use std::fmt;
 
-use gerbil_scheme::{
-    CollectionKind, GerbilRuntime, RootedSchemeCollection, RootedSchemeObject, SchemeScalar,
-};
+use gerbil_scheme::{CollectionKind, GerbilRuntime, RootedSchemeObject, SchemeScalar};
+#[cfg(feature = "external-program")]
+use gerbil_scheme::RootedSchemeCollection;
 
 pub const MARLIN_GOVERNANCE_ADMISSION_SCHEMA_VERSION: u32 = 1;
 pub const MARLIN_GOVERNANCE_PROJECT_SYMBOL: &str = "marlin-governance-project-vector";
@@ -169,6 +169,7 @@ pub fn encode_governance_policy_request<'vm>(
     encode_vec(runtime, &slots)
 }
 
+#[cfg(feature = "external-program")]
 fn read_u64_slot(
     vec: &RootedSchemeCollection<'_>,
     idx: usize,
@@ -185,6 +186,7 @@ fn read_u64_slot(
     }
 }
 
+#[cfg(feature = "external-program")]
 fn read_bool_slot(
     vec: &RootedSchemeCollection<'_>,
     idx: usize,
@@ -201,6 +203,7 @@ fn read_bool_slot(
     }
 }
 
+#[cfg(feature = "external-program")]
 fn read_string_obj(
     obj: RootedSchemeObject<'_>,
     label: &str,
@@ -212,6 +215,7 @@ fn read_string_obj(
         .map_err(|e| GovernancePolicyAbiError(format!("decode utf8 string for {label}: {e}")))
 }
 
+#[cfg(feature = "external-program")]
 fn read_string_slot(
     vec: &RootedSchemeCollection<'_>,
     idx: usize,
@@ -223,6 +227,7 @@ fn read_string_slot(
     read_string_obj(obj, label)
 }
 
+#[cfg(feature = "external-program")]
 fn read_string_vec_slot(
     vec: &RootedSchemeCollection<'_>,
     idx: usize,
@@ -245,6 +250,7 @@ fn read_string_vec_slot(
     Ok(out)
 }
 
+#[cfg(feature = "external-program")]
 fn read_pair_vec_slot(
     vec: &RootedSchemeCollection<'_>,
     idx: usize,
@@ -279,7 +285,58 @@ fn read_pair_vec_slot(
     Ok(out)
 }
 
+#[cfg(not(feature = "external-program"))]
+#[derive(serde::Deserialize)]
+struct RawGovernancePolicyVec(
+    u64,
+    bool,
+    u64,
+    u64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, String)>,
+);
+
 /// Decodes a 14-slot rooted Gambit heap governance proof vector with fail-closed arity & version validation.
+#[cfg(not(feature = "external-program"))]
+pub fn decode_governance_policy_vector(
+    object: RootedSchemeObject<'_>,
+) -> Result<GovernancePolicyVectorProjection, GovernancePolicyAbiError> {
+    let raw: RawGovernancePolicyVec = crate::scheme_types::project_rooted_scheme_object(object)
+        .map_err(|e| GovernancePolicyAbiError(format!("project 14-slot governance vector: {e}")))?;
+    let schema_version = raw.0 as u32;
+    if schema_version != MARLIN_GOVERNANCE_ADMISSION_SCHEMA_VERSION {
+        return Err(GovernancePolicyAbiError(format!(
+            "unsupported schema_version {schema_version}"
+        )));
+    }
+    Ok(GovernancePolicyVectorProjection {
+        schema_version,
+        admitted: raw.1,
+        revocation_epoch: raw.2,
+        policy_revision: raw.3,
+        assessment_digest: raw.4,
+        taint_proof_digest: raw.5,
+        fixpoint_proof_digest: raw.6,
+        temporal_proof_digest: raw.7,
+        invalidation_digest: raw.8,
+        rejection_reasons: raw.9,
+        fenced_actors: raw.10,
+        blocked_tools: raw.11,
+        retracted_conclusions: raw.12,
+        cedar_policies: raw.13,
+    })
+}
+
+/// Decodes a 14-slot rooted Gambit heap governance proof vector with fail-closed arity & version validation.
+#[cfg(feature = "external-program")]
 pub fn decode_governance_policy_vector(
     object: RootedSchemeObject<'_>,
 ) -> Result<GovernancePolicyVectorProjection, GovernancePolicyAbiError> {

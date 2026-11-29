@@ -40,6 +40,7 @@
   (core)
   (org-mode)
   (markdown)
+  (dired)
   (magit)
   (hydra)
   (meow)

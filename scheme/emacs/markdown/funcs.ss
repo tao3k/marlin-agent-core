@@ -6,7 +6,7 @@
 ;;; uniform `doc.block` Document IR as `org-module.ss` so Go renders both Org
 ;;; Mode and Markdown on one 120Hz GPU pipeline with zero Go-side parsers.
 (import (only-in :clan/poo/object .o)
-        "./record.ss")
+        "../../ui-elements/bridge-record.ss")
 (export MarkdownBridgeModule
         markdown-project-blocks)
 

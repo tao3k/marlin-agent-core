@@ -6,7 +6,7 @@
 ;;; Emacs Org-mode package backed by native orgize AST & org-edit algebra.
 
 (import (only-in :clan/poo/object .def)
-        (only-in "../../ui-bridge/org-module.ss" OrgBridgeModule))
+        (only-in "./funcs.ss" OrgBridgeModule))
 (export OrgModeScope)
 
 (.def OrgModeScope

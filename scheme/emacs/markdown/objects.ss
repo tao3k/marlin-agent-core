@@ -6,7 +6,7 @@
 ;;; Emacs Markdown package backed by unified document projection.
 
 (import (only-in :clan/poo/object .def)
-        (only-in "../../ui-bridge/markdown-module.ss" MarkdownBridgeModule))
+        (only-in "./funcs.ss" MarkdownBridgeModule))
 (export MarkdownScope)
 
 (.def MarkdownScope

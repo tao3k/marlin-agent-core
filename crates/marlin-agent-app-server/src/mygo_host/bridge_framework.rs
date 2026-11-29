@@ -691,11 +691,88 @@ impl UnifiedSchemeBridge {
         self.namespace == "org" && matches!(verb, "agenda" | "view" | "backlinks")
     }
 
+    fn collect_confined_dired_listing(&self, raw_dir: &str) -> Result<(String, String, u128), String> {
+        let ws_canon = self.canonical_workspace_root()?;
+        let trimmed = raw_dir.trim();
+        let target_dir = if trimmed.is_empty() || trimmed == "." || trimmed == "*" {
+            ws_canon.clone()
+        } else {
+            self.confine_scheme_workspace_path(trimmed)?
+        };
+        let meta = fs::symlink_metadata(&target_dir)
+            .map_err(|e| format!("lstat {}: {e}", target_dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!("dired requires a workspace directory: {}", target_dir.display()));
+        }
+        let mut dirs: Vec<(String, u64, u128)> = Vec::new();
+        let mut files: Vec<(String, u64, u128)> = Vec::new();
+        let entries = fs::read_dir(&target_dir)
+            .map_err(|e| format!("read_dir {}: {e}", target_dir.display()))?;
+        for entry in entries.flatten().take(256) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = entry.path();
+            let rel = p
+                .strip_prefix(&ws_canon)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let m = entry.metadata().ok();
+            let sz = m.as_ref().map(|x| x.len()).unwrap_or(0);
+            let mt = m
+                .and_then(|x| x.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            if ft.is_dir() {
+                dirs.push((rel, 0, mt));
+            } else if ft.is_file() {
+                files.push((rel, sz, mt));
+            }
+        }
+        dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = String::new();
+        let mut agg: u128 = (dirs.len() + files.len()) as u128;
+        for (rel, _, mt) in dirs {
+            agg = agg.wrapping_mul(1099511628211).wrapping_add(mt);
+            out.push_str("dir\t");
+            out.push_str(&rel);
+            out.push_str("\t0\n");
+        }
+        for (rel, sz, mt) in files {
+            agg = agg.wrapping_mul(1099511628211).wrapping_add(mt);
+            out.push_str("file\t");
+            out.push_str(&rel);
+            out.push('\t');
+            out.push_str(&sz.to_string());
+            out.push('\n');
+        }
+        let rel_dir = target_dir
+            .strip_prefix(&ws_canon)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ".".to_owned());
+        Ok((rel_dir, out, agg))
+    }
+
     fn resolve_file_payload(
         &self,
         verb: &str,
         arg: Option<&str>,
     ) -> Result<(String, String, u128), String> {
+        if self.namespace == "dired" {
+            return self.collect_confined_dired_listing(arg.unwrap_or("."));
+        }
         if self.needs_workspace_org_bundle(verb, arg) {
             let (bundle, hash) = self.collect_workspace_org_bundle();
             let display_arg = arg.map(str::trim).unwrap_or("*").to_owned();

@@ -7,7 +7,7 @@
 
 (import (only-in :clan/poo/object .cc)
         (only-in :clan/poo/type List Record String Symbol)
-        (only-in "../../ui-bridge/types.ss" BridgeModuleContract))
+        (only-in "../../ui-elements/bridge-types.ss" BridgeModuleContract))
 (export MarkdownScopeContract)
 
 (def MarkdownScopeContract

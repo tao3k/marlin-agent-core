@@ -24,13 +24,13 @@
             (vector-ref kv 1)
             (loop (+ i 1))))))))
 
-;; 1. Verify namespace discovery exposes all 4 modular packages (`org`, `markdown`, `doc`, `emacs`).
+;; 1. Verify namespace discovery exposes all 5 modular packages (`org`, `markdown`, `doc`, `emacs`, `dired`).
 (def ns-list (vector->list (marlin-scheme-bridge-list-namespaces #f)))
 (for-each
   (lambda (ns)
     (unless (member ns ns-list)
       (error "missing expected Scheme bridge namespace" ns ns-list)))
-  '("org" "markdown" "doc" "emacs"))
+  '("org" "markdown" "doc" "emacs" "dired"))
 
 ;; 2. Verify real Org Mode projection via `doc:parse` on .org path (including Chinese UTF-8).
 (def org-sample
@@ -134,6 +134,17 @@
 (unless (and (> (vector-length emacs-view) 3)
              (equal? (vector-ref (vector-ref emacs-view 0) 1) "ui.node"))
   (error "expected ui.node tree from emacs:view" emacs-view))
+
+;; 7b. Verify pure-Scheme `*Dired*` declarative view & picker (`dired:view`, `dired:picker`).
+(def dired-payload "dir\tscheme\t0\nfile\tREADME.org\t1024\n")
+(def dired-view (marlin-scheme-bridge-dispatch (vector "dired" "view" "." dired-payload)))
+(unless (and (> (vector-length dired-view) 5)
+             (equal? (vector-ref (vector-ref dired-view 0) 1) "ui.node"))
+  (error "expected ui.node tree from dired:view" dired-view))
+(def dired-pick (marlin-scheme-bridge-dispatch (vector "dired" "picker" "." dired-payload)))
+(unless (and (= (vector-length dired-pick) 2)
+             (equal? (vector-ref (vector-ref dired-pick 0) 1) "ui.picker_item"))
+  (error "expected 2 ui.picker_item entries from dired:picker" dired-pick))
 
 ;; 8. Verify single-shot `marlin-scheme-bridge-bootstrap`.
 (def boot (marlin-scheme-bridge-bootstrap #f))

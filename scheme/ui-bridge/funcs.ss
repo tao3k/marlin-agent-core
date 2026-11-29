@@ -3,18 +3,20 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 ;;; Unified Scheme Bridge Hub (`scheme/ui-bridge/funcs.ss`):
-;;; ONE modular Scheme package dispatcher crossing C-ABI into Rust's single
-;;; `UnifiedSchemeBridge`. Adding a new Emacs/Scheme package requires only
-;;; registering a module here — ZERO new Rust bridge files or C-ABI symbols.
+;;; Thin C-ABI dispatcher aggregating independent Emacs packages under `scheme/emacs/`.
+;;; Adding a new Emacs package requires only implementing a module under `scheme/emacs/`
+;;; and plugging it into `DefaultBridgeModules` — ZERO Rust or Go boilerplate.
 (import (only-in :clan/poo/object .get .o)
-        (only-in :marlin-agent-core/emacs/magit/funcs marlin-ui-magit-project-grpc-surface)
-        (only-in :marlin-agent-core/emacs/modes/funcs marlin-modes-project-grpc-registry)
-        (only-in :marlin-agent-core/emacs/core/funcs marlin-emacs-project-consult-sources)
-        "./objects.ss"
-        "./record.ss"
-        "./org-module.ss"
-        "./markdown-module.ss"
-        "./emacs-module.ss")
+        (only-in "../ui-elements/bridge-record.ss"
+                 make-bridge-command-vec str-downcase str-suffix? str-trim)
+        (only-in "../emacs/magit/funcs.ss" marlin-ui-magit-project-grpc-surface)
+        (only-in "../emacs/modes/funcs.ss" marlin-modes-project-grpc-registry)
+        (only-in "../emacs/core/funcs.ss" marlin-emacs-project-consult-sources)
+        (only-in "../emacs/core/bridge.ss" EmacsBridgeModule)
+        (only-in "../emacs/org-mode/funcs.ss" OrgBridgeModule)
+        (only-in "../emacs/markdown/funcs.ss" MarkdownBridgeModule)
+        (only-in "../emacs/dired/funcs.ss" DiredBridgeModule)
+        "./objects.ss")
 (export DefaultBridgeModules
         marlin-scheme-bridge-list-namespaces
         marlin-scheme-bridge-register!
@@ -55,7 +57,8 @@
   (list OrgBridgeModule
         MarkdownBridgeModule
         DocBridgeModule
-        EmacsBridgeModule))
+        EmacsBridgeModule
+        DiredBridgeModule))
 
 (def *bridge-registry*
   (let ((ht (make-hash-table)))
@@ -67,7 +70,7 @@
   (hash-put! *bridge-registry* (.get mod namespace) mod)
   (.get mod namespace))
 
-;; C-ABI entrypoint #1: returns `#("org" "markdown" "doc" "emacs" "roam" ...)`
+;; C-ABI entrypoint #1: returns `#("org" "markdown" "doc" "emacs" "dired" ...)`
 ;; so Rust auto-wires every registered Scheme module with zero hardcoding.
 (def (marlin-scheme-bridge-list-namespaces _unused)
   (list->vector (hash-keys *bridge-registry*)))
