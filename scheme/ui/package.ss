@@ -14,12 +14,12 @@
                  marlin-ui-buffer-identities marlin-ui-buffer-command-entries
                  marlin-ui-buffer-alias-command-entries marlin-ui-make-frame)
         (only-in "../ui-components/components.ss" marlin-ui-static-buffer-nodes)
-        (only-in "../ui-meow/objects.ss" make-marlin-ui-keymap)
+        (only-in "../emacs/meow/objects.ss" make-marlin-ui-keymap)
         (only-in "../ui-components/config.ss" UiComponentsScope)
-        (only-in "../ui-modeline/config.ss" UiModelineScope)
+        (only-in "../emacs/modeline/config.ss" UiModelineScope)
         (only-in "../ui-transcript/config.ss" UiTranscriptScope)
-        (only-in "../ui-themes/config.ss" UiThemesScope)
-        (only-in "../ui-layout/config.ss" UiLayoutScope)
+        (only-in "../emacs/themes/config.ss" UiThemesScope)
+        (only-in "../emacs/layout/config.ss" UiLayoutScope)
         (only-in "./config.ss" make-ui-scope)
         (only-in "./package-types.ss" UiPackageDeclaration))
 (export UiPackage. make-ui-package marlin-ui-package-catalog

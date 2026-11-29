@@ -24,13 +24,13 @@
             (vector-ref kv 1)
             (loop (+ i 1))))))))
 
-;; 1. Verify namespace discovery exposes all 5 modular packages.
+;; 1. Verify namespace discovery exposes all 4 modular packages (`org`, `markdown`, `doc`, `emacs`).
 (def ns-list (vector->list (marlin-scheme-bridge-list-namespaces #f)))
 (for-each
   (lambda (ns)
     (unless (member ns ns-list)
       (error "missing expected Scheme bridge namespace" ns ns-list)))
-  '("org" "markdown" "doc" "emacs" "roam"))
+  '("org" "markdown" "doc" "emacs"))
 
 ;; 2. Verify real Org Mode projection via `doc:parse` on .org path (including Chinese UTF-8).
 (def org-sample
@@ -80,6 +80,24 @@
              (string-prefix? "* TODO Ship Org Agenda" (vector-ref captured 2)))
   (error "org.capture failed" captured))
 
+;; 4b. Verify S2 Org editing commands: schedule, deadline, set-tags, write-results, save-source.
+(def sched (marlin-scheme-bridge-command (vector "org" "schedule" "inbox.org" "1 2026-12-05" (vector-ref captured 2))))
+(unless (and (vector-ref sched 0)
+             (let ((lines (vector-ref sched 2)))
+               (and (string? lines) (> (string-length lines) 20))))
+  (error "org.schedule failed" sched))
+
+(def tagged (marlin-scheme-bridge-command (vector "org" "set-tags" "inbox.org" "1 org,babel" (vector-ref sched 2))))
+(unless (vector-ref tagged 0)
+  (error "org.set-tags failed" tagged))
+
+(def babel-src "#+NAME: eval-1\n#+begin_src sh\necho hi\n#+end_src\n")
+(def with-res (marlin-scheme-bridge-command (vector "org" "write-results" "babel.org" "eval-1\nhi" babel-src)))
+(unless (and (vector-ref with-res 0)
+             (let ((out (vector-ref with-res 2)))
+               (and (string? out) (> (string-length out) (string-length babel-src)))))
+  (error "org.write-results failed" with-res))
+
 ;; 5. Verify `emacs` modular bridge commands & queries (Kill Ring + Mark Ring).
 (def kpush (marlin-scheme-bridge-command (vector "emacs" "kill-push" "" "hello-marlin" "")))
 (unless (vector-ref kpush 0)
@@ -93,16 +111,31 @@
              (equal? (facet-ref (vector-ref estate 0) "mark_ring_count") "1"))
   (error "unexpected emacs:state" estate))
 
-;; 6. Verify `roam` Org-Roam nodes & backlinks.
-(def rnodes (marlin-scheme-bridge-dispatch (vector "roam" "nodes" "*" multi-org)))
-(unless (= (vector-length rnodes) 2)
-  (error "expected 2 roam nodes" (vector-length rnodes)))
-(def rbacks (marlin-scheme-bridge-dispatch (vector "roam" "backlinks" "docs/roadmap.org" multi-org)))
-(unless (and (= (vector-length rbacks) 1)
-             (equal? (facet-ref (vector-ref rbacks 0) "source_path") "docs/notes.org"))
-  (error "expected 1 backlink from docs/notes.org to docs/roadmap.org" rbacks))
+;; 6. Verify `org:backlinks` (powered by native orgize OrgLink AST — catches both id: and file: links).
+(def obacks (marlin-scheme-bridge-dispatch (vector "org" "backlinks" "docs/roadmap.org" multi-org)))
+(unless (and (= (vector-length obacks) 2)
+             (equal? (facet-ref (vector-ref obacks 0) "source_path") "docs/notes.org")
+             (equal? (facet-ref (vector-ref obacks 0) "link_target") "id:org-bridge-1")
+             (equal? (facet-ref (vector-ref obacks 1) "link_target") "file:roadmap.org"))
+  (error "expected 2 org:backlinks (id: + file:) from docs/notes.org to docs/roadmap.org" obacks))
 
-;; 7. Verify single-shot `marlin-scheme-bridge-bootstrap`.
+;; 7. Verify declarative Scheme -> MyGo component views (`org:view`, `org:picker`, `emacs:view`).
+(def org-view (marlin-scheme-bridge-dispatch (vector "org" "view" "*" multi-org)))
+(unless (and (> (vector-length org-view) 5)
+             (equal? (vector-ref (vector-ref org-view 0) 1) "ui.node"))
+  (error "expected ui.node component tree from org:view" org-view))
+
+(def org-pick (marlin-scheme-bridge-dispatch (vector "org" "picker" "docs/roadmap.org" org-sample)))
+(unless (and (= (vector-length org-pick) 1)
+             (equal? (vector-ref (vector-ref org-pick 0) 1) "ui.picker_item"))
+  (error "expected ui.picker_item entries from org:picker" org-pick))
+
+(def emacs-view (marlin-scheme-bridge-dispatch (vector "emacs" "view" "*" "")))
+(unless (and (> (vector-length emacs-view) 3)
+             (equal? (vector-ref (vector-ref emacs-view 0) 1) "ui.node"))
+  (error "expected ui.node tree from emacs:view" emacs-view))
+
+;; 8. Verify single-shot `marlin-scheme-bridge-bootstrap`.
 (def boot (marlin-scheme-bridge-bootstrap #f))
 (unless (and (vector? boot)
              (= (vector-length boot) 6)

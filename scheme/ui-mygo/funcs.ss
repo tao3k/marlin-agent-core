@@ -7,16 +7,16 @@
 (import (only-in :clan/poo/object .get .mix .o seal-object!)
         (only-in :clan/poo/type validate)
         (only-in :std/list/list find)
-        (only-in "../ui-centaur-tabs/config.ss" UiCentaurTabsScope)
+        (only-in "../emacs/centaur-tabs/config.ss" UiCentaurTabsScope)
         (only-in "../ui-components/config.ss" UiComponentsScope)
         (only-in "../ui-elements/funcs.ss"
                  ui-columns ui-panel ui-region ui-rows ui-scroll-target
                  ui-size-cells ui-size-flex ui-sized-with ui-slot ui-template)
-        (only-in "../ui-layout/minibuffer.ss" minibuffer-echo-policy)
-        (only-in "../ui-layout/objects.ss" UiLayoutBase.)
-        (only-in "../ui-layout/types.ss" UiLayoutScopeContract)
-        (only-in "../ui-modeline/config.ss" UiModelineScope)
-        (only-in "../ui-themes/config.ss" UiThemesScope)
+        (only-in "../emacs/layout/minibuffer.ss" minibuffer-echo-policy)
+        (only-in "../emacs/layout/objects.ss" UiLayoutBase.)
+        (only-in "../emacs/layout/types.ss" UiLayoutScopeContract)
+        (only-in "../emacs/modeline/config.ss" UiModelineScope)
+        (only-in "../emacs/themes/config.ss" UiThemesScope)
         (only-in "../ui-transcript/config.ss" UiTranscriptScope)
         (only-in "../ui/config.ss" make-ui-scope)
         "./objects.ss"

@@ -7,9 +7,9 @@
         (only-in :clan/poo/object .get .o)
         (only-in :std/string/misc string-contains)
         (only-in :marlin-agent-core/init marlin-agent-core.init.exports)
-        (only-in :marlin-agent-core/ui-helm/config UiHelmScope)
+        (only-in :marlin-agent-core/emacs/helm/config UiHelmScope)
         (only-in :marlin-agent-core/ui/helm-workbench make-marlin-helm-workbench-package)
-        (only-in :marlin-agent-core/ui-helm/funcs
+        (only-in :marlin-agent-core/emacs/helm/funcs
                  helm-open-session
                  helm-parse-input
                  helm-update-input

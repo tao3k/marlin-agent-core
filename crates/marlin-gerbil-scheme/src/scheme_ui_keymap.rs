@@ -158,7 +158,7 @@ fn invoke_zero_arg_export<'rt>(
         .map_err(|e| format!("call {export_symbol}: {e}"))
 }
 
-/// Call `:marlin-agent-core/ui-magit/funcs#marlin-ui-magit-project-grpc-surface`
+/// Call `:marlin-agent-core/emacs/magit/funcs#marlin-ui-magit-project-grpc-surface`
 /// over the in-process Gerbil VM and project into `marlin.ui.v1` protobuf types.
 #[cfg(not(feature = "external-program"))]
 pub fn project_scheme_ui_surface(
@@ -168,7 +168,7 @@ pub fn project_scheme_ui_surface(
     let raw = invoke_zero_arg_export(
         runtime,
         scheme_package_dir,
-        ":marlin-agent-core/ui-magit/funcs",
+        ":marlin-agent-core/emacs/magit/funcs",
         "marlin-ui-magit-project-grpc-surface",
     )?;
     let mut surface = decode_projected_surface_vector(raw)?;
@@ -181,7 +181,7 @@ pub fn project_scheme_ui_surface(
     Ok(surface)
 }
 
-/// Call `:marlin-agent-core/ui-emacs/funcs#marlin-emacs-project-consult-sources`
+/// Call `:marlin-agent-core/emacs/core/funcs#marlin-emacs-project-consult-sources`
 /// and project Consult virtual sources into typed `GraphRecordView` records.
 #[cfg(not(feature = "external-program"))]
 pub fn project_scheme_consult_sources(
@@ -191,7 +191,7 @@ pub fn project_scheme_consult_sources(
     let raw = invoke_zero_arg_export(
         runtime,
         scheme_package_dir,
-        ":marlin-agent-core/ui-emacs/funcs",
+        ":marlin-agent-core/emacs/core/funcs",
         "marlin-emacs-project-consult-sources",
     )?;
     decode_consult_sources_vector(raw)
@@ -221,7 +221,7 @@ pub fn decode_consult_sources_vector(
         .collect())
 }
 
-/// Call `:marlin-agent-core/ui-modes/funcs#marlin-modes-project-grpc-registry`
+/// Call `:marlin-agent-core/emacs/modes/funcs#marlin-modes-project-grpc-registry`
 /// and project Major/Minor/Inner/Polymode & buffer routing rules.
 #[cfg(not(feature = "external-program"))]
 pub fn project_scheme_modes_records(
@@ -231,7 +231,7 @@ pub fn project_scheme_modes_records(
     let raw = invoke_zero_arg_export(
         runtime,
         scheme_package_dir,
-        ":marlin-agent-core/ui-modes/funcs",
+        ":marlin-agent-core/emacs/modes/funcs",
         "marlin-modes-project-grpc-registry",
     )?;
     decode_modes_registry_vector(raw)

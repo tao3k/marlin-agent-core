@@ -62,7 +62,7 @@
 
 (def ctx-sys (.get marlin-agent-core.init.exports Marlin context-system))
 (def orch (.ref ctx-sys 'durable))
-(def ui-tabs (.get marlin-agent-core.init.exports Marlin ui-centaur-tabs))
+(def ui-tabs (.get marlin-agent-core.init.exports Marlin emacs centaur-tabs))
 
 (def (bar-segments bar)
   (vector-ref (vector-ref bar 1) 2))

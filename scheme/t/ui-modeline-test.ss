@@ -7,7 +7,7 @@
         :marlin-agent-core/init)
 (export ui-modeline-test)
 
-(def ui-modeline (.get marlin-agent-core.init.exports Marlin ui-modeline))
+(def ui-modeline (.get marlin-agent-core.init.exports Marlin emacs modeline))
 
 (def ui-modeline-test
   (test-suite "modern doom modeline presets, responsive visibility & shrink-path"

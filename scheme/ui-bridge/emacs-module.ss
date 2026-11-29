@@ -7,7 +7,7 @@
 ;;; Better-Jumper, Hooks, Bookmarks, Consult virtual sources) through the ONE
 ;;; unified SchemeBridge with zero per-package Rust bridge code.
 (import (only-in :clan/poo/object .get .o)
-        (only-in :marlin-agent-core/ui-emacs/funcs
+        (only-in :marlin-agent-core/emacs/core/funcs
                  marlin-emacs-make-session
                  marlin-emacs-kill-push
                  marlin-emacs-yank-current
@@ -20,7 +20,8 @@
                  marlin-emacs-add-hook
                  marlin-emacs-run-hooks
                  marlin-emacs-project-consult-sources)
-        "./record.ss")
+        "./record.ss"
+        "./mygo-view.ss")
 (export EmacsBridgeModule)
 
 (def *emacs-session* (marlin-emacs-make-session))
@@ -131,12 +132,47 @@
                               (cons "async" (if (vector-ref row 5) "true" "false"))))
                       acc)))))))
 
+(def (emacs-project-view)
+  (let* ((kills (emacs-kill-ring-records))
+         (marks (emacs-mark-ring-records))
+         (jumps (emacs-jump-list-records))
+         (header (mygo-header
+                   (list (mygo-badge "EMACS STATE" "accent")
+                         (mygo-text (string-append "Kill: " (number->string (length kills))
+                                                   " · Marks: " (number->string (length marks))
+                                                   " · Jumps: " (number->string (length jumps)))
+                                    "muted" #f #t 12 "" #t)
+                         (mygo-button "Refresh" "view:emacs:view@*" "info" #f))))
+         (kill-cards
+           (if (null? kills)
+             (list (mygo-text "Kill ring empty" "muted" #f #t 12))
+             (map (lambda (r) (mygo-text (vector-ref r 2) "normal" #f #t 12)) kills)))
+         (mark-cards
+           (if (null? marks)
+             (list (mygo-text "Global mark ring empty" "muted" #f #t 12))
+             (map (lambda (r)
+                    (let ((p (vector-ref r 4))
+                          (ln (vector-ref r 5)))
+                      (mygo-card
+                        (list (mygo-text (string-append p ":" (number->string ln)) "info" #f #t 12
+                                         "" #t (string-append "open:" p ":" (number->string ln)))))))
+                  marks))))
+    (mygo-flatten-view
+      (mygo-col
+        (list header
+              (mygo-scroll
+                (list (mygo-panel "Kill Ring" "accent" kill-cards)
+                      (mygo-panel "Global Mark Ring" "info" mark-cards))
+                14))
+        0 0 #t))))
+
 (def (emacs-handle-query verb _arg _payload)
   (cond
     ((string=? verb "kill-ring") (emacs-kill-ring-records))
     ((string=? verb "marks") (emacs-mark-ring-records))
     ((string=? verb "jumps") (emacs-jump-list-records))
     ((string=? verb "consult-sources") (emacs-consult-source-records))
+    ((string=? verb "view") (emacs-project-view))
     (else (emacs-state-records))))
 
 (def (emacs-handle-command action arg extra _payload)

@@ -8,7 +8,7 @@
         (only-in :clan/poo/mop prototype-instance?)
         (only-in :clan/poo/type element? validate)
         (only-in "./types.ss" UiScopeContract)
-        (only-in "../ui-centaur-tabs/funcs.ss" marlin-ui-tab-style?)
+        (only-in "../emacs/centaur-tabs/funcs.ss" marlin-ui-tab-style?)
         (only-in "../ui-components/bounds.ss" marlin-ui-max-browse-steps)
         "./projection.ss"
         (only-in "./package-types.ss" UiPackageEventInput)

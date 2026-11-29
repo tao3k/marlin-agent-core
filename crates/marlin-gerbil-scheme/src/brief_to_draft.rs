@@ -110,6 +110,29 @@ impl<'vm> GerbilBriefSettings<'vm> {
     }
 }
 
+#[cfg(not(feature = "external-program"))]
+fn decode_settings(
+    result: RootedSchemeObject<'_>,
+) -> Result<Result<BriefSettings, BriefSettingsDenial>, GerbilBriefSettingsError> {
+    let (accepted, audience, code): (bool, bool, i64) =
+        crate::scheme_types::project_rooted_scheme_object(result)
+            .map_err(|_| GerbilBriefSettingsError::Projection)?;
+    match (accepted, audience, code) {
+        (true, audience, code @ (0 | 1)) => Ok(Ok(BriefSettings {
+            require_audience: Some(audience),
+            template: Some(if code == 0 {
+                BriefTemplate::BriefNote
+            } else {
+                BriefTemplate::ReleaseNote
+            }),
+        })),
+        (false, false, 1) => Ok(Err(BriefSettingsDenial::InvalidOption)),
+        (false, false, 2) => Ok(Err(BriefSettingsDenial::AudienceRequiredForReleaseNote)),
+        _ => Err(GerbilBriefSettingsError::Projection),
+    }
+}
+
+#[cfg(feature = "external-program")]
 fn decode_settings(
     result: RootedSchemeObject<'_>,
 ) -> Result<Result<BriefSettings, BriefSettingsDenial>, GerbilBriefSettingsError> {

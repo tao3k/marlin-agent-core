@@ -5,8 +5,8 @@
 (import (only-in :clan/poo/object .get .o)
         (only-in :clan/poo/mop .new/checked)
         (only-in "./types.ss" UiComponentsScopeContract)
-        (only-in "../ui-meow/key-bindings.ss" UiMeowScope)
-        (only-in "../ui-meow/objects.ss" make-marlin-ui-keymap)
+        (only-in "../emacs/meow/key-bindings.ss" UiMeowScope)
+        (only-in "../emacs/meow/objects.ss" make-marlin-ui-keymap)
         "./components.ss" "./commands.ss" "./command-catalog.ss" "./buffers.ss"
         "./review.ss")
 (export make-ui-components-operations)

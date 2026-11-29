@@ -6,7 +6,7 @@
 ;;; into rooted `search-engine` Playbook vectors for Rust ASP execution.
 (import (only-in :marlin-agent-core/c-abi/roots marlin-rooted-call)
         (only-in :clan/poo/object .get)
-        (only-in :marlin-agent-core/ui-helm/config UiHelmScope)
+        (only-in :marlin-agent-core/emacs/helm/config UiHelmScope)
         (only-in :marlin-agent-core/ui/helm-workbench
                  make-marlin-helm-workbench-package))
 (export marlin-ui-helm-compile-plan

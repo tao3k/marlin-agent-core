@@ -7,8 +7,8 @@
         (only-in :clan/poo/type Exactly Fun Record Symbol)
         (only-in :tao3k/yuanxu/prelude define-yuanxu-module-declaration yuanxu-autoload)
         (only-in :marlin-agent-core/ui/config UiScope)
-        (only-in :marlin-agent-core/ui-centaur-tabs/funcs marlin-ui-buffer-tabs)
-        (only-in :marlin-agent-core/ui-layout/config marlin-ui-layout-with-tab-bar)
+        (only-in :marlin-agent-core/emacs/centaur-tabs/funcs marlin-ui-buffer-tabs)
+        (only-in :marlin-agent-core/emacs/layout/config marlin-ui-layout-with-tab-bar)
         (only-in "./catalog.ss" test-catalog)
         (only-in :clan/poo/mop .defgeneric .defmethod .defmethod-bundle)
         (only-in :marlin-agent-core/ui-elements/funcs

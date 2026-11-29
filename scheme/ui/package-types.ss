@@ -9,7 +9,7 @@
                  UiPackageDirectory UiPackageDemand UiPackageCommandName)
         (only-in "../ui-components/bounds.ss" marlin-ui-bounded-list?)
         (only-in "../ui-components/types.ss" UiCommandEntries)
-        (only-in "../ui-meow/types.ss" KeyBindings))
+        (only-in "../emacs/meow/types.ss" KeyBindings))
 (export UiPackageDeclaration UiPackageEventInput)
 
 (def UiPackageBufferHeaders

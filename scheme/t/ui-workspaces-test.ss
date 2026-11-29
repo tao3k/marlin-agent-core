@@ -10,7 +10,7 @@
 
 (export ui-workspaces-test)
 
-(def ui-ws (.get marlin-agent-core.init.exports Marlin ui-workspaces))
+(def ui-ws (.get marlin-agent-core.init.exports Marlin emacs workspaces))
 
 (def ui-workspaces-test
   (test-suite "Marlin Scheme ui-workspaces (persp-mode isolation & Doom popup rules)"

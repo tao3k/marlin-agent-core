@@ -6,10 +6,10 @@
 (import (only-in :clan/poo/object .cc .get .o .put! .all-slots .ref)
         (only-in :gerbil/expander current-expander-context)
         (only-in :marlin-agent-core/init marlin-agent-core.init.exports)
-        (only-in :marlin-agent-core/ui-centaur-tabs/funcs marlin-ui-buffer-tabs)
-        (only-in :marlin-agent-core/ui-hydra/syntax defui-hydra)
-        (only-in :marlin-agent-core/ui-hydra/funcs marlin-ui-hydra-entries)
-        (only-in :marlin-agent-core/ui-meow/interface define-key-bindings meow-global meow-normal
+        (only-in :marlin-agent-core/emacs/centaur-tabs/funcs marlin-ui-buffer-tabs)
+        (only-in :marlin-agent-core/emacs/hydra/syntax defui-hydra)
+        (only-in :marlin-agent-core/emacs/hydra/funcs marlin-ui-hydra-entries)
+        (only-in :marlin-agent-core/emacs/meow/interface define-key-bindings meow-global meow-normal
                  meow-things meow-expand)
         (only-in :marlin-agent-core/ui/projection marlin-ui-native-facts marlin-ui-apply-native
                  marlin-ui-apply-event marlin-ui-project-intent)
@@ -42,9 +42,9 @@
        (node ((.get ui-elements sized) size ((.get ui-elements text) '()))))
   (unless (equal? node '#(sized #(choice #(#(#(visible #(bounded #(requested available)))) #(cells 0)) #(text #()))))
     (error "declarative UI size projection failed")))
-(def ui-modeline (.get marlin-agent-core.init.exports Marlin ui-modeline))
-(def ui-themes (.get marlin-agent-core.init.exports Marlin ui-themes))
-(let (bar-for (.get marlin-agent-core.init.exports Marlin ui-centaur-tabs bar-for))
+(def ui-modeline (.get marlin-agent-core.init.exports Marlin emacs modeline))
+(def ui-themes (.get marlin-agent-core.init.exports Marlin emacs themes))
+(let (bar-for (.get marlin-agent-core.init.exports Marlin emacs centaur-tabs bar-for))
   (def (bar-segments bar) (vector-ref (vector-ref bar 1) 2))
   (def (segments style)
     (bar-segments (bar-for '(help messages conversation) style)))
@@ -380,7 +380,7 @@
   (pass color: pink)
   "Pass"
   (a (history "History" history "newest") "history" color: blue))
-(let* ((hydra (.get marlin-agent-core.init.exports Marlin ui-hydra))
+(let* ((hydra (.get marlin-agent-core.init.exports Marlin emacs hydra))
        (bindings ((.get hydra entries)))
        (strict (vector-ref (marlin-ui-hydra-entries (.o entries: (list StrictHydraValue))) 0))
        (passthrough (vector-ref (marlin-ui-hydra-entries (.o entries: (list PassHydraValue))) 0))

@@ -10,11 +10,11 @@
 (import (only-in :clan/poo/object .o .ref .slot? .get object?)
         (only-in :clan/poo/type define-type Enum validate)
         (only-in :std/list/list filter take)
-        (only-in "../ui-centaur-tabs/funcs.ss"
+        (only-in "../emacs/centaur-tabs/funcs.ss"
                  marlin-ui-task-tab-identity marlin-ui-task-tab-bar-for)
         (only-in "../ui-elements/funcs.ss" ui-rows ui-text)
-        (only-in "../ui-layout/config.ss" marlin-ui-layout-with-tab-bar)
-        (only-in "../ui-meow/interface.ss" define-key-bindings meow-global meow-normal)
+        (only-in "../emacs/layout/config.ss" marlin-ui-layout-with-tab-bar)
+        (only-in "../emacs/meow/interface.ss" define-key-bindings meow-global meow-normal)
         (only-in "./package.ss" UiPackage. make-ui-package))
 
 (export TaskDisclosureLevel

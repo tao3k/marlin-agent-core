@@ -4,8 +4,8 @@
 
 (import (only-in :clan/poo/object .get)
         (only-in :clan/poo/type element?)
-        (only-in "../ui-hydra/config.ss" UiHydraScope)
-        (only-in "../ui-hydra/types.ss" UiHydraScopeContract)
+        (only-in "../emacs/hydra/config.ss" UiHydraScope)
+        (only-in "../emacs/hydra/types.ss" UiHydraScopeContract)
         (only-in "./objects.ss" make-ui-components-operations))
 (export make-ui-components-scope UiComponentsScope)
 (def (make-ui-components-scope hydra)

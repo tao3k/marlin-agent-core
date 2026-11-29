@@ -7,15 +7,14 @@
 ;;; `UnifiedSchemeBridge`. Adding a new Emacs/Scheme package requires only
 ;;; registering a module here — ZERO new Rust bridge files or C-ABI symbols.
 (import (only-in :clan/poo/object .get .o)
-        (only-in :marlin-agent-core/ui-magit/funcs marlin-ui-magit-project-grpc-surface)
-        (only-in :marlin-agent-core/ui-modes/funcs marlin-modes-project-grpc-registry)
-        (only-in :marlin-agent-core/ui-emacs/funcs marlin-emacs-project-consult-sources)
+        (only-in :marlin-agent-core/emacs/magit/funcs marlin-ui-magit-project-grpc-surface)
+        (only-in :marlin-agent-core/emacs/modes/funcs marlin-modes-project-grpc-registry)
+        (only-in :marlin-agent-core/emacs/core/funcs marlin-emacs-project-consult-sources)
         "./objects.ss"
         "./record.ss"
         "./org-module.ss"
         "./markdown-module.ss"
-        "./emacs-module.ss"
-        "./roam-module.ss")
+        "./emacs-module.ss")
 (export DefaultBridgeModules
         marlin-scheme-bridge-list-namespaces
         marlin-scheme-bridge-register!
@@ -56,8 +55,7 @@
   (list OrgBridgeModule
         MarkdownBridgeModule
         DocBridgeModule
-        EmacsBridgeModule
-        RoamBridgeModule))
+        EmacsBridgeModule))
 
 (def *bridge-registry*
   (let ((ht (make-hash-table)))

@@ -16,9 +16,7 @@
         str-suffix?
         str-downcase
         str-split-lines
-        str-contains-ci?
-        parse-multi-file-payload
-        extract-org-links-in-text)
+        parse-multi-file-payload)
 
 (def (datum->str x)
   (cond
@@ -70,23 +68,8 @@
            (loop (+ i 1) (+ i 1) (cons (substring s start line-end) acc))))
         (else (loop (+ i 1) start acc))))))
 
-(def (str-contains-ci? hay needle)
-  (let* ((h (str-downcase hay))
-         (n (str-downcase needle))
-         (hlen (string-length h))
-         (nlen (string-length n)))
-    (cond
-      ((= nlen 0) #t)
-      ((> nlen hlen) #f)
-      (else
-       (let loop ((i 0))
-         (cond
-           ((> (+ i nlen) hlen) #f)
-           ((string=? (substring h i (+ i nlen)) n) #t)
-           (else (loop (+ i 1)))))))))
-
 ;; Multi-file workspace bundle format sent by Rust `UnifiedSchemeBridge` for
-;; workspace-wide queries (`org:agenda`, `roam:nodes`, `roam:backlinks`):
+;; workspace-wide queries (`org:agenda`, `org:view`, `roam:*`):
 ;;   <<<MARLIN-FILE:relative/path.org>>>
 ;;   <file contents>
 ;; Returns list of `(path . content)` pairs. Falls back to single-file `(arg . payload)`.
@@ -124,37 +107,6 @@
       (if (string=? payload "")
         '()
         (list (cons default-path payload))))))
-
-;; Extract all `[[target]]` and `[[target][desc]]` Org links on a single line.
-;; Returns list of `(target . desc)` pairs.
-(def (extract-org-links-in-text line)
-  (let ((len (string-length line)))
-    (let loop ((i 0) (acc '()))
-      (if (>= (+ i 4) len)
-        (reverse acc)
-        (if (and (char=? (string-ref line i) #\[)
-                 (char=? (string-ref line (+ i 1)) #\[))
-          (let find-close ((j (+ i 2)))
-            (cond
-              ((>= (+ j 1) len) (reverse acc))
-              ((and (char=? (string-ref line j) #\])
-                    (char=? (string-ref line (+ j 1)) #\]))
-               (let* ((inner (substring line (+ i 2) j))
-                      (split-pos
-                        (let scan ((k 0) (ilen (string-length inner)))
-                          (cond
-                            ((>= (+ k 1) ilen) #f)
-                            ((and (char=? (string-ref inner k) #\])
-                                  (char=? (string-ref inner (+ k 1)) #\[))
-                             k)
-                            (else (scan (+ k 1) ilen)))))
-                      (target (if split-pos (substring inner 0 split-pos) inner))
-                      (desc (if split-pos
-                              (substring inner (+ split-pos 2) (string-length inner))
-                              target)))
-                 (loop (+ j 2) (cons (cons (str-trim target) (str-trim desc)) acc))))
-              (else (find-close (+ j 1)))))
-          (loop (+ i 1) acc))))))
 
 (def (make-bridge-record-vec id kind title summary source-path start-line end-line facets-alist)
   (vector

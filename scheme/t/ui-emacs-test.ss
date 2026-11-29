@@ -4,7 +4,7 @@
 
 (import :std/test
         (only-in :clan/poo/object .get)
-        (only-in "../ui-emacs/config.ss" UiEmacsScope))
+        (only-in "../emacs/core/config.ss" UiEmacsScope))
 (export ui-emacs-test)
 
 (def ui-emacs-test

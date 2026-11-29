@@ -4,7 +4,7 @@
 
 (import (only-in :clan/poo/object .get .o)
         (only-in :tao3k/yuanxu/prelude define-yuanxu-module-declaration)
-        (only-in :marlin-agent-core/ui-meow/interface define-key-bindings meow-global
+        (only-in :marlin-agent-core/emacs/meow/interface define-key-bindings meow-global
                  meow-keypad meow-things))
 (export test-catalog)
 

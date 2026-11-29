@@ -4,7 +4,7 @@
 
 ;;; UI composition over host facts; no terminal operations or runtime effects.
 (import (only-in :clan/poo/object .o .ref)
-        (only-in "../ui-centaur-tabs/funcs.ss"
+        (only-in "../emacs/centaur-tabs/funcs.ss"
                  marlin-ui-default-tab-style marlin-ui-tab-style-commands)
         (only-in "../ui-components/bounds.ss" marlin-ui-max-contributions marlin-ui-max-extensions
                  marlin-ui-bounded-label? marlin-ui-bounded-list? marlin-ui-required-object)

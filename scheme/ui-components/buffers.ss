@@ -6,7 +6,7 @@
 ;;; with its owner; bounded static content is declared beside its Buffer.
 (import (only-in :clan/poo/object .def .get .o seal-object!)
         (only-in :std/list/list find)
-        (only-in "../ui-meow/key-bindings.ss" UiMeowScope))
+        (only-in "../emacs/meow/key-bindings.ss" UiMeowScope))
 (export marlin-ui-make-frame marlin-ui-select-buffer marlin-ui-project-frame
         marlin-ui-buffer-command-entries marlin-ui-buffer-alias-command-entries
         marlin-ui-buffer-static-entries marlin-ui-buffer-identities marlin-ui-buffer-catalog

@@ -5,7 +5,7 @@
 (import (only-in :clan/poo/object .cc)
         (only-in :clan/poo/type Fun Object Type.)
         (only-in :clan/poo/type Exactly Record)
-        (only-in "../ui-meow/types.ss" KeyBindings)
+        (only-in "../emacs/meow/types.ss" KeyBindings)
         (only-in "./commands.ss" marlin-ui-command-entries? marlin-ui-command-history?))
 (export UiCommandEntries UiComponentsScopeContract)
 

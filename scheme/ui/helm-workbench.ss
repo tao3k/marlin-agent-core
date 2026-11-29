@@ -7,8 +7,8 @@
 ;;; `SPC f h` keybinding inside a standard checked Marlin `UiScope`.
 
 (import (only-in :clan/poo/object .get .o)
-        (only-in "../ui-helm/funcs.ss" helm-project-ui-elements)
-        (only-in "../ui-meow/interface.ss" define-key-bindings meow-global meow-normal)
+        (only-in "../emacs/helm/funcs.ss" helm-project-ui-elements)
+        (only-in "../emacs/meow/interface.ss" define-key-bindings meow-global meow-normal)
         (only-in "./package.ss" UiPackage. make-ui-package))
 
 (export HelmWorkbenchKeymap.
