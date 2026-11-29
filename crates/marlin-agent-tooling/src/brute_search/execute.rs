@@ -476,6 +476,65 @@ fn summarize_brute_hit_dirs(
     )
 }
 
+fn top_prod_hit_dir(
+    hits: &[&marlin_agent_search_engine::WorkspaceSearchHit],
+) -> Option<String> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for hit in hits {
+        if brute_path_priority(&hit.path) == 0 {
+            *counts.entry(top_two_path_segments(&hit.path)).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(dir, _)| dir)
+}
+
+fn format_test_heavy_warning(
+    req: &BruteSearchRequest,
+    effective_pattern: &str,
+    filtered_hits: &[&marlin_agent_search_engine::WorkspaceSearchHit],
+    top_prod_dir: Option<&str>,
+) -> Option<String> {
+    if req.exclude_tests || filtered_hits.is_empty() {
+        return None;
+    }
+    let test_hits = filtered_hits
+        .iter()
+        .filter(|h| is_test_path(&h.path))
+        .count();
+    if test_hits < 3 || test_hits.saturating_mul(2) < filtered_hits.len() {
+        return None;
+    }
+    let scope_arg = req
+        .path_prefix
+        .as_deref()
+        .or(top_prod_dir)
+        .map_or_else(String::new, |p| {
+            let p_slash = if p.ends_with('/') {
+                p.to_owned()
+            } else {
+                format!("{p}/")
+            };
+            format!(" path-prefix: \"{p_slash}\"")
+        });
+    let lang_arg = req
+        .languages
+        .first()
+        .map_or_else(String::new, |l| format!(" lang: \"{l}\""));
+    let retry = format!(
+        "(brute-search \"{effective_pattern}\"{scope_arg}{lang_arg} exclude-tests?: #t limit: 24)"
+    );
+    let outline_clause = top_prod_dir.map_or_else(String::new, |dir| {
+        format!(" or inspect production crate via (file-outline \"{dir}/\" projection: \"kind-summary\")")
+    });
+    Some(format!(
+        "{test_hits}/{} matched file(s) are tests; retry with {retry}{outline_clause}",
+        filtered_hits.len()
+    ))
+}
+
 fn brute_path_priority(path: &str) -> u8 {
     let lc = path.to_ascii_lowercase();
     if is_test_path(&lc) || lc.contains("test-case-") {
@@ -630,6 +689,13 @@ fn execute_brute_search_only(
     } else {
         None
     };
+    let top_prod_dir = top_prod_hit_dir(&filtered_hits);
+    let test_heavy_warning = format_test_heavy_warning(
+        &req,
+        &effective_pattern,
+        &filtered_hits,
+        top_prod_dir.as_deref(),
+    );
     let top_files_ranked: Vec<(&str, usize)> = if truncated {
         let mut ranked: Vec<(&str, usize)> = filtered_hits
             .iter()
@@ -651,6 +717,9 @@ fn execute_brute_search_only(
             .collect();
         let _ = writeln!(out, "top_files: {}", top_files_str.join(", "));
     }
+    if let Some(warning) = test_heavy_warning.as_deref() {
+        let _ = writeln!(out, "test_heavy_warning: {warning}");
+    }
     if !repairs.is_empty() {
         let _ = writeln!(out, "repairs: {}", repairs.join(", "));
         let _ = writeln!(
@@ -668,16 +737,18 @@ fn execute_brute_search_only(
         out.push_str(&block);
     }
     if returned_hits < total_hits {
-        let scoped_suggestion = top_dirs_opt
-            .as_deref()
-            .and_then(|dirs| dirs.split('(').next())
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-            .map(|top_dir| {
-                format!(
-                    "(brute-search \"{effective_pattern}\" path-prefix: \"{top_dir}/\" exclude-tests?: #t limit: 24)"
-                )
-            });
+        let scoped_dir = top_prod_dir.as_deref().or_else(|| {
+            top_dirs_opt
+                .as_deref()
+                .and_then(|dirs| dirs.split('(').next())
+                .map(str::trim)
+                .filter(|dir| !dir.is_empty())
+        });
+        let scoped_suggestion = scoped_dir.map(|top_dir| {
+            format!(
+                "(brute-search \"{effective_pattern}\" path-prefix: \"{top_dir}/\" exclude-tests?: #t limit: 24)"
+            )
+        });
         let top_file_outline = top_files_ranked.first().map(|(path, _)| {
             format!("(file-outline \"{path}\" projection: \"callable-skeleton\")")
         });

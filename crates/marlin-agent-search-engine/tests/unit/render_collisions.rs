@@ -51,8 +51,10 @@ fn grouped_collision_renderer_deduplicates_pairs_and_flags_high_cardinality() {
         },
     ];
     assert!(is_collision_row_shape(&rows));
-    let (lines, distinct) = render_grouped_collision_lines(&rows, None, 4096);
-    assert_eq!(distinct, 2);
+    let rendered = render_grouped_collision_lines(&rows, None, 4096);
+    assert_eq!(rendered.distinct_symbols, 2);
+    assert_eq!(rendered.kind_summary, None);
+    let lines = rendered.lines;
     assert_eq!(lines.len(), 2);
     assert!(
         lines[0].contains("- Binding [3 file(s)]:")
@@ -92,15 +94,71 @@ fn grouped_collision_renderer_deduplicates_pairs_and_flags_high_cardinality() {
         },
     ];
     assert!(is_collision_row_shape(&typed_rows));
-    let (typed_lines, typed_distinct) = render_grouped_collision_lines(&typed_rows, None, 4096);
-    assert_eq!(typed_distinct, 2);
-    let typed_joined = typed_lines.join("");
+    let typed = render_grouped_collision_lines(&typed_rows, None, 4096);
+    assert_eq!(typed.distinct_symbols, 2);
+    assert_eq!(typed.kind_summary.as_deref(), Some("fn=1, struct=1"));
+    let typed_joined = typed.lines.join("");
     assert!(
         typed_joined.contains("[KIND: struct]")
             && typed_joined.contains("GitContext [2 file(s)]:")
             && typed_joined.contains("[KIND: fn]")
             && typed_joined.contains("build_graph [2 file(s)]:"),
         "expected multi-kind grouped collision sections: {typed_joined}"
+    );
+}
+
+#[test]
+fn grouped_collision_renderer_orders_rarest_kind_first_and_prevents_byte_budget_starvation() {
+    let mut rows = Vec::new();
+    for i in 0..20 {
+        rows.push(SearchDslStructuredRow {
+            cells: vec![
+                "fn".to_owned(),
+                format!("domain_handler_{i:02}"),
+                format!("crates/very-long-crate-name-alpha/src/mod_{i:02}.rs"),
+                (10 + i).to_string(),
+                format!("crates/very-long-crate-name-beta/src/mod_{i:02}.rs"),
+                (20 + i).to_string(),
+            ],
+            display: String::new(),
+            path: None,
+            line: None,
+        });
+    }
+    for (name, p1, p2) in [
+        ("RuntimeConfig", "crates/a/src/cfg.rs", "crates/b/src/cfg.rs"),
+        ("SessionState", "crates/a/src/sess.rs", "crates/b/src/sess.rs"),
+    ] {
+        rows.push(SearchDslStructuredRow {
+            cells: vec![
+                "struct".to_owned(),
+                name.to_owned(),
+                p1.to_owned(),
+                "12".to_owned(),
+                p2.to_owned(),
+                "24".to_owned(),
+            ],
+            display: String::new(),
+            path: None,
+            line: None,
+        });
+    }
+
+    let rendered = render_grouped_collision_lines(&rows, None, 640);
+    assert_eq!(rendered.distinct_symbols, 22);
+    assert_eq!(rendered.kind_summary.as_deref(), Some("struct=2, fn=20"));
+    let joined = rendered.lines.join("");
+    let struct_pos = joined.find("[KIND: struct]").expect("struct section");
+    let fn_pos = joined.find("[KIND: fn]").expect("fn section");
+    assert!(
+        struct_pos < fn_pos,
+        "scarce struct collisions must render before high-volume fn collisions: {joined}"
+    );
+    assert!(
+        joined.contains("RuntimeConfig [2 file(s)]:")
+            && joined.contains("SessionState [2 file(s)]:")
+            && joined.contains("domain_handler_00 [2 file(s)]:"),
+        "both struct symbols and fair fn share must survive tight byte budget: {joined}"
     );
 }
 

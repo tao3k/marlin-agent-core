@@ -760,4 +760,96 @@ async fn l0_read_file_crate_tests_filters_fixtures_scenarios_and_non_code_config
         "fixtures, scenarios, and config files must be excluded from crate_tests: {body}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn l0_brute_search_emits_test_heavy_warning_with_production_retry_template() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("crates/core/src")).unwrap();
+    std::fs::create_dir_all(dir.path().join("crates/core/tests")).unwrap();
+    std::fs::write(
+        dir.path().join("crates/core/src/engine.rs"),
+        "pub struct SearchEngine;\n",
+    )
+    .unwrap();
+    for i in 1..=4 {
+        std::fs::write(
+            dir.path().join(format!("crates/core/tests/engine_test_{i}.rs")),
+            format!("fn test_engine_{i}() {{ let _ = \"SearchEngine\"; }}\n"),
+        )
+        .unwrap();
+    }
+
+    let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
+    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        name: ModelToolName::new("workspace_search").expect("name"),
+        description: "L0 test-heavy warning check".to_owned(),
+        capability: ModelToolCapability::Search,
+        parameters: vec![
+            ToolParameterSpec::required_string(ToolParameterName::new("query").unwrap(), "")
+                .unwrap(),
+        ],
+        timeout_seconds: 10,
+        output_limit: 16_384,
+    })
+    .expect("declaration");
+    let (owner, _ev) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+    let noop_dsl: SearchDslSessionRunner = Arc::new(|_, _, _, _| {
+        Err(SearchPlanProjectionError::Invalid("unused in L0 test"))
+    });
+    let service = SearchGatewayService::new(
+        Arc::new(RwLock::new(index)),
+        tool_schema_entries_from_declarations(std::slice::from_ref(&declaration)),
+        noop_dsl,
+        owner.context(),
+    );
+    let server = LoopbackSearchGrpcServer::spawn(service, &owner).expect("spawn loopback gRPC");
+    let handler = GrpcSearchToolHandler::new(
+        declaration,
+        server.client(),
+        Arc::new(RwLock::new(SearchDslSessionId::new("l0-test-heavy").unwrap())),
+    );
+
+    let unfiltered_call = ModelToolCall {
+        id: ModelToolCallId::new("c-unfiltered").expect("call id"),
+        name: ModelToolName::new("workspace_search").expect("name"),
+        arguments: serde_json::Map::from_iter([(
+            "query".to_owned(),
+            serde_json::Value::String("(brute-search \"SearchEngine\" lang: \"rust\")".to_owned()),
+        )]),
+    };
+    let ModelToolOutcome::Completed(unfiltered) =
+        handler.run_tool(unfiltered_call, owner.context()).await
+    else {
+        panic!("expected Completed");
+    };
+    assert!(
+        unfiltered.contains("test_heavy_warning: 4/5 matched file(s) are tests;")
+            && unfiltered.contains(
+                "(brute-search \"SearchEngine\" path-prefix: \"crates/core/\" lang: \"rust\" exclude-tests?: #t limit: 24)"
+            )
+            && unfiltered.contains("(file-outline \"crates/core/\" projection: \"kind-summary\")"),
+        "expected actionable test_heavy_warning pointing to production crate: {unfiltered}"
+    );
+
+    let prod_only_call = ModelToolCall {
+        id: ModelToolCallId::new("c-prod-only").expect("call id"),
+        name: ModelToolName::new("workspace_search").expect("name"),
+        arguments: serde_json::Map::from_iter([(
+            "query".to_owned(),
+            serde_json::Value::String(
+                "(brute-search \"SearchEngine\" lang: \"rust\" exclude-tests?: #t)".to_owned(),
+            ),
+        )]),
+    };
+    let ModelToolOutcome::Completed(prod_only) =
+        handler.run_tool(prod_only_call, owner.context()).await
+    else {
+        panic!("expected Completed");
+    };
+    assert!(
+        !prod_only.contains("test_heavy_warning:") && prod_only.contains("crates/core/src/engine.rs"),
+        "exclude-tests?: #t should silence test_heavy_warning and return prod file: {prod_only}"
+    );
+}
 }

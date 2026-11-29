@@ -565,9 +565,13 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
     let grouped_collision_mode = is_collision_row_shape(rows) && explicit_context.is_none();
     let grouped_impact_mode =
         !grouped_collision_mode && is_impact_row_shape(rows) && explicit_context.is_none();
-    let (body_lines, grouped_distinct_symbols, impact_summary) = if grouped_collision_mode {
-        let (lines, distinct) = render_grouped_collision_lines(rows, ctx.index, body_budget);
-        (lines, Some(distinct), None)
+    let (body_lines, grouped_collisions_meta, impact_summary) = if grouped_collision_mode {
+        let rendered = render_grouped_collision_lines(rows, ctx.index, body_budget);
+        (
+            rendered.lines,
+            Some((rendered.distinct_symbols, rendered.kind_summary)),
+            None,
+        )
     } else if grouped_impact_mode {
         let (summary, lines) = render_grouped_impact_lines(rows, ctx.index, body_budget);
         (lines, None, Some(summary))
@@ -608,10 +612,13 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
         "mode: {}\nrelation: {relation}\nresults: {total_results}\nreturned: {returned_results}\ntruncated: {truncated}",
         mode.as_str(),
     );
-    if let Some(distinct_symbols) = grouped_distinct_symbols {
+    if let Some((distinct_symbols, kind_summary)) = grouped_collisions_meta {
+        let kind_clause = kind_summary
+            .as_deref()
+            .map_or_else(String::new, |ks| format!("{ks}; "));
         let _ = writeln!(
             rendered_text,
-            "grouped_collisions: {distinct_symbols} distinct symbol(s) (deduplicated from {} sampled pair(s) out of {total_results} raw pairs)",
+            "grouped_collisions: {distinct_symbols} distinct symbol(s) ({kind_clause}deduplicated from {} sampled pair(s) out of {total_results} raw pairs)",
             rows.len()
         );
         if total_results > rows.len().saturating_mul(4) {
@@ -634,7 +641,11 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
             snapshot.files.len()
         );
     }
-    if truncated && returned_results > 1 && rows.first().is_some_and(|r| r.cells.len() >= 2) {
+    if !grouped_collision_mode
+        && truncated
+        && returned_results > 1
+        && rows.first().is_some_and(|r| r.cells.len() >= 2)
+    {
         let distinct_keys: HashSet<&str> = rows
             .iter()
             .take(returned_results)

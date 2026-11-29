@@ -172,9 +172,10 @@
                    (cons (car q) acc)))))))))
 
 ;;; Compact 6-column multi-kind collision pairs `(kind name p1 l1 p2 l2)`
-;;; giving every distinct kind fair representation (so high-volume `fn`
-;;; collisions never starve scarce `struct` collisions) while compacting
-;;; each kind into domain-prioritized round-robin spanning-tree witnesses.
+;;; ordering rarest kinds first (so high-volume `fn` collisions never starve
+;;; scarce `struct`/`enum`/`trait` collisions) while compacting each kind into
+;;; domain-prioritized round-robin spanning-tree witnesses and letting surplus
+;;; budget roll over cleanly up to `limit`.
 (def (compact-typed-collision-rows rows limit)
   (let ((by-kind (make-hash-table))
         (order '()))
@@ -189,14 +190,20 @@
               (hash-put! by-kind k (list tail))
               (set! order (cons k order))))))
       rows)
-    (let* ((kinds (reverse order))
-           (num-kinds (max 1 (length kinds)))
+    (let* ((kinds
+             (list-sort
+               (lambda (a b)
+                 (let ((la (length (hash-ref by-kind a)))
+                       (lb (length (hash-ref by-kind b))))
+                   (if (= la lb)
+                     (string<? a b)
+                     (< la lb))))
+               (reverse order)))
            (max-rows (or limit 1000000))
-           (per-kind (max 6 (quotient (+ max-rows (- num-kinds 1)) num-kinds)))
            (queues
              (map (lambda (k)
                     (map (lambda (r) (cons k r))
-                         (compact-collision-rows (reverse (hash-ref by-kind k)) per-kind)))
+                         (compact-collision-rows (reverse (hash-ref by-kind k)) max-rows)))
                   kinds)))
       (let loop ((cur queues) (next '()) (rem max-rows) (acc '()))
         (cond

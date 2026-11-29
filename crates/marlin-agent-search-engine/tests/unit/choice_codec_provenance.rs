@@ -4,7 +4,11 @@
 
 //! Unit tests for Dusa choice-world forced-vs-free provenance summaries.
 
-use super::{format_compact_witness_matrix, summarize_forced_and_free_bindings};
+use std::collections::{HashMap, HashSet};
+
+use super::{
+    append_choice_worlds_section, format_compact_witness_matrix, summarize_forced_and_free_bindings,
+};
 use crate::SearchDslChoiceWorld;
 
 #[test]
@@ -40,5 +44,19 @@ fn summarize_forced_and_free_bindings_separates_invariant_from_branching_keys() 
             && matrix.contains("W#2: ui/help.ss=rust")
             && !matrix.contains("search-dsl/syntax.ss=rust"),
         "expected delta matrix to list only free keys per world: {matrix}"
+    );
+
+    let mut rendered = String::new();
+    let known = HashSet::new();
+    let file_ids = HashMap::new();
+    let rows = append_choice_worlds_section(&worlds, 2, &known, &file_ids, 2048, &mut rendered);
+    assert_eq!(rows.len(), 2);
+    let matrix_pos = rendered
+        .find("witness_matrix")
+        .expect("witness_matrix present");
+    let world1_pos = rendered.find("World #1:").expect("World #1 present");
+    assert!(
+        matrix_pos < world1_pos,
+        "witness_matrix must render ahead of verbose World #1 provenance: {rendered}"
     );
 }

@@ -204,6 +204,73 @@ fn summarize_forced_and_free_bindings(worlds: &[SearchDslChoiceWorld]) -> Option
     ))
 }
 
+pub(super) fn append_choice_worlds_section(
+    choice_worlds: &[SearchDslChoiceWorld],
+    world_count: usize,
+    known_paths: &HashSet<&str>,
+    file_id_map: &HashMap<usize, &str>,
+    output_limit: usize,
+    rendered_text: &mut String,
+) -> Vec<SearchDslStructuredRow> {
+    const MAX_MATRIX_WORLDS: usize = 16;
+    let compact_matrix = format_compact_witness_matrix(choice_worlds, MAX_MATRIX_WORLDS);
+    let display_truncated = if compact_matrix.is_some() {
+        choice_worlds.len() > MAX_MATRIX_WORLDS
+    } else {
+        choice_worlds.len() > 4
+    };
+    let mut rows = Vec::new();
+    if let Some(matrix) = compact_matrix {
+        // Emit the delta-compressed witness matrix FIRST right after `deduction_vs_branch`
+        // so all SAT world assignments (up to 16) are never clipped by verbose World #1
+        // provenance lines, then append World #1 in full provenance form.
+        if rendered_text.len() + matrix.len() <= output_limit {
+            rendered_text.push_str(&matrix);
+        }
+        if display_truncated {
+            let omitted_worlds = choice_worlds.len().saturating_sub(MAX_MATRIX_WORLDS);
+            let _ = writeln!(
+                rendered_text,
+                "... (+{omitted_worlds} additional SAT world(s) omitted from matrix; all {world_count} worlds are exhaustively summarized in `deduction_vs_branch` above)"
+            );
+        }
+        if let Some(first_world) = choice_worlds.first() {
+            append_world_rows(
+                first_world,
+                known_paths,
+                file_id_map,
+                output_limit,
+                rendered_text,
+                &mut rows,
+            );
+        }
+    } else {
+        let display_indices: Vec<usize> = if display_truncated {
+            vec![0, 1, 2, choice_worlds.len() - 1]
+        } else {
+            (0..choice_worlds.len()).collect()
+        };
+        for &idx in &display_indices {
+            append_world_rows(
+                &choice_worlds[idx],
+                known_paths,
+                file_id_map,
+                output_limit,
+                rendered_text,
+                &mut rows,
+            );
+        }
+        if display_truncated {
+            let omitted_worlds = choice_worlds.len().saturating_sub(display_indices.len());
+            let _ = writeln!(
+                rendered_text,
+                "... (+{omitted_worlds} additional SAT world(s) omitted from display; all {world_count} worlds are exhaustively summarized in `deduction_vs_branch` above)"
+            );
+        }
+    }
+    rows
+}
+
 fn append_world_rows(
     world: &SearchDslChoiceWorld,
     known_paths: &HashSet<&str>,
@@ -412,55 +479,14 @@ pub(super) fn decode_choice_payload(
         let _ = writeln!(rendered_text, "deduction_vs_branch: {partition}");
     }
 
-    let mut rows = Vec::new();
-    if let Some(matrix) = compact_matrix {
-        // Emit World #1 in full provenance form plus a delta-compressed witness matrix
-        // covering all free-branching assignments (up to 16 worlds) without repeating
-        // forced deduction lines on every world.
-        if let Some(first_world) = choice_worlds.first() {
-            append_world_rows(
-                first_world,
-                &known_paths,
-                &file_id_map,
-                ctx.output_limit,
-                &mut rendered_text,
-                &mut rows,
-            );
-        }
-        if rendered_text.len() + matrix.len() <= ctx.output_limit {
-            rendered_text.push_str(&matrix);
-        }
-        if display_truncated {
-            let omitted_worlds = choice_worlds.len().saturating_sub(MAX_MATRIX_WORLDS);
-            let _ = writeln!(
-                rendered_text,
-                "... (+{omitted_worlds} additional SAT world(s) omitted from matrix; all {world_count} worlds are exhaustively summarized in `deduction_vs_branch` above)"
-            );
-        }
-    } else {
-        let display_indices: Vec<usize> = if display_truncated {
-            vec![0, 1, 2, choice_worlds.len() - 1]
-        } else {
-            (0..choice_worlds.len()).collect()
-        };
-        for &idx in &display_indices {
-            append_world_rows(
-                &choice_worlds[idx],
-                &known_paths,
-                &file_id_map,
-                ctx.output_limit,
-                &mut rendered_text,
-                &mut rows,
-            );
-        }
-        if display_truncated {
-            let omitted_worlds = choice_worlds.len().saturating_sub(display_indices.len());
-            let _ = writeln!(
-                rendered_text,
-                "... (+{omitted_worlds} additional SAT world(s) omitted from display; all {world_count} worlds are exhaustively summarized in `deduction_vs_branch` above)"
-            );
-        }
-    }
+    let rows = append_choice_worlds_section(
+        &choice_worlds,
+        world_count,
+        &known_paths,
+        &file_id_map,
+        ctx.output_limit,
+        &mut rendered_text,
+    );
 
     Ok(SearchDslStructuredResult {
         generation_digest: snapshot.generation_digest.as_str().to_owned(),

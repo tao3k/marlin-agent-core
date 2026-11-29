@@ -1460,4 +1460,20 @@
                     (member "evaluate-temporal-causal-governance" names)
                     (member "verify-testing-trajectory" names)
                     #t)
-               => #t)))))
+               => #t)))
+
+    (test-case "Multi-kind find-collisions ranks rarest kind first and rolls surplus quota up to limit"
+      (let* ((rows
+               '(("fn" "f1" "crates/a/src/f.rs" 1 "crates/b/src/f.rs" 2)
+                 ("fn" "f2" "crates/a/src/f.rs" 3 "crates/b/src/f.rs" 4)
+                 ("fn" "f3" "crates/a/src/f.rs" 5 "crates/b/src/f.rs" 6)
+                 ("fn" "f4" "crates/a/src/f.rs" 7 "crates/b/src/f.rs" 8)
+                 ("fn" "f5" "crates/a/src/f.rs" 9 "crates/b/src/f.rs" 10)
+                 ("fn" "f6" "crates/a/src/f.rs" 11 "crates/b/src/f.rs" 12)
+                 ("struct" "Config" "crates/a/src/c.rs" 10 "crates/b/src/c.rs" 20)))
+             (picked (select-diverse-rows-up-to rows 5)))
+        ;; Rarest kind (`struct`) leads slot 0; surplus quota rolls cleanly to `fn` up to limit=5.
+        (check (length picked) => 5)
+        (check (car (car picked)) => "struct")
+        (check (cadr (car picked)) => "Config")
+        (check (length (filter (lambda (r) (string=? (car r) "fn")) picked)) => 4)))))

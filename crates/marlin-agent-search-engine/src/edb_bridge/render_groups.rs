@@ -221,11 +221,17 @@ fn render_collision_bucket(
         .collect()
 }
 
+pub(super) struct GroupedCollisionRender {
+    pub lines: Vec<String>,
+    pub distinct_symbols: usize,
+    pub kind_summary: Option<String>,
+}
+
 pub(super) fn render_grouped_collision_lines(
     rows: &[SearchDslStructuredRow],
     index: Option<&WorkspaceSearchIndex>,
     body_budget: usize,
-) -> (Vec<String>, usize) {
+) -> GroupedCollisionRender {
     if rows.first().is_some_and(|r| r.cells.len() == 6) {
         let mut kind_order: Vec<&str> = Vec::new();
         let mut by_kind: HashMap<&str, CollisionBucket<'_>> = HashMap::new();
@@ -247,28 +253,51 @@ pub(super) fn render_grouped_collision_lines(
                 entry.insert((row.cells[4].as_str(), l2));
             }
         });
+        // Render rarest kinds first (e.g. `struct` before `fn`) with fair per-kind byte
+        // budget caps so no high-volume kind starves another; unused bytes roll forward.
+        kind_order.sort_by(|a, b| {
+            let ca = by_kind.get(a).map_or(0, |(o, _)| o.len());
+            let cb = by_kind.get(b).map_or(0, |(o, _)| o.len());
+            ca.cmp(&cb).then_with(|| a.cmp(b))
+        });
         let distinct_symbols: usize = by_kind.values().map(|(o, _)| o.len()).sum();
+        let kind_summary = Some(
+            kind_order
+                .iter()
+                .filter_map(|k| by_kind.get(k).map(|(o, _)| format!("{k}={}", o.len())))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
         let mut lines = Vec::new();
         let mut body_bytes = 0usize;
-        for kind in kind_order {
+        let total_kinds = kind_order.len();
+        for (idx, kind) in kind_order.into_iter().enumerate() {
             let Some((sym_order, grouped)) = by_kind.remove(kind) else {
                 continue;
             };
+            let remaining_kinds = total_kinds.saturating_sub(idx).max(1);
+            let remaining_budget = body_budget.saturating_sub(body_bytes);
+            let kind_budget = body_bytes.saturating_add(remaining_budget / remaining_kinds);
             let hdr = format!("[KIND: {kind}] ({} colliding symbol(s)):\n", sym_order.len());
             if body_bytes + hdr.len() > body_budget {
                 break;
             }
             body_bytes += hdr.len();
             lines.push(hdr);
+            let bucket_cap = kind_budget.max(body_bytes).min(body_budget);
             lines.extend(render_collision_bucket(
                 &grouped,
                 sym_order,
                 index,
-                body_budget,
+                bucket_cap,
                 &mut body_bytes,
             ));
         }
-        return (lines, distinct_symbols);
+        return GroupedCollisionRender {
+            lines,
+            distinct_symbols,
+            kind_summary,
+        };
     }
 
     let mut order: Vec<&str> = Vec::new();
@@ -289,7 +318,11 @@ pub(super) fn render_grouped_collision_lines(
     let distinct_symbols = order.len();
     let mut body_bytes = 0usize;
     let lines = render_collision_bucket(&grouped, order, index, body_budget, &mut body_bytes);
-    (lines, distinct_symbols)
+    GroupedCollisionRender {
+        lines,
+        distinct_symbols,
+        kind_summary: None,
+    }
 }
 
 pub(super) fn is_impact_row_shape(rows: &[SearchDslStructuredRow]) -> bool {
