@@ -15,38 +15,25 @@
 //!    open `WatchWorkbench` gRPC stream.
 
 #[cfg(not(feature = "external-program"))]
-fn resolve_scheme_dir() -> std::path::PathBuf {
-    if let Ok(explicit) = std::env::var("MARLIN_SCHEME_DIR") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return std::path::PathBuf::from(trimmed);
-        }
-    }
-    if let Ok(ws_root) = std::env::var("MARLIN_BRIDGE_WORKSPACE_ROOT") {
-        let trimmed = ws_root.trim();
-        if !trimmed.is_empty() {
-            let cand = std::path::PathBuf::from(trimmed).join("scheme");
-            if cand.join("gerbil.pkg").is_file() {
-                return cand;
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let cand = cwd.join("scheme");
-        if cand.join("gerbil.pkg").is_file() {
-            return cand;
-        }
-    }
-    marlin_gerbil_scheme::gerbil_package_root()
+fn resolve_scheme_dir() -> Result<std::path::PathBuf, String> {
+    let explicit = std::env::var("MARLIN_SCHEME_DIR").ok();
+    let trusted_root = marlin_gerbil_scheme::gerbil_package_root();
+    marlin_gerbil_scheme::scheme_bridge_actor::resolve_trusted_scheme_dir(
+        explicit.as_deref(),
+        &trusted_root,
+    )
 }
 
 #[cfg(not(feature = "external-program"))]
 fn configure_gerbil_loadpath_before_threads(scheme_dir: &std::path::Path) {
-    let lib_dir = scheme_dir.join(".gerbil").join("lib");
-    let loadpath_missing = std::env::var("GERBIL_LOADPATH")
-        .map(|v| v.trim().is_empty())
-        .unwrap_or(true);
-    if loadpath_missing && lib_dir.is_dir() {
+    let loadpath_missing = match std::env::var("GERBIL_LOADPATH") {
+        Ok(v) => v.trim().is_empty(),
+        Err(_) => true,
+    };
+    if loadpath_missing
+        && let Some(lib_dir) =
+            marlin_gerbil_scheme::scheme_bridge_actor::non_symlink_gerbil_lib_dir(scheme_dir)
+    {
         // SAFETY: Called strictly on the main thread before spawning any background threads.
         unsafe {
             std::env::set_var("GERBIL_LOADPATH", &lib_dir);
@@ -55,78 +42,68 @@ fn configure_gerbil_loadpath_before_threads(scheme_dir: &std::path::Path) {
 }
 
 #[cfg(not(feature = "external-program"))]
-fn resolve_workspace_root() -> std::path::PathBuf {
-    std::env::var("MARLIN_BRIDGE_WORKSPACE_ROOT")
-        .ok()
-        .map(|s| std::path::PathBuf::from(s.trim()))
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
+fn resolve_workspace_root() -> Result<std::path::PathBuf, String> {
+    if let Ok(raw) = std::env::var("MARLIN_BRIDGE_WORKSPACE_ROOT") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Ok(std::path::PathBuf::from(trimmed));
+        }
+    }
+    std::env::current_dir().map_err(|e| format!("resolve current working directory: {e}"))
 }
 
 #[cfg(not(feature = "external-program"))]
 fn run_scheme_vm_plane(
     scheme_dir: &std::path::Path,
     host: marlin_agent_app_server::ui_grpc::MyGoBridgeHost,
-) {
+) -> Result<(), String> {
     use gerbil_scheme::{GerbilRuntime, PackageResolutionProgress};
     use std::{sync::Arc, time::Instant};
 
-    if !scheme_dir.join("gerbil.pkg").is_file() {
-        eprintln!(
-            "marlin-app-server: scheme package root not found at {}; running without Scheme UI projection",
-            scheme_dir.display()
-        );
-        return;
-    }
-
-    let Some(scheme_dir_str) = scheme_dir.to_str() else {
-        eprintln!("marlin-app-server: scheme dir path is not valid UTF-8");
-        return;
-    };
+    let verified_dir =
+        marlin_gerbil_scheme::scheme_bridge_actor::validate_non_symlink_scheme_dir(scheme_dir)?;
+    let scheme_dir_str = verified_dir
+        .to_str()
+        .ok_or_else(|| "marlin-app-server: scheme dir path is not valid UTF-8".to_owned())?;
 
     let t0 = Instant::now();
-    let runtime = match GerbilRuntime::initialize() {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("marlin-app-server: failed to initialize embedded Gerbil VM: {err}");
-            return;
-        }
-    };
+    let runtime = GerbilRuntime::initialize()
+        .map_err(|err| format!("marlin-app-server: failed to initialize embedded Gerbil VM: {err}"))?;
     let _ = runtime.set_package_resolution_progress(PackageResolutionProgress::Quiet);
 
     // Single-shot bootstrap resolves ONE Scheme export (`marlin-scheme-bridge-bootstrap`)
     // to project authoritative UI surfaces (commands/keymap/transients/modes/consult)
     // AND mount the resident unified SchemeBridge actor (`org`, `markdown`, `doc`, `emacs`, `roam`).
-    let ws_root = resolve_workspace_root();
-    match marlin_gerbil_scheme::scheme_bridge_actor::SchemeBridgeActor::bootstrap(
-        &runtime,
-        scheme_dir_str,
-    ) {
-        Ok((actor, handle, surface)) => {
-            let mounted = host.register_scheme_backend(ws_root, Arc::new(handle));
-            eprintln!(
-                "marlin-app-server: single-shot Scheme bootstrap online in {:.1}ms (commands={}, keymap={}, transients={}, mode_records={}, namespaces={mounted:?})",
-                t0.elapsed().as_secs_f64() * 1000.0,
-                surface.commands.len(),
-                surface.keymap.len(),
-                surface.transients.len(),
-                surface.mode_records.len(),
-            );
-            host.set_scheme_mode_records(surface.mode_records);
-            host.set_scheme_ui_surface(surface.commands, surface.keymap, surface.transients);
-            actor.run_loop();
-        }
-        Err(err) => {
-            eprintln!(
+    let ws_root = resolve_workspace_root()?;
+    let (actor, handle, surface) =
+        marlin_gerbil_scheme::scheme_bridge_actor::SchemeBridgeActor::bootstrap(
+            &runtime,
+            scheme_dir_str,
+        )
+        .map_err(|err| {
+            format!(
                 "marlin-app-server: single-shot Scheme bootstrap failed (build `just scheme-build`?): {err}"
-            );
-        }
-    }
+            )
+        })?;
+
+    let mounted = host.register_scheme_backend(ws_root, Arc::new(handle));
+    eprintln!(
+        "marlin-app-server: single-shot Scheme bootstrap online in {:.1}ms (commands={}, keymap={}, transients={}, mode_records={}, namespaces={mounted:?})",
+        t0.elapsed().as_secs_f64() * 1000.0,
+        surface.commands.len(),
+        surface.keymap.len(),
+        surface.transients.len(),
+        surface.mode_records.len(),
+    );
+    host.set_scheme_mode_records(surface.mode_records);
+    host.set_scheme_ui_surface(surface.commands, surface.keymap, surface.transients);
+    actor.run_loop();
+    Ok(())
 }
 
 #[cfg(not(feature = "external-program"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let scheme_dir = resolve_scheme_dir();
+    let scheme_dir = resolve_scheme_dir().map_err(|err| format!("marlin-app-server: {err}"))?;
     configure_gerbil_loadpath_before_threads(&scheme_dir);
 
     // 1. Launch the multi-threaded Tokio HTTP/2 gRPC server immediately so `READY <addr>`
@@ -156,8 +133,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 2. Once the HTTP/2 listener is bound and live, boot the embedded Gerbil VM
     //    strictly on the main OS thread: project keymaps/modes, then serve live
     //    unified SchemeBridge requests (`org`, `markdown`, `doc`, ...) indefinitely.
-    if let Ok(host) = ready_rx.recv() {
-        run_scheme_vm_plane(&scheme_dir, host);
+    if let Ok(host) = ready_rx.recv()
+        && let Err(err) = run_scheme_vm_plane(&scheme_dir, host)
+    {
+        return Err(err.into());
     }
 
     match server_thread.join() {

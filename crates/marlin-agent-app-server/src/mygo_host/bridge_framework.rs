@@ -17,13 +17,42 @@ use std::{
     fs,
     future::Future,
     hash::Hash,
-    path::{Path, PathBuf},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+
+use tokio::io::AsyncReadExt;
+
+/// Hard resident entry cap for `SwrCache` preventing unbounded memory growth.
+pub const MAX_SWR_CACHE_ENTRIES: usize = 256;
+
+struct InFlightGuard<K: Eq + Hash> {
+    in_flight: Arc<Mutex<HashSet<K>>>,
+    key: Option<K>,
+}
+
+impl<K: Eq + Hash> Drop for InFlightGuard<K> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            match self.in_flight.lock() {
+                Ok(mut guard) => {
+                    guard.remove(&key);
+                }
+                Err(poisoned) => {
+                    poisoned.into_inner().remove(&key);
+                }
+            }
+        }
+    }
+}
 
 use crate::wire::marlin::projection::v1::{
     GraphRecordView, GraphTrajectoryEvent, QueryProjectGraphRequest, WorkspaceDiffSnapshot,
@@ -106,11 +135,21 @@ where
             .and_then(|map| map.get(key).map(|(_, v)| v.clone()))
     }
 
-    /// Inserts `value` under all `keys` sharing the same capture timestamp.
+    /// Inserts `value` under all `keys` sharing the same capture timestamp,
+    /// evicting oldest entries once `MAX_SWR_CACHE_ENTRIES` is reached.
     pub fn insert_keys(&self, keys: impl IntoIterator<Item = K>, value: V) {
         let now = Instant::now();
         if let Ok(mut map) = self.entries.write() {
             for k in keys {
+                if !map.contains_key(&k) && map.len() >= MAX_SWR_CACHE_ENTRIES {
+                    let oldest_key = map
+                        .iter()
+                        .min_by_key(|(_, (ts, _))| *ts)
+                        .map(|(existing_k, _)| existing_k.clone());
+                    if let Some(evict_k) = oldest_key {
+                        map.remove(&evict_k);
+                    }
+                }
                 map.insert(k, (now, value.clone()));
             }
         }
@@ -124,7 +163,8 @@ where
     }
 
     /// Spawns a deduplicated background refresh when a Tokio runtime is active.
-    /// Concurrent requests for the same `key` coalesce into a single execution.
+    /// Concurrent requests for the same `key` coalesce into a single execution,
+    /// and an RAII `InFlightGuard` clears `in_flight` even on task panic/cancel.
     pub fn spawn_background<F, Fut>(&self, key: K, loader: F)
     where
         F: FnOnce(K) -> Fut + Send + 'static,
@@ -141,13 +181,15 @@ where
                 return;
             }
         }
+        let in_flight_guard = InFlightGuard {
+            in_flight: Arc::clone(&self.in_flight),
+            key: Some(key.clone()),
+        };
         let cache = self.clone();
         handle.spawn(async move {
+            let _guard = in_flight_guard;
             if let Ok(val) = loader(key.clone()).await {
-                cache.insert_keys([key.clone()], val);
-            }
-            if let Ok(mut guard) = cache.in_flight.lock() {
-                guard.remove(&key);
+                cache.insert_keys([key], val);
             }
         });
     }
@@ -201,13 +243,15 @@ where
                 return;
             }
         }
+        let in_flight_guard = InFlightGuard {
+            in_flight: Arc::clone(&self.in_flight),
+            key: Some(key.clone()),
+        };
         let cache = self.clone();
         handle.spawn_blocking(move || {
+            let _guard = in_flight_guard;
             let val = loader(key.clone());
-            cache.insert_keys([key.clone()], val);
-            if let Ok(mut guard) = cache.in_flight.lock() {
-                guard.remove(&key);
-            }
+            cache.insert_keys([key], val);
         });
     }
 
@@ -360,6 +404,54 @@ const MAX_SCHEME_BRIDGE_FILE_BYTES: u64 = 512 * 1024;
 const MAX_WORKSPACE_ORG_FILES: usize = 128;
 const MAX_WORKSPACE_ORG_BUNDLE_BYTES: usize = 512 * 1024;
 const SCHEME_BRIDGE_CACHE_TTL: Duration = Duration::from_secs(30);
+static SCHEME_WRITE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn read_bounded_scheme_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|e| format!("lstat {}: {e}", path.display()))?;
+    if lmeta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlink in SchemeBridge read: {}",
+            path.display()
+        ));
+    }
+    if !lmeta.is_file() {
+        return Err(format!(
+            "refusing non-regular file in SchemeBridge read: {}",
+            path.display()
+        ));
+    }
+    if lmeta.len() > max_bytes {
+        return Err(format!(
+            "file exceeds Scheme bridge limit ({} > {} bytes): {}",
+            lmeta.len(),
+            max_bytes,
+            path.display()
+        ));
+    }
+    let file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("fstat {}: {e}", path.display()))?;
+    if !fmeta.is_file() {
+        return Err(format!(
+            "refusing non-regular file descriptor in SchemeBridge read: {}",
+            path.display()
+        ));
+    }
+    let mut buf = Vec::with_capacity(fmeta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "file grew past Scheme bridge limit (> {} bytes): {}",
+            max_bytes,
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
 
 /// Single generic `PackageBridge` adapter serving ANY namespace declared inside
 /// Gerbil Scheme (`scheme/ui-bridge`), backed by one shared `SwrCache` keyed by
@@ -390,23 +482,110 @@ impl UnifiedSchemeBridge {
         }
     }
 
-    fn expand_workspace_path(&self, raw: &str) -> PathBuf {
+    fn canonical_workspace_root(&self) -> Result<PathBuf, String> {
+        fs::canonicalize(&self.workspace_root).map_err(|e| {
+            format!(
+                "canonicalize SchemeBridge workspace root {}: {e}",
+                self.workspace_root.display()
+            )
+        })
+    }
+
+    /// Confines `raw` strictly inside canonical `self.workspace_root`, refusing
+    /// `~/`, control chars, backslashes, `..` traversal, out-of-root absolute
+    /// paths, and any symlink ancestor or leaf component (SM42).
+    fn confine_scheme_workspace_path(&self, raw: &str) -> Result<PathBuf, String> {
         let trimmed = raw.trim();
-        if let Some(rest) = trimmed.strip_prefix("~/")
-            && let Ok(home) = std::env::var("HOME")
-        {
-            return PathBuf::from(home).join(rest);
+        if trimmed.is_empty() {
+            return Err("refusing empty SchemeBridge path".to_owned());
         }
-        let p = Path::new(trimmed);
-        if p.is_absolute() {
-            p.to_path_buf()
+        if trimmed.chars().any(char::is_control) {
+            return Err("refusing control character in SchemeBridge path".to_owned());
+        }
+        if trimmed.contains('\\') {
+            return Err(format!(
+                "refusing backslash separator in SchemeBridge path: {trimmed}"
+            ));
+        }
+        if trimmed == "~" || trimmed.starts_with("~/") {
+            return Err(format!(
+                "refusing home-directory expansion outside workspace root: {trimmed}"
+            ));
+        }
+
+        let ws_canon = self.canonical_workspace_root()?;
+        let candidate_raw = Path::new(trimmed);
+        let rel_path: PathBuf = if candidate_raw.is_absolute() {
+            if let Ok(stripped) = candidate_raw.strip_prefix(&ws_canon) {
+                stripped.to_path_buf()
+            } else if let Ok(stripped) = candidate_raw.strip_prefix(&self.workspace_root) {
+                stripped.to_path_buf()
+            } else {
+                return Err(format!(
+                    "refusing SchemeBridge absolute path outside workspace root: {trimmed}"
+                ));
+            }
         } else {
-            self.workspace_root.join(p)
+            candidate_raw.to_path_buf()
+        };
+
+        let mut cur = ws_canon.clone();
+        let mut saw_missing = false;
+        for comp in rel_path.components() {
+            match comp {
+                Component::CurDir => {}
+                Component::Normal(part) => {
+                    cur.push(part);
+                    if !saw_missing {
+                        match fs::symlink_metadata(&cur) {
+                            Ok(meta) => {
+                                if meta.file_type().is_symlink() {
+                                    return Err(format!(
+                                        "refusing symlink component in SchemeBridge path: {}",
+                                        cur.display()
+                                    ));
+                                }
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                saw_missing = true;
+                            }
+                            Err(err) => {
+                                return Err(format!("lstat {}: {err}", cur.display()));
+                            }
+                        }
+                    }
+                }
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!(
+                        "refusing traversal component in SchemeBridge path: {trimmed}"
+                    ));
+                }
+            }
         }
+
+        if !cur.starts_with(&ws_canon) {
+            return Err(format!(
+                "refusing SchemeBridge path escaping workspace root: {}",
+                cur.display()
+            ));
+        }
+        if !saw_missing {
+            let canon = fs::canonicalize(&cur)
+                .map_err(|e| format!("canonicalize {}: {e}", cur.display()))?;
+            if !canon.starts_with(&ws_canon) {
+                return Err(format!(
+                    "refusing SchemeBridge canonical escape outside workspace root: {}",
+                    canon.display()
+                ));
+            }
+            return Ok(canon);
+        }
+        Ok(cur)
     }
 
     /// Collects workspace `.org` files into a multi-file manifest for workspace-wide
-    /// `org:agenda` and `roam:*` queries, returning `(bundle_text, aggregate_mtime_hash)`.
+    /// `org:agenda`, `org:view`, and `roam:*` queries, skipping every symlink file or
+    /// directory and bounding every read (SM42).
     fn collect_workspace_org_bundle(&self) -> (String, u128) {
         fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, u128)>) {
             if out.len() >= MAX_WORKSPACE_ORG_FILES {
@@ -417,6 +596,12 @@ impl UnifiedSchemeBridge {
             };
             let mut dirs = Vec::new();
             for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
                 let path = entry.path();
                 let name = entry.file_name();
                 let name_str = name.to_string_lossy();
@@ -428,16 +613,17 @@ impl UnifiedSchemeBridge {
                 {
                     continue;
                 }
-                if path.is_dir() {
+                if ft.is_dir() {
                     dirs.push(path);
-                } else if path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("org"))
+                } else if ft.is_file()
+                    && path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("org"))
                 {
-                    let mtime = entry
-                        .metadata()
+                    let mtime = fs::symlink_metadata(&path)
                         .ok()
+                        .filter(|m| !m.file_type().is_symlink() && m.is_file())
                         .and_then(|m| m.modified().ok())
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_nanos())
@@ -462,17 +648,30 @@ impl UnifiedSchemeBridge {
             }
         }
 
+        let Ok(ws_canon) = self.canonical_workspace_root() else {
+            return (String::new(), 0);
+        };
         let mut files = Vec::new();
-        walk(&self.workspace_root, &self.workspace_root, &mut files);
+        walk(&ws_canon, &ws_canon, &mut files);
         files.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut bundle = String::new();
         let mut agg_hash: u128 = files.len() as u128;
         for (rel, path, mtime) in files {
-            let Ok(bytes) = fs::read(&path) else {
+            let overhead = rel.len().saturating_add(32);
+            let remaining = MAX_WORKSPACE_ORG_BUNDLE_BYTES
+                .saturating_sub(bundle.len())
+                .saturating_sub(overhead);
+            if remaining == 0 {
+                break;
+            }
+            let Ok(bytes) = read_bounded_scheme_file(
+                &path,
+                (remaining as u64).min(MAX_SCHEME_BRIDGE_FILE_BYTES),
+            ) else {
                 continue;
             };
-            if bundle.len() + bytes.len() + rel.len() + 32 > MAX_WORKSPACE_ORG_BUNDLE_BYTES {
+            if bundle.len() + bytes.len() + overhead > MAX_WORKSPACE_ORG_BUNDLE_BYTES {
                 break;
             }
             agg_hash = agg_hash.wrapping_mul(1099511628211).wrapping_add(mtime);
@@ -488,16 +687,8 @@ impl UnifiedSchemeBridge {
     }
 
     fn needs_workspace_org_bundle(&self, verb: &str, arg: Option<&str>) -> bool {
-        if self.namespace == "roam" {
-            return true;
-        }
-        if self.namespace == "org" && verb == "agenda" {
-            return matches!(
-                arg.map(str::trim),
-                None | Some("") | Some("*") | Some("workspace")
-            );
-        }
-        false
+        let _ = arg;
+        self.namespace == "org" && matches!(verb, "agenda" | "view" | "backlinks")
     }
 
     fn resolve_file_payload(
@@ -513,78 +704,128 @@ impl UnifiedSchemeBridge {
         let Some(raw) = arg.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok((String::new(), String::new(), 0));
         };
-        let expanded = self.expand_workspace_path(raw);
-        let meta = match fs::metadata(&expanded) {
+        let confined = self.confine_scheme_workspace_path(raw)?;
+        let meta = match fs::symlink_metadata(&confined) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing symlink in SchemeBridge query: {}",
+                    confined.display()
+                ));
+            }
             Ok(m) if m.is_file() => m,
-            _ => return Ok((raw.to_owned(), String::new(), 0)),
+            Ok(_) => return Ok((raw.to_owned(), String::new(), 0)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((raw.to_owned(), String::new(), 0));
+            }
+            Err(e) => return Err(format!("lstat {}: {e}", confined.display())),
         };
-        if meta.len() > MAX_SCHEME_BRIDGE_FILE_BYTES {
-            return Err(format!(
-                "file exceeds Scheme bridge limit ({} > {} bytes): {}",
-                meta.len(),
-                MAX_SCHEME_BRIDGE_FILE_BYTES,
-                expanded.display()
-            ));
-        }
         let mtime_nanos = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let bytes = fs::read(&expanded)
-            .map_err(|e| format!("read {}: {e}", expanded.display()))?;
+        let bytes = read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let display_path = fs::canonicalize(&expanded)
-            .unwrap_or(expanded)
-            .to_string_lossy()
-            .into_owned();
+        let display_path = confined.to_string_lossy().into_owned();
         Ok((display_path, text, mtime_nanos))
     }
 
-    /// Safely resolves `target` inside `self.workspace_root` (rejecting path traversal)
-    /// and atomically writes `updated` to disk.
+    /// Safely resolves `target` strictly inside `self.workspace_root` (refusing
+    /// traversal, out-of-root paths, and symlinks BEFORE creating directories)
+    /// and durably persists `updated` via unique `create_new(true)` + `sync_all()` + rename.
     fn write_workspace_file_atomic(&self, target: &str, updated: &str) -> Result<PathBuf, String> {
-        let ws_canon = fs::canonicalize(&self.workspace_root)
-            .unwrap_or_else(|_| self.workspace_root.clone());
-        let candidate = self.expand_workspace_path(target);
-        let resolved = if candidate.exists() {
-            fs::canonicalize(&candidate)
-                .map_err(|e| format!("canonicalize {}: {e}", candidate.display()))?
-        } else {
-            let parent = candidate
-                .parent()
-                .ok_or_else(|| format!("invalid target path: {target}"))?;
-            if !parent.exists() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
-            }
-            let parent_canon = fs::canonicalize(parent)
-                .map_err(|e| format!("canonicalize parent {}: {e}", parent.display()))?;
-            let fname = candidate
-                .file_name()
-                .ok_or_else(|| format!("missing filename: {target}"))?;
-            parent_canon.join(fname)
-        };
-        if !resolved.starts_with(&ws_canon) {
+        if updated.len() as u64 > MAX_SCHEME_BRIDGE_FILE_BYTES {
+            return Err(format!(
+                "SchemeBridge write exceeds limit ({} > {} bytes)",
+                updated.len(),
+                MAX_SCHEME_BRIDGE_FILE_BYTES
+            ));
+        }
+        let ws_canon = self.canonical_workspace_root()?;
+        let confined = self.confine_scheme_workspace_path(target)?;
+        if !confined.starts_with(&ws_canon) || confined == ws_canon {
             return Err(format!(
                 "refusing SchemeBridge write outside workspace root: {}",
+                confined.display()
+            ));
+        }
+        let parent = confined
+            .parent()
+            .ok_or_else(|| format!("invalid target path: {target}"))?;
+        if !parent.starts_with(&ws_canon) {
+            return Err(format!(
+                "refusing SchemeBridge parent dir outside workspace root: {}",
+                parent.display()
+            ));
+        }
+        if !parent.exists() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+        }
+        let parent_canon = fs::canonicalize(parent)
+            .map_err(|e| format!("canonicalize parent {}: {e}", parent.display()))?;
+        if !parent_canon.starts_with(&ws_canon) {
+            return Err(format!(
+                "refusing SchemeBridge canonical parent escape: {}",
+                parent_canon.display()
+            ));
+        }
+        let fname = confined
+            .file_name()
+            .ok_or_else(|| format!("missing filename: {target}"))?;
+        let resolved = parent_canon.join(fname);
+        if let Ok(meta) = fs::symlink_metadata(&resolved)
+            && meta.file_type().is_symlink()
+        {
+            return Err(format!(
+                "refusing SchemeBridge write through leaf symlink: {}",
                 resolved.display()
             ));
         }
+
+        let seq = SCHEME_WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(
-            ".{}.marlin-tmp-{}",
-            resolved
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("org"),
-            std::process::id()
+            ".{}.marlin-tmp-{}-{}",
+            fname.to_str().unwrap_or("org"),
+            std::process::id(),
+            seq
         );
-        let tmp_path = resolved.with_file_name(tmp_name);
-        fs::write(&tmp_path, updated.as_bytes())
-            .map_err(|e| format!("write temp {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &resolved)
-            .map_err(|e| format!("atomic rename {}: {e}", resolved.display()))?;
+        let tmp_path = parent_canon.join(tmp_name);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        let mut tmp_file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("create temp {}: {e}", tmp_path.display()))?;
+        if let Err(e) = tmp_file
+            .write_all(updated.as_bytes())
+            .and_then(|()| tmp_file.sync_all())
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("write temp {}: {e}", tmp_path.display()));
+        }
+        drop(tmp_file);
+
+        if let Ok(meta) = fs::symlink_metadata(&resolved)
+            && meta.file_type().is_symlink()
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "refusing SchemeBridge atomic rename over symlink: {}",
+                resolved.display()
+            ));
+        }
+        if let Err(e) = fs::rename(&tmp_path, &resolved) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("atomic rename {}: {e}", resolved.display()));
+        }
+        if let Ok(dir) = fs::File::open(&parent_canon) {
+            let _ = dir.sync_all();
+        }
         Ok(resolved)
     }
 }
@@ -661,6 +902,48 @@ impl PackageBridge for UnifiedSchemeBridge {
             return Ok(None);
         }
         let rest = parts.next().unwrap_or("").trim();
+        // Governed Org Babel execution: `org.babel-run <path>\t<block-name>\t<lang>\t<code>`
+        // Confines `bpath` inside workspace_root before executing, runs inside scrubbed env
+        // with strict 5s timeout & bounded 16KB concurrent pipe capture, then delegates to
+        // Scheme `org.write-results` for parser-verified atomic `#+RESULTS:` persistence.
+        if self.namespace == "org" && action == "babel-run" {
+            let parts: Vec<&str> = rest.splitn(4, '\t').collect();
+            if parts.len() < 4 {
+                return Err(
+                    "org.babel-run requires `<path>\\t<block-name>\\t<lang>\\t<code>`".to_owned(),
+                );
+            }
+            let (bpath, bname, blang, bcode) = (
+                parts[0].trim(),
+                parts[1].trim(),
+                parts[2].trim().to_ascii_lowercase(),
+                parts[3],
+            );
+            let confined = self.confine_scheme_workspace_path(bpath)?;
+            let payload_bytes = read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)?;
+            let payload = String::from_utf8(payload_bytes)
+                .map_err(|e| format!("read {}: invalid UTF-8: {e}", confined.display()))?;
+            let ws_canon = self.canonical_workspace_root()?;
+            let output_text = run_confined_org_babel(&ws_canon, &blang, bcode).await?;
+            let extra_payload = format!("{bname}\n{output_text}");
+            let res = self
+                .backend
+                .dispatch_command("org", "write-results", Some(bpath), &extra_payload, &payload)
+                .await?;
+            if res.ok
+                && let Some(updated) = res.updated_content.as_deref().filter(|s| !s.is_empty())
+            {
+                self.write_workspace_file_atomic(bpath, updated)?;
+                self.cache.clear();
+            }
+            return Ok(Some(BridgeCommandOutcome {
+                ok: res.ok,
+                summary: res.summary,
+                owner_id: self.owner_id.clone(),
+                trajectory: None,
+            }));
+        }
+
         let (arg_str, extra_str) = if let Some((a, b)) = rest.split_once('\t') {
             (a.trim(), b.trim())
         } else if let Some((a, b)) = rest.split_once(char::is_whitespace) {
@@ -670,16 +953,26 @@ impl PackageBridge for UnifiedSchemeBridge {
         };
 
         let (resolved_arg, payload) = if !arg_str.is_empty() {
-            let expanded = self.expand_workspace_path(arg_str);
-            if expanded.is_file() {
-                let bytes = fs::read(&expanded)
-                    .map_err(|e| format!("read {}: {e}", expanded.display()))?;
-                (
-                    arg_str.to_owned(),
-                    String::from_utf8_lossy(&bytes).into_owned(),
-                )
-            } else {
-                (arg_str.to_owned(), String::new())
+            let confined = self.confine_scheme_workspace_path(arg_str)?;
+            match fs::symlink_metadata(&confined) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!(
+                        "refusing symlink in SchemeBridge command read: {}",
+                        confined.display()
+                    ));
+                }
+                Ok(meta) if meta.is_file() => {
+                    let bytes = read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)?;
+                    (
+                        arg_str.to_owned(),
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                    )
+                }
+                Ok(_) => (arg_str.to_owned(), String::new()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    (arg_str.to_owned(), String::new())
+                }
+                Err(e) => return Err(format!("lstat {}: {e}", confined.display())),
             }
         } else {
             (String::new(), String::new())
@@ -717,6 +1010,110 @@ impl PackageBridge for UnifiedSchemeBridge {
             trajectory: None,
         }))
     }
+}
+
+const MAX_ORG_BABEL_OUTPUT_BYTES: usize = 16 * 1024;
+const ORG_BABEL_TIMEOUT: Duration = Duration::from_secs(5);
+const ORG_BABEL_ALLOWED_ENV: &[&str] = &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"];
+
+async fn read_async_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    let mut scratch = [0u8; 4096];
+    loop {
+        let n = reader.read(&mut scratch).await?;
+        if n == 0 {
+            break;
+        }
+        if kept.len() < max_bytes {
+            let room = max_bytes - kept.len();
+            kept.extend_from_slice(&scratch[..n.min(room)]);
+        }
+    }
+    Ok(kept)
+}
+
+/// Governed Org Babel runner confined to `workspace_root` with a strict
+/// interpreter allowlist, scrubbed env allowlist (SM24), 5-second timeout, and
+/// bounded concurrent 16KB pipe drain (SM20).
+async fn run_confined_org_babel(
+    workspace_root: &Path,
+    lang: &str,
+    code: &str,
+) -> Result<String, String> {
+    let (program, args): (&str, Vec<&str>) = match lang {
+        "sh" | "shell" => ("/bin/sh", vec!["-c", code]),
+        "bash" => ("/bin/bash", vec!["-c", code]),
+        "python" | "python3" => ("python3", vec!["-c", code]),
+        other => {
+            return Err(format!(
+                "org.babel-run denied unsupported language '{other}' (allowed: sh, bash, python3)"
+            ));
+        }
+    };
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .current_dir(workspace_root)
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for key in ORG_BABEL_ALLOWED_ENV {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("org.babel-run failed to launch {program}: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "org.babel-run missing stdout pipe".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "org.babel-run missing stderr pipe".to_owned())?;
+
+    let (status, stdout, stderr) = tokio::time::timeout(ORG_BABEL_TIMEOUT, async {
+        let (wait_res, out_res, err_res) = tokio::join!(
+            child.wait(),
+            read_async_pipe_bounded(stdout_pipe, MAX_ORG_BABEL_OUTPUT_BYTES),
+            read_async_pipe_bounded(stderr_pipe, MAX_ORG_BABEL_OUTPUT_BYTES),
+        );
+        let status = wait_res.map_err(|e| format!("org.babel-run wait failed: {e}"))?;
+        let out = out_res.map_err(|e| format!("org.babel-run stdout read failed: {e}"))?;
+        let err = err_res.map_err(|e| format!("org.babel-run stderr read failed: {e}"))?;
+        Ok::<_, String>((status, out, err))
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "org.babel-run timed out after {}s",
+            ORG_BABEL_TIMEOUT.as_secs()
+        )
+    })??;
+
+    let mut combined = stdout;
+    if !stderr.is_empty() && combined.len() < MAX_ORG_BABEL_OUTPUT_BYTES {
+        if !combined.is_empty() && !combined.ends_with(b"\n") {
+            combined.push(b'\n');
+        }
+        let room = MAX_ORG_BABEL_OUTPUT_BYTES.saturating_sub(combined.len());
+        combined.extend_from_slice(&stderr[..stderr.len().min(room)]);
+    }
+    let text = String::from_utf8_lossy(&combined).trim_end().to_owned();
+    if !status.success() {
+        return Err(if text.is_empty() {
+            format!("org.babel-run exited with {status}")
+        } else {
+            format!("org.babel-run failed ({status}): {text}")
+        });
+    }
+    Ok(text)
 }
 
 /// Unified `PackageBridge` serving Scheme-projected Major/Minor/Polymode &
@@ -815,12 +1212,10 @@ impl BridgeRegistry {
     /// Queries registered bridges for a live `WorkspaceDiffSnapshot` without
     /// coupling `MyGoBridgeHost` to any concrete VCS bridge type.
     pub async fn workspace_diff(&self) -> Option<WorkspaceDiffSnapshot> {
-        let snapshot_list: Vec<Arc<dyn PackageBridge>> = self
-            .bridges
-            .read()
-            .ok()
-            .map(|m| m.values().cloned().collect())
-            .unwrap_or_default();
+        let snapshot_list: Vec<Arc<dyn PackageBridge>> = match self.bridges.read() {
+            Ok(m) => m.values().cloned().collect(),
+            Err(_) => return None,
+        };
         for bridge in snapshot_list {
             if let Some(diff) = bridge.workspace_diff().await {
                 return Some(diff);
@@ -852,12 +1247,10 @@ impl BridgeRegistry {
 
     /// Lists all currently registered package namespaces (sorted deterministically).
     pub fn namespaces(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .bridges
-            .read()
-            .ok()
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
+        let mut names: Vec<String> = match self.bridges.read() {
+            Ok(m) => m.keys().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().keys().cloned().collect(),
+        };
         names.sort();
         names
     }

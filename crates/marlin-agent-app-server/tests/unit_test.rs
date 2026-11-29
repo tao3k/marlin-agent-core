@@ -28,3 +28,6 @@ mod ui_grpc;
 #[cfg(feature = "ui-grpc")]
 #[path = "unit/sm41_mygo_host_confinement.rs"]
 mod sm41_mygo_host_confinement;
+#[cfg(feature = "ui-grpc")]
+#[path = "unit/sm42_scheme_bridge_confinement.rs"]
+mod sm42_scheme_bridge_confinement;

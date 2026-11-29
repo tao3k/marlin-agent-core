@@ -29,3 +29,6 @@ mod scheme_package;
 #[cfg(feature = "app-server-host")]
 #[path = "unit/sm30_stepup_host_confinement.rs"]
 mod sm30_stepup_host_confinement;
+
+#[path = "unit/sm42_actor_boot_and_aot_confinement.rs"]
+mod sm42_actor_boot_and_aot_confinement;
