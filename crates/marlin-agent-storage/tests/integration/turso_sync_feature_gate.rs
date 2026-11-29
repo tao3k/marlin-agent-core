@@ -80,7 +80,7 @@ fn turso_sync_configuration_is_typed_and_redacts_credentials() -> StorageResult<
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_storage_rejects_sync_operations_without_sync_authority() -> StorageResult<()> {
     let tempdir = tempdir().expect("tempdir should be available");
     let storage = TursoAgentStorage::open_local(TursoAgentStorageConfig {

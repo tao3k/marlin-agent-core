@@ -36,7 +36,8 @@
   (let* ((clean-name (string-trim-both name))
          (existing (filter (lambda (b) (not (string=? (.get b name) clean-name)))
                            (.get session bookmarks)))
-         (entry (.o name: clean-name
+         (entry (.o bind-these: #f
+                    name: clean-name
                     path: path
                     line: (if (< line 1) 1 line)
                     context: context
@@ -98,7 +99,8 @@
          (prefix (if (and (>= cursor 0) (< (+ cursor 1) (length entries)))
                    (take entries (+ cursor 1))
                    entries))
-         (entry (.o buffer-id: buffer-id
+         (entry (.o bind-these: #f
+                    buffer-id: buffer-id
                     path: path
                     line: (if (< line 1) 1 line)
                     label: label))
@@ -146,7 +148,7 @@
                             (not (and (string=? (.get m path) path)
                                       (= (.get m line) norm-line))))
                           ring))
-         (entry (.o buffer-id: buffer-id path: path line: norm-line))
+         (entry (.o bind-these: #f buffer-id: buffer-id path: path line: norm-line))
          (next (cons entry deduped)))
     (.cc session global-mark-ring: (if (> (length next) 32) (take next 32) next))))
 
@@ -172,7 +174,7 @@
                              (not (and (eq? (.get h hook-name) hook-name)
                                        (eq? (.get h fn-id) fn-id))))
                            (.get session hooks)))
-         (entry (.o hook-name: hook-name fn-id: fn-id depth: depth)))
+         (entry (.o bind-these: #f hook-name: hook-name fn-id: fn-id depth: depth)))
     (.cc session hooks: (insert-hook-by-depth entry existing))))
 
 (def (marlin-emacs-remove-hook session hook-name fn-id)

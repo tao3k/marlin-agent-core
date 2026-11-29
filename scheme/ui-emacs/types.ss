@@ -6,6 +6,7 @@
 ;;; (`scheme/ui-emacs`): Bookmarks, Kill Ring, Better-Jumper Navigation Stack,
 ;;; and Consult Virtual Source & Imenu Policies.
 (import (only-in :clan/poo/object .cc)
+        (only-in :clan/poo/number Integer)
         (only-in :clan/poo/type Bool Exactly List Record String Symbol Type.))
 (export BookmarkEntryContract
         KillRingContract
@@ -17,9 +18,6 @@
         EmacsSessionContract
         UiEmacsScopeContract)
 
-(def IntContract
-  (.cc Type. '.element? exact-integer?))
-
 (def ProcContract
   (.cc Type. '.element? procedure?))
 
@@ -27,40 +25,40 @@
   (Record
     name: [String]
     path: [String]
-    line: [IntContract]
+    line: [Integer]
     context: [String]
     project-root: [String]))
 
 (def KillRingContract
   (Record
     entries: [(List String)]
-    max-size: [IntContract]
-    yank-index: [IntContract]))
+    max-size: [Integer]
+    yank-index: [Integer]))
 
 (def JumpEntryContract
   (Record
     buffer-id: [String]
     path: [String]
-    line: [IntContract]
+    line: [Integer]
     label: [String]))
 
 (def JumpListContract
   (Record
     entries: [(List JumpEntryContract)]
-    cursor: [IntContract]
-    max-size: [IntContract]))
+    cursor: [Integer]
+    max-size: [Integer]))
 
 (def MarkEntryContract
   (Record
     buffer-id: [String]
     path: [String]
-    line: [IntContract]))
+    line: [Integer]))
 
 (def HookEntryContract
   (Record
     hook-name: [Symbol]
     fn-id: [Symbol]
-    depth: [IntContract]))
+    depth: [Integer]))
 
 (def ConsultSourceContract
   (Record
@@ -68,7 +66,7 @@
     label: [String]
     narrow-key: [String]
     engine: [Symbol]
-    priority: [IntContract]
+    priority: [Integer]
     async?: [Bool]))
 
 (def EmacsSessionContract

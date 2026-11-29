@@ -9,7 +9,7 @@ use marlin_agent_storage::{
     TopologyNodeId, TursoAgentStorage, TursoAgentStorageConfig, TursoMvccMode,
 };
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rfcdb_turso_memory_topology_acceptance_flow() {
     let tempdir = tempfile::tempdir().expect("create tempdir");
     let database_path = tempdir.path().join("agent-storage.db");

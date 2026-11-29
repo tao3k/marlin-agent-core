@@ -345,7 +345,7 @@ fn converged_helm_supports_rg_regex_asp_fuzzy_path_tantivy_bm25_and_typo_fuzzy()
 #[test]
 fn cached_mmap_warm_start_and_incremental_refresh_detects_disk_edits_and_deletions() {
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(4)
         .enable_all()
         .build()
         .expect("tokio runtime");

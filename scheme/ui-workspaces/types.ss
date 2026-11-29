@@ -5,31 +5,16 @@
 ;;; Contracts for Marlin's Doom-inspired Workspace (persp-mode), recursive
 ;;; multi-window manager (winum + winner-mode + dedicated windows), and Popup
 ;;; Rule (set-popup-rule!) manager.
-(import (only-in :clan/poo/object .cc object?)
-        (only-in :clan/poo/type Bool Exactly Fun List Object Record String Symbol Type.))
+(import (only-in :clan/poo/object .cc)
+        (only-in :clan/poo/number Integer Real)
+        (only-in :clan/poo/type Bool Enum Exactly Fun List Nullable Object Record String Symbol Type.))
 (export PopupSideContract PopupQuitContract PopupTtlContract SplitDirectionContract
         UiWorkspacesScopeContract)
 
-(def IntContract
-  (.cc Type. '.element? exact-integer?))
-
-(def PopupSideContract
-  (.cc Type. '.element? (lambda (x) (and (memq x '(bottom right left top)) #t))))
-
-(def PopupQuitContract
-  (.cc Type. '.element? (lambda (x) (and (memq x '(current other never)) #t))))
-
-(def PopupTtlContract
-  (.cc Type. '.element? (lambda (x) (and (memq x '(ephemeral session persistent)) #t))))
-
-(def SplitDirectionContract
-  (.cc Type. '.element? (lambda (x) (and (memq x '(vertical horizontal)) #t))))
-
-(def RatioContract
-  (.cc Type. '.element? number?))
-
-(def MaybeObjectContract
-  (.cc Type. '.element? (lambda (x) (or (not x) (object? x)))))
+(def PopupSideContract (Enum bottom right left top))
+(def PopupQuitContract (Enum current other never))
+(def PopupTtlContract (Enum ephemeral session persistent))
+(def SplitDirectionContract (Enum vertical horizontal))
 
 (def VectorContract
   (.cc Type. '.element? vector?))
@@ -38,9 +23,9 @@
   (.cc (Record identity: [(Exactly 'marlin/ui-workspaces)]
                default-popup-rules: [(List Object)]
                make-state: [(Fun Object)]
-               make-popup-rule: [(Fun Object <- String Symbol RatioContract Bool Symbol Symbol Bool)]
+               make-popup-rule: [(Fun Object <- String Symbol Real Bool Symbol Symbol Bool)]
                add-popup-rule: [(Fun Object <- Object Object)]
-               match-popup-rule: [(Fun MaybeObjectContract <- Object String)]
+               match-popup-rule: [(Fun (Nullable Object) <- Object String)]
                create-workspace: [(Fun Object <- Object String String String)]
                switch-workspace: [(Fun Object <- Object String)]
                kill-workspace: [(Fun Object <- Object String)]
@@ -52,17 +37,17 @@
                all-workspace-buffers: [(Fun (List String) <- Object)]
                isolate-buffer-candidates: [(Fun (List String) <- Object (List String) Bool)]
                window-list: [(Fun (List Object) <- Object)]
-               window-count: [(Fun IntContract <- Object)]
+               window-count: [(Fun Integer <- Object)]
                focused-window: [(Fun Object <- Object)]
-               window-number: [(Fun IntContract <- Object String)]
-               focused-window-number: [(Fun IntContract <- Object)]
+               window-number: [(Fun Integer <- Object String)]
+               focused-window-number: [(Fun Integer <- Object)]
                split-window: [(Fun Object <- Object SplitDirectionContract String)]
-               select-window-number: [(Fun Object <- Object IntContract)]
-               other-window: [(Fun Object <- Object IntContract)]
+               select-window-number: [(Fun Object <- Object Integer)]
+               other-window: [(Fun Object <- Object Integer)]
                delete-window: [(Fun Object <- Object)]
                delete-other-windows: [(Fun Object <- Object)]
                swap-windows: [(Fun Object <- Object)]
-               resize-window: [(Fun Object <- Object RatioContract)]
+               resize-window: [(Fun Object <- Object Real)]
                balance-windows: [(Fun Object <- Object)]
                toggle-dedicated: [(Fun Object <- Object)]
                winner-undo: [(Fun Object <- Object)]

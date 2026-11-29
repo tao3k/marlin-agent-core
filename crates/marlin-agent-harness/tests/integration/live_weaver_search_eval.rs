@@ -274,7 +274,7 @@ fn live_weaver_harness_scheme_suite_governance_and_temporal_causality_contract()
     assert_eq!(route.endpoint.model.as_str(), "deepseek-flash");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "live Weaver LLM natural-language search evaluation suite (requires ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL)"]
 async fn live_weaver_natural_language_search_eval_suite() {
     let root = repo_root();

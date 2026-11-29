@@ -274,7 +274,7 @@ fn native_projection_admits_only_unique_ask_declarations() {
         {
             let original_digest = schema_digest_for_definition(&decoded[0].definition());
             let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(4)
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
@@ -320,7 +320,7 @@ fn native_projection_admits_only_unique_ask_declarations() {
 }
 
 #[cfg(feature = "grpc")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grpc_search_gateway_executes_symbol_and_graph_queries_with_generation_evidence() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();
@@ -557,7 +557,7 @@ async fn grpc_search_gateway_executes_symbol_and_graph_queries_with_generation_e
 }
 
 #[cfg(feature = "grpc")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_search_auto_syncs_disk_edits_across_grpc_gateway_and_offer_governance() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();

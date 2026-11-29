@@ -5,33 +5,40 @@
 ;;; Yuanxu POO type contracts for Marlin's `repair` module and its opt-in
 ;;; `+ast-patch` feature (`scheme/repair`).
 (import (only-in :clan/poo/object .cc object?)
-        (only-in :clan/poo/type Exactly Fun Object Record String Type.))
-(export RepairAny
-        RepairBoolean
+        (only-in :clan/poo/type Bool Exactly Fun List Object Record String Symbol Tuple Type.))
+(export RepairForm
         RepairVector
-        RepairPolicyObject
+        RepairResultVector
+        RepairAstPatchSpec
+        RepairStyleFinding
+        RepairSnippetOrOpts
         RepairScopeContract
         RepairAstPatchOpsContract
         RepairAstPatchContract)
 
-(def RepairAny (.cc Type. '.element? (lambda (_) #t)))
-(def RepairBoolean (.cc Type. '.element? boolean?))
+(def RepairForm (.cc Type. '.element? (lambda (x) (or (pair? x) (null? x)))))
 (def RepairVector (.cc Type. '.element? vector?))
-(def RepairPolicyObject (.cc Type. '.element? object?))
+(def RepairResultVector (Tuple RepairForm (List Symbol)))
+(def RepairAstPatchSpec
+  (.cc Type. '.element? (lambda (x) (or (object? x) (and (list? x) (andmap pair? x))))))
+(def RepairStyleFinding
+  (.cc Type. '.element? (lambda (x) (and (list? x) (= (length x) 6)))))
+(def RepairSnippetOrOpts
+  (.cc Type. '.element? (lambda (x) (or (string? x) (and (list? x) (andmap pair? x))))))
 
 (def RepairScopeContract
   (.cc (Record identity: [(Exactly 'marlin/repair)]
-               policy: [RepairPolicyObject]
-               read-and-repair: [(Fun RepairVector <- String RepairAny)]
-               repair-ast: [(Fun RepairVector <- RepairAny RepairAny)]
-               suggest-relations: [(Fun RepairAny <- RepairAny RepairAny)]
-               format-canonical: [(Fun String <- RepairAny)])
+               policy: [Object]
+               read-and-repair: [(Fun RepairResultVector <- String Object)]
+               repair-ast: [(Fun RepairResultVector <- RepairForm Object)]
+               suggest-relations: [(Fun (List String) <- Symbol (List Symbol))]
+               format-canonical: [(Fun String <- RepairForm)])
        identity: 'marlin/repair))
 
 (def RepairAstPatchOpsContract
-  (Record build-request: [(Fun Object <- RepairAny)]
-          validate-request: [(Fun RepairBoolean <- Object)]
-          from-style-finding: [(Fun Object <- RepairAny String RepairAny)]
+  (Record build-request: [(Fun Object <- RepairAstPatchSpec)]
+          validate-request: [(Fun Bool <- Object)]
+          from-style-finding: [(Fun Object <- RepairStyleFinding String RepairSnippetOrOpts)]
           project-vector: [(Fun RepairVector <- Object)]))
 
 (def RepairAstPatchContract

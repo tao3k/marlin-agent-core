@@ -389,7 +389,7 @@ async fn conversation_turns_survive_reopen_and_stale_claims_are_rejected() {
     ));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "child helper; launched by the process-termination test"]
 async fn conversation_crash_child() {
     use std::io::Write;

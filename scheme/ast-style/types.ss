@@ -4,20 +4,25 @@
 
 ;;; Type contracts for Marlin's Frontier 1 Machine-Native Relational Coding Style
 ;;; Engine (`scheme/ast-style`).
-(import (only-in :clan/poo/object .cc object?)
-        (only-in :clan/poo/type Exactly Fun Record String Type.))
-(export AstStyleAny
-        AstStyleRegistryObject
+(import (only-in :clan/poo/object .cc)
+        (only-in :clan/poo/number Integer)
+        (only-in :clan/poo/type Bool Exactly Fun List Object Record String Type.))
+(export AstStyleEdb
+        AstStyleFindingRows
+        AstStyleCostTuple
         AstStyleScopeContract)
 
-(def AstStyleAny (.cc Type. '.element? (lambda (_) #t)))
-(def AstStyleRegistryObject (.cc Type. '.element? object?))
+(def AstStyleEdb
+  (.cc Type. '.element? (lambda (x) (and (list? x) (andmap pair? x)))))
+(def AstStyleFindingRows
+  (.cc Type. '.element? (lambda (x) (and (list? x) (andmap list? x)))))
+(def AstStyleCostTuple (List Integer))
 
 (def AstStyleScopeContract
   (.cc (Record identity: [(Exactly 'marlin/ast-style)]
-               registry: [AstStyleRegistryObject]
-               evaluate-edb: [(Fun AstStyleAny <- AstStyleAny)]
-               project-contract: [(Fun String <- String String AstStyleAny)]
-               cost-tuple: [(Fun AstStyleAny <- AstStyleAny)]
-               cost-less?: [(Fun AstStyleAny <- AstStyleAny AstStyleAny)])
+               registry: [Object]
+               evaluate-edb: [(Fun AstStyleFindingRows <- AstStyleEdb)]
+               project-contract: [(Fun String <- String String (List String))]
+               cost-tuple: [(Fun AstStyleCostTuple <- AstStyleFindingRows)]
+               cost-less?: [(Fun Bool <- AstStyleCostTuple AstStyleCostTuple)])
        identity: 'marlin/ast-style))

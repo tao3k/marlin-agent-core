@@ -50,11 +50,13 @@
                  ("WorkspaceSearchToolDeclaration" "WorkspaceSearchToolSpecValue"))
                 ("Scheme C-ABI search-dsl or tooling bridge"
                  ("scheme/c-abi/search-dsl.ss" "scheme/c-abi/tooling.ss"))
-                ("ResidentSearchToolHandler" ("ResidentSearchToolHandler"))
-                ("crates/marlin-agent-tooling/src/search_tool.rs"
-                 ("crates/marlin-agent-tooling/src/search_tool.rs"))
+                ("gRPC search handler or gateway service"
+                 ("GrpcSearchToolHandler" "SearchGatewayService"))
+                ("crates/marlin-agent-tooling/src/grpc_search"
+                 ("crates/marlin-agent-tooling/src/grpc_search/service.rs"
+                  "crates/marlin-agent-tooling/src/grpc_search/client.rs"))
                 ("L0 brute_search dispatcher"
-                 ("execute_brute_search" "crates/marlin-agent-tooling/src/brute_search"))
+                 ("execute_l0_search" "crates/marlin-agent-tooling/src/brute_search"))
                 ("marlin-agent-search-engine edb_bridge"
                  ("marlin-agent-search-engine" "edb_bridge"))))
           TestingScenario.)))

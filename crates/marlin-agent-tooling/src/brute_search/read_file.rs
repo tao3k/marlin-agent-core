@@ -77,6 +77,28 @@ struct SymbolSliceBudget {
     body_budget: usize,
 }
 
+fn is_companion_test_source(path: &str) -> bool {
+    let lc = path.to_ascii_lowercase();
+    if lc.contains("/fixtures/")
+        || lc.contains("/scenarios/")
+        || lc.contains("/testdata/")
+        || lc.contains("/snapshots/")
+    {
+        return false;
+    }
+    let file_name = lc.rsplit('/').next().unwrap_or(lc.as_str());
+    if matches!(file_name, "build.rs" | "build.ss" | "gerbil.pkg") {
+        return false;
+    }
+    let Some((_, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    !matches!(
+        ext,
+        "toml" | "json" | "yaml" | "yml" | "md" | "txt" | "lock" | "org" | "csv" | "snap" | "bin"
+    )
+}
+
 fn discover_crate_companion_tests(index: &WorkspaceSearchIndex, path: &str) -> Vec<String> {
     let Some((crate_root, rel_in_src)) = path.split_once("/src/") else {
         return Vec::new();
@@ -88,7 +110,7 @@ fn discover_crate_companion_tests(index: &WorkspaceSearchIndex, path: &str) -> V
         path_prefix: Some(tests_prefix.as_str()),
         extension: None,
         required_tokens: &[],
-        max_files: 32,
+        max_files: 64,
         max_facts: 1,
     };
     let snapshot = index.project_prefiltered_edb(&prefilter);
@@ -106,7 +128,7 @@ fn discover_crate_companion_tests(index: &WorkspaceSearchIndex, path: &str) -> V
     let mut ranked: Vec<(bool, String)> = snapshot
         .files
         .into_iter()
-        .filter(|f| f.path.starts_with(&tests_prefix))
+        .filter(|f| f.path.starts_with(&tests_prefix) && is_companion_test_source(&f.path))
         .map(|f| {
             let matches_stem = !stem.is_empty() && f.path.to_ascii_lowercase().contains(&stem);
             (matches_stem, f.path)

@@ -21,7 +21,7 @@ use crate::grpc_search::SearchGatewayIndexHandle;
 /// if the leader future awaiting `ensure_synced` is cancelled/dropped mid-sync
 /// (e.g. tool timeout or user preemption), `in_flight` MUST be cleared via an RAII
 /// `Drop` guard so subsequent callers complete instead of deadlocking forever.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_sync_leader_does_not_permanently_deadlock_followers() {
     let coord = Arc::new(DebouncedSyncCoordinator::new(Duration::ZERO));
     let counters = Arc::new(SchedulerCounters::default());

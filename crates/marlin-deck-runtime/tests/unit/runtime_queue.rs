@@ -330,7 +330,7 @@ fn an_elapsed_budget_remains_a_deadline_when_its_caller_has_retired() {
     ));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sm36_deck_timer_refuses_unbounded_multi_year_delay_before_vm_enqueue() {
     let (queue, mut jobs) = mpsc::channel(4);
     let (_finished, stopped) = watch::channel(None);

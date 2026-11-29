@@ -49,7 +49,7 @@ mod grpc_tests {
         })
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tonic_grpc_search_gateway_progressive_evidence_chain_and_self_teaching_loop() {
         let dir = tempfile::tempdir().expect("tempdir");
         let bridge_dir = dir
@@ -393,7 +393,7 @@ mod grpc_tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tonic_grpc_search_gateway_lazy_handle_attach_and_async_session_runner() {
         let dir = tempfile::tempdir().expect("tempdir");
         let src_dir = dir.path().join("src");
@@ -513,7 +513,7 @@ mod grpc_tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tonic_grpc_search_gateway_emits_truncated_layer_templates_and_lru_evicts_single_session()
     {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -735,7 +735,7 @@ mod grpc_tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tonic_grpc_find_impact_tracks_unread_affected_prod_layers_until_hydrated() {
         let dir = tempfile::tempdir().expect("tempdir");
         let engine_dir = dir.path().join("crates/search-engine/src");

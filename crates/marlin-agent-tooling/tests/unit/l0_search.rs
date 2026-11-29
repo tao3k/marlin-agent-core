@@ -24,7 +24,7 @@ use marlin_agent_tooling::{
     tool_schema_entries_from_declarations,
 };
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn l0_exclude_path_prefix_outline_read_file_and_zero_hit_diagnostics() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let files: [(&str, &str); 5] = [
@@ -676,6 +676,88 @@ async fn l0_exclude_path_prefix_outline_read_file_and_zero_hit_diagnostics() {
         companion_read.contains("crate_tests: crates/core/tests/engine_test.rs")
             && companion_read.contains("=== symbol: SearchEngine @ crates/core/src/engine.rs:L1"),
         "expected crate_tests header and full path:line symbol anchors: {companion_read}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn l0_read_file_crate_tests_filters_fixtures_scenarios_and_non_code_configs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("crates/stream/src")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("crates/stream/tests/fixtures/ui-ext")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("crates/stream/tests/unit/scenarios/perf")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("crates/stream/tests/unit")).unwrap();
+    std::fs::write(
+        tmp.path().join("crates/stream/src/gateway.rs"),
+        "pub fn validate_gateway_stream() -> bool { true }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("crates/stream/tests/fixtures/ui-ext/build.ss"),
+        "(def build #t)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("crates/stream/tests/unit/scenarios/perf/benchmark.toml"),
+        "target = 100\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("crates/stream/tests/unit/gateway_test.rs"),
+        "#[test]\nfn gateway_ok() {}\n",
+    )
+    .unwrap();
+
+    let index =
+        WorkspaceSearchIndex::build_with_config(tmp.path(), WorkspaceIndexConfig::default());
+    let declaration = ModelToolDeclaration::from_request(ToolDeclarationRequest {
+        name: ModelToolName::new("workspace_search").expect("name"),
+        description: "search".to_owned(),
+        capability: ModelToolCapability::Search,
+        parameters: vec![
+            ToolParameterSpec::required_string(ToolParameterName::new("query").expect("param"), "")
+                .expect("spec"),
+        ],
+        timeout_seconds: 10,
+        output_limit: 16_384,
+    })
+    .expect("decl");
+    let (owner, _events) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+    let noop_dsl: SearchDslSessionRunner = Arc::new(|_, _, _, _| {
+        Err(SearchPlanProjectionError::Invalid("unused in L0 test"))
+    });
+    let service = SearchGatewayService::new(
+        Arc::new(RwLock::new(index)),
+        tool_schema_entries_from_declarations(std::slice::from_ref(&declaration)),
+        noop_dsl,
+        owner.context(),
+    );
+    let server = LoopbackSearchGrpcServer::spawn(service, &owner).expect("spawn loopback gRPC");
+    let handler = GrpcSearchToolHandler::new(
+        declaration,
+        server.client(),
+        Arc::new(RwLock::new(SearchDslSessionId::new("l0-tests").unwrap())),
+    );
+    let call = ModelToolCall {
+        id: ModelToolCallId::new("c-companion").expect("call id"),
+        name: ModelToolName::new("workspace_search").expect("name"),
+        arguments: serde_json::Map::from_iter([(
+            "query".to_owned(),
+            serde_json::Value::String(
+                "(read-file \"crates/stream/src/gateway.rs\" signature-only?: #t)".to_owned(),
+            ),
+        )]),
+    };
+    let ModelToolOutcome::Completed(body) = handler.run_tool(call, owner.context()).await else {
+        panic!("expected Completed");
+    };
+    assert!(
+        body.contains("crate_tests: crates/stream/tests/unit/gateway_test.rs"),
+        "expected real companion test source in crate_tests: {body}"
+    );
+    assert!(
+        !body.contains("benchmark.toml") && !body.contains("build.ss"),
+        "fixtures, scenarios, and config files must be excluded from crate_tests: {body}"
     );
 }
 }

@@ -3,7 +3,7 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 (import (only-in :clan/poo/object .cc)
-        (only-in :clan/poo/type Enum Exactly Fun Or OrFalse Record Symbol Type.)
+        (only-in :clan/poo/type Enum Exactly Fun Nullable Or Record Symbol Type.)
         (only-in :tao3k/yuanxu/prelude YuanxuLibraryModule)
         (only-in "../ui-components/bounds.ss" marlin-ui-command-name?)
         (only-in "../ui/types.ss" UiScopeContract))
@@ -18,7 +18,7 @@
 (def UiPackageRequest
   (Record directory: [UiPackageDirectory] module: [YuanxuLibraryModule] export: [Symbol]
           trigger: [UiPackageDemand] command: [UiPackageCommandName]))
-(def UiPackageHookResult (OrFalse UiScopeContract))
+(def UiPackageHookResult (Nullable UiScopeContract))
 
 (def SchemePackageHooksScopeContract
   (.cc (Record .run: [(Fun UiPackageHookResult <- UiPackageHookEvent

@@ -46,7 +46,7 @@ impl HookRuntime for SlowCancellableHook {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sm19_cancelling_hook_dispatch_aborts_in_flight_async_hooks() {
     let started = Arc::new(tokio::sync::Notify::new());
     let completed_after_cancel = Arc::new(AtomicBool::new(false));

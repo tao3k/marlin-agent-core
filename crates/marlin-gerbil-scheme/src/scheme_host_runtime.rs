@@ -1151,8 +1151,12 @@ fn run_scheme_host_core<'vm, O: marlin_agent_graph::GraphEngineOracle>(
 
     // 2. Spawn multi-threaded Tokio HTTP/2 AppServer + MyGoBridgeHost on a background OS thread.
     let server_thread = std::thread::spawn(move || -> Result<(), String> {
+        let worker_threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .max(4);
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(worker_threads)
             .enable_all()
             .build()
             .map_err(|err| format!("build tokio runtime: {err}"))?;

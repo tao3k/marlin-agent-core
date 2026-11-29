@@ -58,7 +58,7 @@ async fn open_turso_engine(
     (storage, engine)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turso_persists_cas_generations_edges_and_live_org_across_reopen() {
     let temp = tempdir().expect("create tempdir");
     let db_path = temp.path().join("marlin-search-engine.turso");

@@ -440,7 +440,7 @@ fn offline_marlin_aitia_grpc_cedar_cas_and_bitemporal_contract() {
     assert!(verdict.proof_digest.starts_with("sha256:"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "live Weaver API LLM tool-calling eval against aitia serve-marlin-grpc (requires ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL)"]
 async fn live_weaver_aitia_review_tool_calling_eval() {
     let root = repo_root();

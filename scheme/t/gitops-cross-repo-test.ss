@@ -35,8 +35,8 @@
 (def (property row name)
   (org-source-element-field row (string-append "property:" name)))
 
-(defstruct git-object (relative route common-dir git-dir worktree ref base generation publication oid digest))
-(defstruct evidence (cut records object))
+(defstruct git-object (relative route common-dir git-dir worktree ref base generation publication oid digest) final: #t)
+(defstruct evidence (cut records object) final: #t)
 
 (def (fixture-path name)
   (string-append (getenv "MARLIN_GITOPS_FIXTURE") "/" name))
@@ -97,7 +97,7 @@
    (number->string coordinate) "clock" coordinate "host" 'observed))
 (def Policy (agentic-ai-lab-temporal-support-policy "org-policy" "1" (at 1) (at 10)))
 (def Contract (agentic-ai-lab-context-use-contract "actor" "read-context" "task" '() '() #t))
-(defstruct publication (scope queries grants policies host))
+(defstruct publication (scope queries grants policies host) final: #t)
 
 (def (make-context index)
   (let* ((scope (.o (:: @ AiAgenticContextScope.) bundle: "lab" organization: "context"

@@ -99,7 +99,12 @@ pub(crate) fn list_sessions(
     if !session.path.exists() {
         return Err("session database does not exist".into());
     }
+    let worker_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .max(4);
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
         .enable_all()
         .build()?;
     let page = runtime.block_on(async {

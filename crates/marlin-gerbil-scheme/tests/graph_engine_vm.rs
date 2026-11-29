@@ -1808,7 +1808,7 @@ fn graph_engine_vm_round_trips_all_four_rooted_vectors_and_live_scheme_exports()
 
     let mt_host_thread = std::thread::spawn(move || {
         let mt_rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_all()
             .build()
             .expect("multi-thread tokio runtime");

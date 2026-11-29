@@ -293,7 +293,7 @@ mod grpc_concurrency_tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn search_gaps_regression_file_join_impl_trait_multiline_regex_coverage_and_validation() {
         let tmp = tempfile::tempdir().expect("temp workspace");
         std::fs::create_dir_all(tmp.path().join("src")).unwrap();

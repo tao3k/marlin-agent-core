@@ -7,8 +7,7 @@
 (import (only-in :marlin-agent-core/interface LabContext)
         (only-in :clan/poo/object .get .cc)
 
-        (only-in :clan/poo/type Fun Object Type.)
-        (only-in :clan/poo/type Record String Exactly Or)
+        (only-in :clan/poo/type Bytes Exactly Fun Object Or Record String Type.)
         (only-in :gerbil-ascent/temporal/lens temporal-answer?))
 
 (export MarlinContextSystemContract ContextCausalContract ContextDurableContract)
@@ -23,7 +22,6 @@
 (def CausalReplayVerdict (Or (Exactly 'valid) (Exactly 'invalid)))
 
 (def ContextProjectionRows (.cc Type. '.element? vector?))
-(def ContextProjectionBytes (.cc Type. '.element? u8vector?))
 (def ContextOrgGeneration
   (.cc Type. '.element? (lambda (v) (and (exact-integer? v) (<= 1 v 65534)))))
 (def ContextOrgNodes (.cc Type. '.element? list?))
@@ -38,7 +36,7 @@
   (Record kind: [(Exactly 'marlin.context.org-source-graph.v1)] source: [String] graph: [Object]))
 (def ContextBridgeContract
   (Record decode-batch: [(Fun ContextProjectionRows <- ContextProjectionRows)]
-          encode-scopes: [(Fun ContextProjectionBytes <- ContextProjectionRows)]))
+          encode-scopes: [(Fun Bytes <- ContextProjectionRows)]))
 
 (def ContextProgressiveContract
   (Record element-graph: [(Fun Object <- Object)]

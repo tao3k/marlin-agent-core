@@ -5,15 +5,15 @@
 ;;; Contract for the hook decision publication.
 
 (import (only-in :clan/poo/object .cc)
-        (only-in :clan/poo/type Fun Object Bool)
-        (only-in :clan/poo/type Record String OrFalse))
+        (only-in :clan/poo/type Bool Fun Nullable Object Record String))
 
-(export AgentHooksScopeContract)
+(export HookSelection AgentHooksScopeContract)
 
 (def HookSelection
-  (Record kind: [String] source: [String] selector: [(OrFalse String)]
-          matched: [Bool] matched-case: [(OrFalse String)] dynamic-hook-action: [(OrFalse Object)]))
+  (Record kind: [String] source: [String] selector: [(Nullable String)]
+          matched: [Bool] matched-case: [(Nullable String)]
+          dynamic-hook-action: [(Nullable Object)]))
 
 (def AgentHooksScopeContract
-  (.cc (Record select: [(Fun HookSelection <- (OrFalse Object) String Object Object String String)])
+  (.cc (Record select: [(Fun HookSelection <- (Nullable Object) String Object Object String String)])
        identity: 'marlin/agent-hooks))

@@ -71,7 +71,12 @@ pub(super) fn run(
     let directory_utf8 = directory
         .to_str()
         .ok_or("UI package directory is not UTF-8")?;
+    let worker_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .max(4);
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
         .enable_all()
         .build()?;
     trace_startup("Tokio runtime");

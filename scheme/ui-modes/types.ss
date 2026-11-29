@@ -4,8 +4,9 @@
 
 ;;; POO Contracts for Marlin's Emacs-authentic Major Mode, Minor Mode,
 ;;; Mode Hooks, Display-Buffer Policy, and AI-Native Polymode engine.
-(import (only-in :clan/poo/object .cc .get object?)
-        (only-in :clan/poo/type Bool Exactly Fun List Object Or Record String Symbol Type.)
+(import (only-in :clan/poo/object .cc .get)
+        (only-in :clan/poo/number Integer)
+        (only-in :clan/poo/type Bool Enum Exactly Fun List Nullable Object Record String Symbol Type.)
         (only-in :std/list/list find))
 (export DisplayActionContract
         SpanKindContract
@@ -18,37 +19,20 @@
         BufferModeRuleContract
         UiModesScopeContract)
 
-(def IntContract
-  (.cc Type. '.element? exact-integer?))
-
-(def MaybeObjectContract
-  (.cc Type. '.element? (lambda (x) (or (not x) (object? x)))))
-
 (def VectorContract
   (.cc Type. '.element? vector?))
 
-(def AnyContract
-  (.cc Type. '.element? (lambda (_x) #t)))
-
 (def DisplayActionContract
-  (.cc Type. '.element?
-       (lambda (x)
-         (and (memq x '(reuse-window split-right split-below popup-bottom popup-right)) #t))))
+  (Enum reuse-window split-right split-below popup-bottom popup-right))
 
 (def SpanKindContract
-  (.cc Type. '.element?
-       (lambda (x)
-         (and (memq x '(prose code-block diff-hunk tool-gate artifact conflict log-entry table-row))
-              #t))))
+  (Enum prose code-block diff-hunk tool-gate artifact conflict log-entry table-row))
 
 (def ModeHookPointContract
-  (.cc Type. '.element?
-       (lambda (x)
-         (and (memq x '(before-change-major-mode after-change-major-mode
-                        enter-minor-mode exit-minor-mode
-                        polymode-switch-span window-selection-change
-                        buffer-create buffer-kill))
-              #t))))
+  (Enum before-change-major-mode after-change-major-mode
+        enter-minor-mode exit-minor-mode
+        polymode-switch-span window-selection-change
+        buffer-create buffer-kill))
 
 (def ModeKeyBindingContract
   (Record key: [String]
@@ -59,7 +43,7 @@
 (def MajorModeContract
   (Record id: [Symbol]
           title: [String]
-          parent: [(Or Symbol (Exactly #f))]
+          parent: [(Nullable Symbol)]
           read-only: [Bool]
           display-action: [DisplayActionContract]
           dedicated: [Bool]
@@ -74,7 +58,7 @@
   (Record id: [Symbol]
           title: [String]
           lighter: [String]
-          priority: [IntContract]
+          priority: [Integer]
           local-keymap: [(List ModeKeyBindingContract)]
           enter-hooks: [(List Symbol)]
           exit-hooks: [(List Symbol)]))
@@ -166,12 +150,12 @@
                buffer-mode-rules: [(List BufferModeRuleContract)]
                parent-chain: [(Fun (List Symbol) <- Object Symbol)]
                resolve-buffer-mode: [(Fun Symbol <- Object String)]
-               resolve-polymode-inner: [(Fun (Or Symbol (Exactly #f)) <- Object Symbol SpanKindContract)]
+               resolve-polymode-inner: [(Fun (Nullable Symbol) <- Object Symbol SpanKindContract)]
                make-buffer-state: [(Fun Object <- Object String)]
                effective-stack: [(Fun Object <- Object Object SpanKindContract)]
-               lookup-key: [(Fun (Or ModeKeyBindingContract (Exactly #f)) <- Object Object SpanKindContract String)]
-               switch-span: [(Fun Object <- Object MaybeObjectContract Object SpanKindContract)]
-               toggle-minor-mode: [(Fun Object <- Object MaybeObjectContract Object Symbol)]
-               project-grpc-registry: [(Fun VectorContract <- AnyContract)])
+               lookup-key: [(Fun (Nullable ModeKeyBindingContract) <- Object Object SpanKindContract String)]
+               switch-span: [(Fun Object <- Object (Nullable Object) Object SpanKindContract)]
+               toggle-minor-mode: [(Fun Object <- Object (Nullable Object) Object Symbol)]
+               project-grpc-registry: [(Fun VectorContract <- (Nullable Object))])
        identity: 'marlin/ui-modes
        .instantiate: check-ui-modes-contracts))

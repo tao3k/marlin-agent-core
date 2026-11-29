@@ -4,29 +4,37 @@
 
 ;;; Type contracts for Marlin's unified `:gerbil-ascent` + `:gerbil-parser` +
 ;;; POO Search DSL (`scheme/search-dsl`).
-(import (only-in :clan/poo/object .cc object?)
-        (only-in :clan/poo/type Exactly Fun Record String Type.))
-(export SearchDslAny
+(import (only-in :clan/poo/object .cc)
+        (only-in :clan/poo/type Exactly Fun List Object Or Record String Symbol Type.))
+(export SearchDslForm
+        SearchDslEdb
+        SearchDslLangKey
         SearchDslVector
-        SearchLanguageRegistryObject
+        SearchDslConformancePack
+        SearchDslJsonSchema
         SearchDslScopeContract)
 
-(def SearchDslAny (.cc Type. '.element? (lambda (_) #t)))
+(def SearchDslForm (.cc Type. '.element? pair?))
+(def SearchDslEdb
+  (.cc Type. '.element? (lambda (x) (and (list? x) (andmap pair? x)))))
+(def SearchDslLangKey (Or Symbol String))
 (def SearchDslVector (.cc Type. '.element? vector?))
-(def SearchLanguageRegistryObject (.cc Type. '.element? object?))
+(def SearchDslConformancePack (.cc Type. '.element? hash-table?))
+(def SearchDslJsonSchema
+  (.cc Type. '.element? (lambda (x) (and (list? x) (andmap pair? x)))))
 
 (def SearchDslScopeContract
   (.cc (Record identity: [(Exactly 'marlin/search-dsl)]
-               registry: [SearchLanguageRegistryObject]
-               read-query: [(Fun SearchDslAny <- String)]
+               registry: [Object]
+               read-query: [(Fun SearchDslForm <- String)]
                repair-query: [(Fun SearchDslVector <- String)]
                compile-prefilter: [(Fun SearchDslVector <- String)]
-               evaluate-edb: [(Fun SearchDslAny <- String SearchDslAny)]
+               evaluate-edb: [(Fun SearchDslVector <- String SearchDslEdb)]
                extract-facts: [(Fun SearchDslVector <- SearchDslVector)]
                completions: [(Fun SearchDslVector <- String)]
                tool-description: [(Fun String <-)]
-               parse-selector: [(Fun SearchDslAny <- String)]
-               conformance-pack: [(Fun SearchDslAny <- SearchDslAny)]
-               all-conformance-packs: [(Fun SearchDslAny <-)]
-               language-json-schema: [(Fun SearchDslAny <- SearchDslAny)])
+               parse-selector: [(Fun SearchDslVector <- String)]
+               conformance-pack: [(Fun SearchDslConformancePack <- SearchDslLangKey)]
+               all-conformance-packs: [(Fun (List SearchDslConformancePack) <-)]
+               language-json-schema: [(Fun SearchDslJsonSchema <- SearchDslLangKey)])
        identity: 'marlin/search-dsl))

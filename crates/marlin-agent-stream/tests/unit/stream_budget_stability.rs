@@ -58,7 +58,7 @@ async fn drain_http_request(socket: &mut tokio::net::TcpStream) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sm17_sse_complete_enforces_configured_stream_output_limit_on_text_flood() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/responses", listener.local_addr().unwrap());
@@ -117,7 +117,7 @@ async fn sm17_sse_complete_enforces_configured_stream_output_limit_on_text_flood
     let _ = server.await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sm17_sse_complete_accounts_hidden_thinking_deltas_against_stream_output_limit() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
@@ -176,7 +176,7 @@ async fn sm17_sse_complete_accounts_hidden_thinking_deltas_against_stream_output
     let _ = server.await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sm17_openai_http_rejects_oversized_content_length_before_reading_body() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -222,7 +222,7 @@ async fn sm17_openai_http_rejects_oversized_content_length_before_reading_body()
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sm17_openai_http_aborts_chunked_flood_at_4mib_boundary() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

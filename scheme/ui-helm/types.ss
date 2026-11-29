@@ -4,15 +4,12 @@
 
 ;;; Type contracts for Marlin's Modern Helm (`scheme/ui-helm`).
 (import (only-in :clan/poo/object .cc)
-        (only-in :clan/poo/type Exactly Fun List Object Record String Symbol Type.))
+        (only-in :clan/poo/number Integer)
+        (only-in :clan/poo/type Exactly Fun List Nullable Object Record String Symbol Type.))
 (export HelmScopeContract
-        HelmVector
-        HelmInteger
-        HelmAny)
+        HelmVector)
 
 (def HelmVector (.cc Type. '.element? vector?))
-(def HelmInteger (.cc Type. '.element? integer?))
-(def HelmAny (.cc Type. '.element? (lambda (_) #t)))
 
 (def HelmScopeContract
   (.cc (Record identity: [(Exactly 'marlin/ui-helm)]
@@ -22,8 +19,8 @@
                parse-input: [(Fun Object <- String)]
                update-input: [(Fun Object <- Object String)]
                compile-plan-vector: [(Fun HelmVector <- String)]
-               apply-results: [(Fun Object <- Object HelmInteger HelmAny (List Object))]
-               move-selection: [(Fun Object <- Object HelmInteger)]
+               apply-results: [(Fun Object <- Object Integer (Nullable String) (List Object))]
+               move-selection: [(Fun Object <- Object Integer)]
                toggle-mark: [(Fun Object <- Object)]
                next-source: [(Fun Object <- Object)]
                toggle-preview: [(Fun Object <- Object)]

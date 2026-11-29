@@ -84,7 +84,7 @@ fn tui_startup_grpc_gateway_mailbox_m1_evidence_chain_and_session_switch_e2e() {
 
     let scheme_runtime = linked_ui::initialize().expect("initialize AOT-linked TUI Gerbil VM");
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(4)
         .enable_all()
         .build()
         .expect("tokio runtime");
