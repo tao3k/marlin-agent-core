@@ -563,8 +563,18 @@ fn receipt(step: u64, action: LoopProgramActionKind) -> GenericLoopMachineReceip
 
 #[cfg(unix)]
 mod sm22_adv_l4_symlink_escape_tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
+    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+
+    use marlin_agent_kernel::{
+        LoopProgramFileSandbox, LoopProgramFileWriteSideEffectStatus,
+        LoopProgramRuntimeSideEffectExecutor, LoopProgramRuntimeSideEffectStatus,
+    };
+    use marlin_agent_runtime::TokioAgentRuntime;
+
+    use super::{
+        agent_flow_handoff_execution, file_write_resolver, tool_resolver,
+        unique_side_effect_workspace,
+    };
 
     #[tokio::test]
     async fn sm22_adv_l4_blocks_intermediate_dir_symlink_sandbox_escape() {
