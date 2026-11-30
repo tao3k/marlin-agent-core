@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Domain types and errors for the Gerbil Scheme graph-engine bridge.
+
 use std::fmt::{self, Display};
 
 #[cfg(feature = "external-program")]

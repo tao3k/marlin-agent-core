@@ -463,19 +463,19 @@ fn build_task_actor_status_regions(task_actors: &crate::TaskActorControlPlane) -
     if snap.actors.is_empty() {
         return Vec::new();
     }
-    let mut running = 0usize;
-    let mut settled = 0usize;
-    let mut failed = 0usize;
-    for record in snap.actors.values() {
-        match record.cursor.status {
+    let (running, settled, failed) = snap.actors.values().fold(
+        (0usize, 0usize, 0usize),
+        |(running, settled, failed), record| match record.cursor.status {
             marlin_agent_runtime::TaskActorStatus::OpenFocus
             | marlin_agent_runtime::TaskActorStatus::Running
-            | marlin_agent_runtime::TaskActorStatus::WaitingSteering => running += 1,
-            marlin_agent_runtime::TaskActorStatus::Settled => settled += 1,
+            | marlin_agent_runtime::TaskActorStatus::WaitingSteering => {
+                (running + 1, settled, failed)
+            }
+            marlin_agent_runtime::TaskActorStatus::Settled => (running, settled + 1, failed),
             marlin_agent_runtime::TaskActorStatus::Failed
-            | marlin_agent_runtime::TaskActorStatus::Aborted => failed += 1,
-        }
-    }
+            | marlin_agent_runtime::TaskActorStatus::Aborted => (running, settled, failed + 1),
+        },
+    );
     let (label, compact_label, tone) = if running > 0 {
         let lbl = if failed > 0 {
             format!("Tasks: {running} running · {failed} err")

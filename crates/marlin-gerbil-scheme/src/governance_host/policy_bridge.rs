@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Cedar policy admission and governance receipt bridge between Scheme and Rust kernel.
+
 use marlin_agent_kernel::{
     BreakerActor, BreakerActorId, CedarPolicyId, DerivationId, GovernanceAdmissionError,
     GovernanceProofDigest, GovernanceProofEnvelope, GovernanceProofEpoch, GovernedSubjectName,

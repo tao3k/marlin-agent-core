@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Governance host session lifecycle, lease enforcement, and breaker state transitions.
+
 use std::{
     collections::HashMap,
     sync::atomic::{AtomicU64, Ordering},

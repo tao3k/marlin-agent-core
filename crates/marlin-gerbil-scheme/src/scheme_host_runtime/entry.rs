@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Process entry orchestration wiring the Scheme VM thread with the Tokio gRPC host.
+
 use std::{
     env,
     io::{self, Write},

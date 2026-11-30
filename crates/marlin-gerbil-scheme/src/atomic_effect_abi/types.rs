@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Typed Rust mirror types for Scheme `AtomicEffect` and `AtomicReceipt` records.
+
 use std::fmt;
 
 #[cfg(feature = "external-program")]

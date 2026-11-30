@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Host-side execution of Scheme atomic effects on the single-threaded runtime pump.
+
 use std::{
     collections::HashMap,
     env,

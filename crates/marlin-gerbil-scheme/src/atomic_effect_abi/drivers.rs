@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Linked and interpreted Scheme `FleetWorkbenchController.` atomic effect pump drivers.
+
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, RootedSchemeCollection, RootedSchemeObject, SchemeScalar,
 };
@@ -185,39 +187,17 @@ impl<'vm> SchemeFleetSessionDriver<'vm> {
         initial_receipts: &[SchemeAtomicReceipt],
         auto_archive: bool,
         max_rounds: usize,
-        mut execute_batch: F,
+        execute_batch: F,
     ) -> Result<SchemeFleetQuiescentSummary, AtomicEffectAbiError>
     where
         F: FnMut(Vec<SchemeAtomicEffect>) -> Result<Vec<SchemeAtomicReceipt>, AtomicEffectAbiError>,
     {
-        if max_rounds == 0 {
-            return Err(AtomicEffectAbiError(
-                "max_rounds must be >= 1 for pump_until_quiescent".to_owned(),
-            ));
-        }
-        let mut pending_receipts: Vec<SchemeAtomicReceipt> = initial_receipts.to_vec();
-        let mut total_effects_executed = 0usize;
-        for round in 1..=max_rounds {
-            let step = self.dispatch(
-                "task-fleet-step",
-                None,
-                None,
-                &pending_receipts,
-                auto_archive,
-            )?;
-            if step.effects.is_empty() {
-                return Ok(SchemeFleetQuiescentSummary {
-                    rounds: round,
-                    total_effects_executed,
-                    final_step: step,
-                });
-            }
-            total_effects_executed += step.effects.len();
-            pending_receipts = execute_batch(step.effects)?;
-        }
-        Err(AtomicEffectAbiError(format!(
-            "fleet pump exceeded max_rounds ({max_rounds}) without reaching quiescence"
-        )))
+        pump_fleet_rounds(
+            initial_receipts,
+            max_rounds,
+            |receipts| self.dispatch("task-fleet-step", None, None, receipts, auto_archive),
+            execute_batch,
+        )
     }
 }
 
@@ -529,39 +509,51 @@ impl<'vm> SchemeFleetLinkedDriver<'vm> {
         initial_receipts: &[SchemeAtomicReceipt],
         auto_archive: bool,
         max_rounds: usize,
-        mut execute_batch: F,
+        execute_batch: F,
     ) -> Result<SchemeFleetQuiescentSummary, AtomicEffectAbiError>
     where
         F: FnMut(Vec<SchemeAtomicEffect>) -> Result<Vec<SchemeAtomicReceipt>, AtomicEffectAbiError>,
     {
-        if max_rounds == 0 {
-            return Err(AtomicEffectAbiError(
-                "max_rounds must be >= 1 for pump_until_quiescent".to_owned(),
-            ));
-        }
-        let mut pending_receipts: Vec<SchemeAtomicReceipt> = initial_receipts.to_vec();
-        let mut total_effects_executed = 0usize;
-        for round in 1..=max_rounds {
-            let step = self.dispatch(
-                "task-fleet-step",
-                None,
-                None,
-                &pending_receipts,
-                auto_archive,
-            )?;
-            if step.effects.is_empty() {
-                return Ok(SchemeFleetQuiescentSummary {
-                    rounds: round,
-                    total_effects_executed,
-                    final_step: step,
-                });
-            }
-            total_effects_executed += step.effects.len();
-            pending_receipts = execute_batch(step.effects)?;
-        }
-        Err(AtomicEffectAbiError(format!(
-            "fleet pump exceeded max_rounds ({max_rounds}) without reaching quiescence"
-        )))
+        pump_fleet_rounds(
+            initial_receipts,
+            max_rounds,
+            |receipts| self.dispatch("task-fleet-step", None, None, receipts, auto_archive),
+            execute_batch,
+        )
     }
+}
+
+fn pump_fleet_rounds<D, F>(
+    initial_receipts: &[SchemeAtomicReceipt],
+    max_rounds: usize,
+    mut dispatch_step: D,
+    mut execute_batch: F,
+) -> Result<SchemeFleetQuiescentSummary, AtomicEffectAbiError>
+where
+    D: FnMut(&[SchemeAtomicReceipt]) -> Result<SchemeFleetDispatchStep, AtomicEffectAbiError>,
+    F: FnMut(Vec<SchemeAtomicEffect>) -> Result<Vec<SchemeAtomicReceipt>, AtomicEffectAbiError>,
+{
+    if max_rounds == 0 {
+        return Err(AtomicEffectAbiError(
+            "max_rounds must be >= 1 for pump_until_quiescent".to_owned(),
+        ));
+    }
+    let mut pending_receipts: Vec<SchemeAtomicReceipt> = initial_receipts.to_vec();
+    let mut total_effects_executed = 0usize;
+    for round in 1..=max_rounds {
+        let step = dispatch_step(&pending_receipts)?;
+        if step.effects.is_empty() {
+            return Ok(SchemeFleetQuiescentSummary {
+                rounds: round,
+                total_effects_executed,
+                final_step: step,
+            });
+        }
+        total_effects_executed += step.effects.len();
+        pending_receipts = execute_batch(step.effects)?;
+    }
+    Err(AtomicEffectAbiError(format!(
+        "fleet pump exceeded max_rounds ({max_rounds}) without reaching quiescence"
+    )))
 }
 

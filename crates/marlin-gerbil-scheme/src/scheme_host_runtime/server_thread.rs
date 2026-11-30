@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Background Tokio gRPC server thread paired with the Scheme host runtime.
+
 use std::{
     env,
     io::{self, Write},

@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Typed TOML sub-agent spawn configuration loading, validation, and profile sets.
+
 use std::{
     collections::BTreeSet,
     error::Error,
@@ -27,6 +29,7 @@ const MAX_SUB_AGENT_DEPTH: u32 = 16;
 const MAX_SUB_AGENT_ID_BYTES: usize = 128;
 const MAX_SCHEME_IDENTIFIER_BYTES: usize = 256;
 
+/// Compiled typed configuration for a single named sub-agent spawn profile.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubAgentSpawnConfig {
     pub profile_id: SubAgentSpawnProfileId,

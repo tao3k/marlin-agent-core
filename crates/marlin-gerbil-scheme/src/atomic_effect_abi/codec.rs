@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Scheme/Rust vector codec for atomic effects, receipts, and fleet dispatch outputs.
+
 #[cfg(feature = "external-program")]
 use gerbil_scheme::CollectionKind;
 use gerbil_scheme::{GerbilRuntime, RootedSchemeObject};

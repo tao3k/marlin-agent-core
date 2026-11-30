@@ -134,6 +134,7 @@ pub struct ModelToolDefinition {
     pub parameters: Value,
 }
 
+/// Tool selection constraint forwarded to the model gateway for a completion turn.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ModelToolChoice {
     Auto,

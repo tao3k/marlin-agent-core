@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! In-memory governance fact store and derivation index bridged into Scheme.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,

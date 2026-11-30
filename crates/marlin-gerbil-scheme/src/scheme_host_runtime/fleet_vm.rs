@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Dedicated Scheme fleet VM initialization and linked C-ABI dispatch loop.
+
 use std::{
     env,
     sync::{

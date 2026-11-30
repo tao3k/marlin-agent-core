@@ -18,6 +18,7 @@ use super::{
     config::MAX_TIMER_DELAY_US,
 };
 
+/// Unique non-zero identifier of an activated Deck module instance.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DeckModuleInstanceId(pub(super) NonZeroU64);
 impl DeckModuleInstanceId {
@@ -25,6 +26,7 @@ impl DeckModuleInstanceId {
         self.0.get()
     }
 }
+/// Unique non-zero identifier of a timer owned by an activated Deck module.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DeckTimerId(pub(super) NonZeroU64);
 impl DeckTimerId {
@@ -32,6 +34,7 @@ impl DeckTimerId {
         self.0.get()
     }
 }
+/// Typed receipt emitted when a Deck module timer fires on the owner thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeckTimerReceipt {
     pub module: DeckModuleInstanceId,
@@ -39,6 +42,7 @@ pub struct DeckTimerReceipt {
     pub due_monotonic_us: u64,
     pub observed_monotonic_us: u64,
 }
+/// Typed receipt emitted after an activated Deck module drains and retires cleanly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeckModuleRetirementReceipt {
     pub module: DeckModuleInstanceId,

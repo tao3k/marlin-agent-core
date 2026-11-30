@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Typed Rust decoders for Scheme graph-engine proposals, receipts, and readiness outputs.
+
 use std::collections::BTreeSet;
 
 #[cfg(feature = "external-program")]

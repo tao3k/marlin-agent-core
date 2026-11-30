@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Native Gerbil Scheme graph-engine bridge executing Scheme planning and readiness checks.
+
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedSchemeObject, SchemeScalar,
 };

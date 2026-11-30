@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Governance host controller coordinating Scheme policy evaluation and Rust enforcement.
+
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
