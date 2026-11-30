@@ -85,17 +85,21 @@
          (files (filter (lambda (e) (not (string=? (car e) "dir"))) entries))
          (mkdir-act (string-append "prompt:Create Directory (under " dir "):|dired.mkdir " pfx))
          (touch-act (string-append "prompt:Create File (under " dir "):|dired.touch " pfx))
+         (count-lbl (string-append (number->string (length dirs)) "d · " (number->string (length files)) "f"))
          (header
            (mygo-header
              (list
                (mygo-badge "DIRED" "info")
                (mygo-text dir "normal" #t #t 13 "" #f "")
+               (mygo-badge count-lbl "muted")
                (mygo-spacer)
                (if (string=? dir ".")
                  (mygo-badge "ROOT" "muted")
                  (mygo-button ".. Up" (string-append "view:dired:view@" parent) "warning" #f))
+               (mygo-button "Jump" (string-append "picker:Jump to Entry|dired:picker@" dir) "info" #f)
                (mygo-button "+ Dir" mkdir-act "info" #f)
                (mygo-button "+ File" touch-act "success" #f)
+               (mygo-button "Tasks" "picker:Live TaskActors|org:tasks" "warning" #f)
                (mygo-button "Org Agenda" "view:org:view@*" "accent" #f)
                (mygo-button "Refresh" (string-append "view:dired:view@" dir) "muted" #f))))
          (sections

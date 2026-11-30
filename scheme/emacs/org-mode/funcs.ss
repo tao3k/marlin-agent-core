@@ -47,16 +47,18 @@
          (tags (record-facet rec "tags"))
          (sched (record-facet rec "scheduled"))
          (dead (record-facet rec "deadline"))
+         (task-id (record-facet rec "task_id"))
+         (task-status (record-facet rec "task_status"))
+         (worktree (str-trim (record-facet rec "worktree")))
          (meta-parts
            (filter (lambda (x) (not (string=? x "")))
                    (list (string-append path ":" line-str)
                          (if (string=? sched "") "" (string-append "SCHEDULED " sched))
                          (if (string=? dead "") "" (string-append "DEADLINE " dead))
+                         (if (string=? worktree "") "" (string-append "WT " worktree))
                          (if (string=? tags "") "" (string-append ":" tags ":")))))
          (subtitle (str-join meta-parts "  ·  "))
          (cycle-act (string-append "bridge:org.cycle-todo " path "\t" line-str))
-         (task-id (record-facet rec "task_id"))
-         (task-status (record-facet rec "task_status"))
          (sched-act (string-append "prompt:Schedule (YYYY-MM-DD):|org.schedule " path "\t" line-str " "))
          (dead-act (string-append "prompt:Deadline (YYYY-MM-DD):|org.deadline " path "\t" line-str " "))
          (tags-act (string-append "prompt:Set Tags (comma/colon):|org.set-tags " path "\t" line-str " "))
@@ -65,6 +67,15 @@
          (task-lbl (if (string=? task-status "")
                      (string-append "Task:" task-id)
                      (string-append "Task:" task-id "·" task-status)))
+         (wt-widget
+           (cond
+             ((string=? worktree "") #f)
+             ((or (string-prefix? "/" worktree) (string-prefix? ".." worktree))
+              (mygo-badge (string-append "WT:" worktree) "info"))
+             (else
+              (mygo-button (string-append "WT:" worktree)
+                           (string-append "view:dired:view@" worktree)
+                           "info" #f))))
          (open-act (string-append "open:" path ":" line-str)))
     (mygo-card
       (list
@@ -76,6 +87,7 @@
                     (if (string=? task-id "")
                       (mygo-button "Dispatch" dispatch-act "accent" #f)
                       (mygo-button task-lbl "picker:Live TaskActors|org:tasks" "success" #f))
+                    wt-widget
                     (if (or (string=? task-id "") (string=? (str-downcase todo) "done"))
                       #f
                       (mygo-button "Done" complete-act "success" #f))
