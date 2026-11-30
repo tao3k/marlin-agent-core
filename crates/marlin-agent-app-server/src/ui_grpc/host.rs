@@ -332,7 +332,7 @@ impl MyGoBridgeHost {
         st.scheme_keymap = keymap;
         st.scheme_transients = transients;
         st.generation += 1;
-        let snap = build_snapshot(&st);
+        let snap = build_snapshot(&st, &self.task_actors);
         drop(st);
         let _ = self.wb_tx.send(snap);
     }
@@ -360,7 +360,17 @@ impl MyGoBridgeHost {
         let mut st = self.state.lock().expect("bridge mutex poisoned");
         st.model_label = label.into();
         st.generation += 1;
-        let snap = build_snapshot(&st);
+        let snap = build_snapshot(&st, &self.task_actors);
+        drop(st);
+        let _ = self.wb_tx.send(snap);
+    }
+
+    /// Increment workbench generation and broadcast a fresh `UiWorkbenchSnapshot`
+    /// (including live `TaskActorControlPlane` status pills) to all `WatchWorkbench` clients.
+    pub fn broadcast_workbench_snapshot(&self) {
+        let mut st = self.state.lock().expect("bridge mutex poisoned");
+        st.generation += 1;
+        let snap = build_snapshot(&st, &self.task_actors);
         drop(st);
         let _ = self.wb_tx.send(snap);
     }

@@ -38,6 +38,7 @@ serde_json.workspace = true
 gerbil-scheme.workspace = true
 
 [dev-dependencies]
+asp-rust.workspace = true
 criterion.workspace = true
 futures-executor.workspace = true
 marlin-agent-kernel.workspace = true
@@ -61,11 +62,19 @@ path = "src/bin/marlin_app_server.rs"
 required-features = ["app-server-host"]
 
 [[test]]
+name = "unit_test"
+path = "tests/unit_test.rs"
+
+[[test]]
+name = "governance_policy_vm"
+path = "tests/integration/governance_policy_vm.rs"
+
+[[test]]
 name = "graph_engine_vm"
-path = "tests/graph_engine_vm.rs"
+path = "tests/integration/graph_engine_vm/main.rs"
 required-features = ["app-server-host"]
 
 [[test]]
 name = "scheme_host_process"
-path = "tests/scheme_host_process.rs"
+path = "tests/integration/scheme_host_process/main.rs"
 required-features = ["app-server-host"]

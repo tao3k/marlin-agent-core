@@ -7,6 +7,8 @@
 mod agent_policy_routing;
 mod agent_policy_routing_abi;
 mod aot_runtime;
+#[cfg(all(feature = "app-server-host", not(feature = "external-program")))]
+pub mod app_server_launcher;
 mod atomic_effect_abi;
 mod brief_to_draft;
 mod deck_runtime_policy;
@@ -129,6 +131,12 @@ pub use graph_engine::{
     invoke_linked_graph_engine_governed_context, invoke_linked_graph_engine_reconcile,
     invoke_linked_graph_engine_workbench_tabs, marlin_graph_engine_abi_contract,
     marlin_graph_engine_readiness_plan,
+};
+#[doc(hidden)]
+pub use graph_engine::{
+    actor_status_symbol, detour_mode_symbol, disclosure_depth_symbol, operation_symbol,
+    parse_actor_status, parse_detour_mode, parse_disclosure_depth, parse_operation,
+    parse_scope_mode, parse_substrate, receipt_status_symbol, scope_mode_symbol, substrate_symbol,
 };
 pub use graph_loop_continuation::{
     GERBIL_LOOP_GRAPH_CONTINUATION_ABI_PROJECTION_ABI_ID,

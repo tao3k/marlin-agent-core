@@ -105,11 +105,12 @@
     ((SPC g d) (C-x M-g))
     ((SPC g a) (C-c g))
     ((SPC g f) (C-c M-g))
-    ;; Canonical Org Mode dual-bindings: Doom SPC n / SPC X <-> Emacs C-c a / C-c c / C-c o
+    ;; Canonical Org Mode dual-bindings: Doom SPC n / SPC X <-> Emacs C-c a / C-c c / C-c o / C-c T
     ((SPC n a) (C-c a))
     ((SPC n c) (C-c c))
     ((SPC X) (C-c c))
     ((SPC n o) (C-c o))
+    ((SPC n t) (C-c T))
     ((SPC q q) (C-x C-c)))
   ;; Native Emacs global-map / ctl-x-map / C-c / C-h / M-1..9 bindings:
   ;; active identically in BOTH Insert mode AND Normal mode!
@@ -197,6 +198,7 @@
     ((C-c a) org-agenda "Open workspace *Org Agenda* (orgize)")
     ((C-c c) org-capture "Capture Org TODO into inbox.org")
     ((C-c o) consult-outline "Jump to Org Mode heading (org:headings)")
+    ((C-c T) org-tasks "Inspect live Org TaskActors (org:tasks)")
     ((C-c j b) jump-backward "Jump back (better-jumper)")
     ((C-c j f) jump-forward "Jump forward (better-jumper)")
     ((M-y) consult-yank-pop "Browse kill ring (yank-pop)")

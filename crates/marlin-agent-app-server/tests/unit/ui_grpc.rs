@@ -208,3 +208,133 @@ async fn sm26_adv_l4_empty_bearer_prefix_and_estop_control_plane_confinement() {
         "ADV-L4 CONTROL-PLANE E-STOP BYPASS PROVEN: stream_turn bypassed active E-Stop!"
     );
 }
+
+#[tokio::test]
+async fn watch_workbench_projects_live_task_actor_status_pill_on_transitions() {
+    use marlin_agent_app_server::RegisterTaskActorRequest;
+    use marlin_agent_app_server::wire::marlin::{
+        common::v1::TargetKind,
+        ui::v1::{
+            OpenWorkbenchRequest, WatchWorkbenchRequest, ui_region,
+            ui_workbench_service_server::UiWorkbenchService,
+        },
+    };
+    use marlin_agent_runtime::{
+        DispatchRequestId, ExecutionReceiptStatus, GraphDispatchOperation, GraphSubstrateTarget,
+        MarlinDispatchEnvelope, MarlinExecutionReceipt, TaskActorId, TaskActorScopeMode,
+    };
+    use std::time::Duration;
+    use tokio_stream::StreamExt;
+    use tonic::Request;
+
+    let host = MyGoBridgeHost::new_default_trust(|_| Ok(()));
+
+    // 1. No TaskActors yet -> status regions remain empty.
+    let open = UiWorkbenchService::open_workbench(
+        &host,
+        Request::new(OpenWorkbenchRequest {
+            session_id: "default".to_owned(),
+            client_target_kind: TargetKind::DesktopMacos as i32,
+            preferred_profile: None,
+        }),
+    )
+    .await
+    .expect("open workbench")
+    .into_inner()
+    .workbench
+    .expect("workbench snapshot");
+    assert!(
+        open.regions.is_empty(),
+        "expected no task-actors pill when control plane is empty"
+    );
+
+    // 2. Subscribe to WatchWorkbench and open a live TaskActor -> stream emits `Tasks: 1 running`.
+    let mut stream = UiWorkbenchService::watch_workbench(
+        &host,
+        Request::new(WatchWorkbenchRequest {
+            session_id: "default".to_owned(),
+            after_generation: open.generation,
+        }),
+    )
+    .await
+    .expect("watch workbench")
+    .into_inner();
+
+    let tid = TaskActorId::new("wb-pill-1").expect("valid task id");
+    let cursor = host
+        .task_actors()
+        .register_actor(RegisterTaskActorRequest {
+            task_id: tid.clone(),
+            title: "Live status pill test".to_owned(),
+            scope_mode: TaskActorScopeMode::Project,
+        })
+        .expect("register actor");
+    host.task_actors()
+        .admit_dispatch(MarlinDispatchEnvelope {
+            request_id: DispatchRequestId::new("wb-pill-req-1").expect("valid req id"),
+            task_id: tid.clone(),
+            operation: GraphDispatchOperation::ExecuteFrontier,
+            fencing_epoch: cursor.fencing_epoch,
+            scope_mode: cursor.scope_mode,
+            join_node_id: None,
+            substrate_target: GraphSubstrateTarget::PureMemory,
+        })
+        .expect("admit dispatch");
+
+    let running_update = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("running update timeout")
+        .expect("stream item")
+        .expect("ok response")
+        .workbench
+        .expect("workbench snapshot");
+    let running_pill = running_update
+        .regions
+        .iter()
+        .find_map(|r| match &r.kind {
+            Some(ui_region::Kind::Status(st)) => {
+                st.items.iter().find(|it| it.id == "task-actors")
+            }
+            _ => None,
+        })
+        .expect("expected task-actors status item");
+    assert_eq!(running_pill.label, "Tasks: 1 running");
+    assert_eq!(running_pill.compact_label, "T:1");
+
+    // 3. Settle TaskActor -> WatchWorkbench automatically emits `Tasks: 1 done`!
+    let next_cursor = host
+        .task_actors()
+        .snapshot()
+        .actors
+        .get(&tid)
+        .expect("find running actor")
+        .cursor
+        .clone();
+    host.task_actors()
+        .reconcile_receipt(&MarlinExecutionReceipt {
+            request_id: DispatchRequestId::new("wb-pill-req-2").expect("valid req id"),
+            task_id: tid,
+            fencing_epoch: next_cursor.fencing_epoch,
+            status: ExecutionReceiptStatus::Settled,
+        })
+        .expect("reconcile settled");
+
+    let settled_update = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("settled update timeout")
+        .expect("stream item")
+        .expect("ok response")
+        .workbench
+        .expect("workbench snapshot");
+    let settled_pill = settled_update
+        .regions
+        .iter()
+        .find_map(|r| match &r.kind {
+            Some(ui_region::Kind::Status(st)) => {
+                st.items.iter().find(|it| it.id == "task-actors")
+            }
+            _ => None,
+        })
+        .expect("expected settled task-actors status item");
+    assert_eq!(settled_pill.label, "Tasks: 1 done");
+}

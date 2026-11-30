@@ -23,9 +23,9 @@ use crate::wire::marlin::{
     projection::v1::{GraphRecordView, GraphTrajectoryEvent},
     ui::v1::{
         SlotCardinality, SlotDeclaration, UiCommand, UiCommandArguments, UiElement,
-        UiElementSequence, UiKeyBinding, UiLayoutPolicy, UiRgb, UiSlotNode,
-        UiSlotSource, UiSpan, UiTextNode, UiTheme, UiTone, UiTransient, UiWorkbenchSnapshot,
-        ui_element,
+        UiElementSequence, UiKeyBinding, UiLayoutPolicy, UiRegion, UiRgb, UiSlotNode,
+        UiSlotSource, UiSpan, UiStatusItem, UiStatusRegion, UiTextNode, UiTheme, UiTone,
+        UiTransient, UiWorkbenchSnapshot, ui_element, ui_region,
     },
 };
 
@@ -458,7 +458,64 @@ pub(super) fn profile_for_target(st: &BridgeState, kind: i32) -> &str {
     }
 }
 
-pub(super) fn build_snapshot(st: &BridgeState) -> UiWorkbenchSnapshot {
+fn build_task_actor_status_regions(task_actors: &crate::TaskActorControlPlane) -> Vec<UiRegion> {
+    let snap = task_actors.snapshot();
+    if snap.actors.is_empty() {
+        return Vec::new();
+    }
+    let mut running = 0usize;
+    let mut settled = 0usize;
+    let mut failed = 0usize;
+    for record in snap.actors.values() {
+        match record.cursor.status {
+            marlin_agent_runtime::TaskActorStatus::OpenFocus
+            | marlin_agent_runtime::TaskActorStatus::Running
+            | marlin_agent_runtime::TaskActorStatus::WaitingSteering => running += 1,
+            marlin_agent_runtime::TaskActorStatus::Settled => settled += 1,
+            marlin_agent_runtime::TaskActorStatus::Failed
+            | marlin_agent_runtime::TaskActorStatus::Aborted => failed += 1,
+        }
+    }
+    let (label, compact_label, tone) = if running > 0 {
+        let lbl = if failed > 0 {
+            format!("Tasks: {running} running · {failed} err")
+        } else {
+            format!("Tasks: {running} running")
+        };
+        (lbl, format!("T:{running}"), UiTone::Warning)
+    } else if failed > 0 {
+        (
+            format!("Tasks: {failed} failed"),
+            format!("T:{failed}!"),
+            UiTone::Warning,
+        )
+    } else {
+        (
+            format!("Tasks: {settled} done"),
+            format!("T:{settled}"),
+            UiTone::Success,
+        )
+    };
+    vec![UiRegion {
+        kind: Some(ui_region::Kind::Status(UiStatusRegion {
+            items: vec![UiStatusItem {
+                id: "task-actors".to_owned(),
+                label,
+                compact_label,
+                tone: tone as i32,
+                active_tone: UiTone::Accent as i32,
+                min_width: 36,
+                compact_below: 64,
+                keep_priority: 90,
+            }],
+        })),
+    }]
+}
+
+pub(super) fn build_snapshot(
+    st: &BridgeState,
+    task_actors: &crate::TaskActorControlPlane,
+) -> UiWorkbenchSnapshot {
     let main_slot = UiElement {
         node: Some(ui_element::Node::Slot(UiSlotNode {
             source: UiSlotSource::NamedPluginSlot as i32,
@@ -492,7 +549,7 @@ pub(super) fn build_snapshot(st: &BridgeState) -> UiWorkbenchSnapshot {
             max_command_rows: 10,
             transcript_policy: None,
         }),
-        regions: Vec::new(),
+        regions: build_task_actor_status_regions(task_actors),
         commands: if st.scheme_commands.is_empty() {
             vec![
                 UiCommand {

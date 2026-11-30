@@ -138,6 +138,20 @@
              (equal? (vector-ref (vector-ref org-view 0) 1) "ui.node"))
   (error "expected ui.node component tree from org:view" org-view))
 
+;; 7a. Verify `org:view@in_progress` and `org:view@tasks` pure-Scheme filter chips.
+(def dispatched-bundle (string-append "===FILE:docs/roadmap.org===\n" (vector-ref disp-res 2)))
+(def org-view-inprog (marlin-scheme-bridge-dispatch (vector "org" "view" "in_progress" dispatched-bundle)))
+(def org-view-tasks (marlin-scheme-bridge-dispatch (vector "org" "view" "tasks" dispatched-bundle)))
+(def (view-contains-title? vec needle)
+  (let loop ((i 0))
+    (cond
+      ((>= i (vector-length vec)) #f)
+      ((string-contains (vector-ref (vector-ref vec i) 2) needle) #t)
+      (else (loop (+ i 1))))))
+(unless (and (view-contains-title? org-view-inprog "Task:task-42")
+             (view-contains-title? org-view-tasks "Task:task-42"))
+  (error "expected IN_PROGRESS and TASKS org:view filters to include Task:task-42" org-view-inprog org-view-tasks))
+
 (def org-pick (marlin-scheme-bridge-dispatch (vector "org" "picker" "docs/roadmap.org" org-sample)))
 (unless (and (= (vector-length org-pick) 1)
              (equal? (vector-ref (vector-ref org-pick 0) 1) "ui.picker_item"))

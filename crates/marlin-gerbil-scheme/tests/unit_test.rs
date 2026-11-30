@@ -30,5 +30,26 @@ mod scheme_package;
 #[path = "unit/sm30_stepup_host_confinement.rs"]
 mod sm30_stepup_host_confinement;
 
+#[path = "unit/atomic_effect_abi.rs"]
+mod atomic_effect_abi;
+
+#[path = "unit/graph_engine.rs"]
+mod graph_engine;
+
+#[cfg(feature = "app-server-host")]
+#[path = "unit/governance_host.rs"]
+mod governance_host;
+
+#[cfg(all(feature = "app-server-host", not(feature = "external-program")))]
+#[path = "unit/scheme_bridge_actor.rs"]
+mod scheme_bridge_actor;
+
+#[cfg(feature = "app-server-host")]
+#[path = "unit/scheme_host_runtime.rs"]
+mod scheme_host_runtime;
+
+#[path = "unit/policy.rs"]
+mod policy;
+
 #[path = "unit/sm42_actor_boot_and_aot_confinement.rs"]
 mod sm42_actor_boot_and_aot_confinement;

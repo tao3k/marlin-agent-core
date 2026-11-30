@@ -56,7 +56,7 @@ impl UiWorkbenchService for MyGoBridgeHost {
         if let Some(overlay) = st.overlays.get(&req.client_target_kind) {
             st.slots = overlay.slots.clone();
         }
-        let snap = build_snapshot(&st);
+        let snap = build_snapshot(&st, &self.task_actors);
         Ok(Response::new(OpenWorkbenchResponse {
             workbench: Some(snap),
         }))
@@ -71,13 +71,17 @@ impl UiWorkbenchService for MyGoBridgeHost {
         let initial = {
             let st = self.lock_state()?;
             if st.generation > req.after_generation {
-                Some(build_snapshot(&st))
+                Some(build_snapshot(&st, &self.task_actors))
             } else {
                 None
             }
         };
         let mut rx = self.wb_tx.subscribe();
+        let mut tabs_rx = self.task_actors.subscribe_workbench_tabs();
+        let _ = tabs_rx.borrow_and_update();
+        let mut tabs_open = true;
         let state = Arc::clone(&self.state);
+        let task_actors = self.task_actors.clone();
         let mut last_sent_gen = initial
             .as_ref()
             .map_or(req.after_generation, |s| s.generation);
@@ -86,24 +90,46 @@ impl UiWorkbenchService for MyGoBridgeHost {
                 yield WatchWorkbenchResponse { workbench: Some(snap) };
             }
             loop {
-                match rx.recv().await {
-                    Ok(snap) => {
-                        if snap.generation > last_sent_gen {
-                            last_sent_gen = snap.generation;
-                            yield WatchWorkbenchResponse { workbench: Some(snap) };
+                tokio::select! {
+                    recv = rx.recv() => {
+                        match recv {
+                            Ok(snap) => {
+                                if snap.generation > last_sent_gen {
+                                    last_sent_gen = snap.generation;
+                                    yield WatchWorkbenchResponse { workbench: Some(snap) };
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                let resync = {
+                                    let st = state.lock().expect("bridge mutex poisoned");
+                                    build_snapshot(&st, &task_actors)
+                                };
+                                if resync.generation > last_sent_gen {
+                                    last_sent_gen = resync.generation;
+                                    yield WatchWorkbenchResponse { workbench: Some(resync) };
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let resync = {
-                            let st = state.lock().expect("bridge mutex poisoned");
-                            build_snapshot(&st)
-                        };
-                        if resync.generation > last_sent_gen {
-                            last_sent_gen = resync.generation;
-                            yield WatchWorkbenchResponse { workbench: Some(resync) };
+                    changed = tabs_rx.changed(), if tabs_open => {
+                        match changed {
+                            Ok(()) => {
+                                let snap = {
+                                    let mut st = state.lock().expect("bridge mutex poisoned");
+                                    st.generation += 1;
+                                    build_snapshot(&st, &task_actors)
+                                };
+                                if snap.generation > last_sent_gen {
+                                    last_sent_gen = snap.generation;
+                                    yield WatchWorkbenchResponse { workbench: Some(snap) };
+                                }
+                            }
+                            Err(_) => {
+                                tabs_open = false;
+                            }
                         }
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         };
@@ -179,12 +205,13 @@ impl UiWorkbenchService for MyGoBridgeHost {
                     intent: Some(ui_intent::Intent::SubmitDraft(UiEmptyMarker {})),
                 }),
             };
-            let next = build_snapshot(&st);
+            let next = build_snapshot(&st, &self.task_actors);
             (intent, next, dispatched_cmd)
         };
 
-        // Execute registered PackageBridge mutations (e.g. `magit.*`, future
-        // Scheme/Rust package actions) under the governance gate uniformly.
+        // Execute registered PackageBridge mutations (e.g. `magit.*`, `org.*`,
+        // `dired.*`) under the governance gate uniformly.
+        let mut next = next;
         if let Some(ref cmd_ev) = dispatched_cmd {
             match self.bridges.dispatch_command(&cmd_ev.command).await {
                 Ok(Some(outcome)) => {
@@ -204,6 +231,8 @@ impl UiWorkbenchService for MyGoBridgeHost {
                             }),
                         }));
                     }
+                    let st = self.lock_state()?;
+                    next = build_snapshot(&st, &self.task_actors);
                 }
                 Ok(None) => {}
                 Err((owner_id, err)) => {
@@ -241,7 +270,7 @@ impl UiWorkbenchService for MyGoBridgeHost {
         self.check_auth(&request)?;
         let req = request.into_inner();
         let st = self.lock_state()?;
-        let snap = build_snapshot(&st);
+        let snap = build_snapshot(&st, &self.task_actors);
         let q = req.query.to_lowercase();
         let names: Vec<String> = snap
             .commands

@@ -93,10 +93,14 @@
                 (else raw-flt)))
          (all-items (org-project-agenda "*" payload))
          (filtered
-           (if (string=? flt "")
-             all-items
-             (filter (lambda (r) (string=? (str-downcase (record-facet r "todo_word")) flt))
-                     all-items)))
+           (cond
+             ((string=? flt "") all-items)
+             ((string=? flt "tasks")
+              (filter (lambda (r) (not (string=? (record-facet r "task_id") "")))
+                      all-items))
+             (else
+              (filter (lambda (r) (string=? (str-downcase (record-facet r "todo_word")) flt))
+                      all-items))))
          (planned
            (filter (lambda (r)
                      (or (not (string=? (record-facet r "scheduled") ""))
@@ -113,7 +117,7 @@
                          (lbl (cdr opt))
                          (act (if (string=? k "") "view:org:view@*" (string-append "view:org:view@" k))))
                     (mygo-button lbl act "accent" (string=? flt k))))
-                '(("" . "ALL") ("todo" . "TODO") ("next" . "NEXT") ("waiting" . "WAITING") ("done" . "DONE"))))
+                '(("" . "ALL") ("todo" . "TODO") ("in_progress" . "IN_PROGRESS") ("tasks" . "TASKS") ("next" . "NEXT") ("waiting" . "WAITING") ("done" . "DONE"))))
          (header
            (mygo-header
              (append

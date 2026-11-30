@@ -170,7 +170,7 @@
                         (.o key: "C-x C-s" command: "cmd:preview-save" label: "Save Org document" exit: #t))
         default-minor-modes: '(meow-normal-mode)
         modeline-segments: '(key-mode buffer-name major-mode polymode-inner workspace-path activity)
-        new-buffer-actions: '("cmd:org-capture" "cmd:org-agenda" "cmd:org-roam-node-find")
+        new-buffer-actions: '("cmd:org-capture" "cmd:org-agenda" "cmd:org-tasks")
         enter-hooks: '()
         exit-hooks: '())
     (.o id: 'org-agenda-mode
@@ -182,10 +182,11 @@
         local-keymap: (list
                         (.o key: "g" command: "cmd:org-agenda" label: "Refresh *Org Agenda*" exit: #t)
                         (.o key: "c" command: "cmd:org-capture" label: "Capture TODO to inbox.org" exit: #t)
+                        (.o key: "t" command: "cmd:org-tasks" label: "Live TaskActors (org:tasks)" exit: #t)
                         (.o key: "d" command: "cmd:dired" label: "Open *Dired*" exit: #t))
         default-minor-modes: '(meow-normal-mode read-only-mode)
         modeline-segments: '(key-mode buffer-name major-mode workspace-path activity)
-        new-buffer-actions: '("cmd:org-capture" "cmd:dired")
+        new-buffer-actions: '("cmd:org-capture" "cmd:org-tasks" "cmd:dired")
         enter-hooks: '()
         exit-hooks: '())
     (.o id: 'marlin-dashboard-mode
