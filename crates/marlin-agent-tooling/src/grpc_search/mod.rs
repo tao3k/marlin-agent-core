@@ -9,6 +9,7 @@ mod client;
 mod frontier;
 mod index_handle;
 pub mod kontinuum_bridge;
+pub mod peer_coordinator;
 pub mod proto;
 mod service;
 pub mod structural_drift;
@@ -29,6 +30,10 @@ pub use kontinuum_bridge::{
     PeerTaskClaimResponse, ReconcileInvalidationsRequest, ReconcileReclaimResponse,
     SharedFeedbackConflict, SharedFeedbackEntry, SharedFeedbackResponse, TtlEnqueueRequest,
     TtlWindowDecision, WritebackTier,
+};
+pub use peer_coordinator::{
+    BridgeDriftMetrics, EpochIngestRequest, EpochIngestResponse, FindingId, LiveSessionId,
+    PeerAdvisoryWritebackRequest, PeerId, PeerSessionCoordinator, PeerTaskCommitResponse, TaskId,
 };
 pub use structural_drift::{
     WorkspaceDriftReconcileReport, WorkspaceStructuralDrift, WorkspaceStructuralSnapshot,

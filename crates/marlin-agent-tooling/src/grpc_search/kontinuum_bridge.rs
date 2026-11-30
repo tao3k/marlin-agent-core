@@ -680,7 +680,7 @@ impl KontinuumGraphKvHttpClient {
             .await
     }
 
-    async fn post_typed<B: Serialize, R: DeserializeOwned>(
+    pub(crate) async fn post_typed<B: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,
         body: &B,

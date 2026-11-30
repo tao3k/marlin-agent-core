@@ -684,4 +684,10 @@ async fn service_sync_and_reconcile_distinguishes_comment_only_vs_structural_ast
         reclaim.live_sessions_scheduled_release,
         vec!["live-metal-sess-alloc".to_owned()]
     );
+    let metrics = svc.bridge_drift_metrics().expect("metrics");
+    assert_eq!(metrics.sync_checks, 2);
+    assert_eq!(metrics.comment_only_skips, 1);
+    assert_eq!(metrics.structural_reconciles_pushed, 1);
+    assert_eq!(metrics.total_slabs_freed, 5);
+    assert_eq!(metrics.reconcile_errors, 0);
 }
