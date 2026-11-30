@@ -8,6 +8,7 @@
 mod client;
 mod frontier;
 mod index_handle;
+pub mod kontinuum_bridge;
 pub mod proto;
 mod service;
 
@@ -16,6 +17,16 @@ pub use client::{
     tool_schema_entries_from_declarations,
 };
 pub use index_handle::SearchGatewayIndexHandle;
+pub use kontinuum_bridge::{
+    ClaimKind, ConsultationAction, ConsultationCapability, ConsultationRouteRequest,
+    ConsultationRouteResponse, CustodyStatsResponse, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT,
+    DistilledFrontierPacket, EpochSnapshotResponse, FrontierWritebackRequest,
+    FrontierWritebackResponse, KontinuumBridgeConfig, KontinuumBridgeError,
+    KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint, PeerTaskClaimRequest,
+    PeerTaskClaimResponse, ReconcileInvalidationsRequest, ReconcileReclaimResponse,
+    SharedFeedbackConflict, SharedFeedbackEntry, SharedFeedbackResponse, TtlEnqueueRequest,
+    TtlWindowDecision, WritebackTier,
+};
 pub use proto::search_gateway_client::SearchGatewayClient;
 pub use proto::search_gateway_server::SearchGatewayServer;
 pub use proto::{

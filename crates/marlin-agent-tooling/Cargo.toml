@@ -14,10 +14,13 @@ repository.workspace = true
 default = []
 grpc = [
     "dep:prost",
+    "dep:reqwest",
+    "dep:serde",
     "dep:tokio-stream",
     "dep:tonic",
     "dep:tonic-prost",
     "dep:tonic-prost-build",
+    "dep:url",
 ]
 
 [dependencies]
@@ -26,11 +29,14 @@ marlin-agent-protocol.workspace = true
 marlin-agent-runtime.workspace = true
 marlin-agent-search-engine.workspace = true
 prost = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 tokio.workspace = true
 tokio-stream = { workspace = true, features = ["net"], optional = true }
 tonic = { workspace = true, features = ["router", "server"], optional = true }
 tonic-prost = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true, optional = true }
@@ -41,6 +47,7 @@ marlin-agent-sessions.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+wiremock.workspace = true
 
 [[test]]
 name = "unit_test"

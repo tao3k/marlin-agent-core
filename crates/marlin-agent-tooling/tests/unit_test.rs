@@ -6,6 +6,9 @@
 mod grpc_search;
 #[path = "unit/grpc_search_concurrency.rs"]
 mod grpc_search_concurrency;
+#[cfg(feature = "grpc")]
+#[path = "unit/kontinuum_bridge.rs"]
+mod kontinuum_bridge;
 #[path = "unit/l0_search.rs"]
 mod l0_search;
 #[path = "unit/policy.rs"]

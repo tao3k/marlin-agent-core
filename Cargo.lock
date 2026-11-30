@@ -2899,6 +2899,7 @@ dependencies = [
  "agent-semantic-search",
  "asp-rust",
  "async-stream",
+ "marlin-agent-gitops",
  "marlin-agent-kernel",
  "marlin-agent-protocol",
  "marlin-agent-runtime",
@@ -2921,6 +2922,7 @@ dependencies = [
 name = "marlin-agent-context"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "criterion",
  "gerbil-scheme",
  "marlin-agent-gitops",
@@ -2989,6 +2991,7 @@ dependencies = [
 name = "marlin-agent-graph"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "serde",
  "serde_json",
 ]
@@ -3027,6 +3030,7 @@ dependencies = [
 name = "marlin-agent-harness-types"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "marlin-agent-protocol",
  "serde",
 ]
@@ -3036,6 +3040,7 @@ name = "marlin-agent-hooks"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "asp-rust",
  "criterion",
  "globset",
  "marlin-agent-protocol",
@@ -3077,6 +3082,7 @@ dependencies = [
 name = "marlin-agent-protocol"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "marlin-agent-graph",
  "marlin-gerbil-ir",
  "serde",
@@ -3172,6 +3178,7 @@ dependencies = [
 name = "marlin-agent-stream"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "async-stream",
  "marlin-agent-protocol",
  "marlin-agent-test-support",
@@ -3212,6 +3219,7 @@ dependencies = [
 name = "marlin-agent-test-support"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "async-trait",
  "marlin-agent-graph",
  "marlin-agent-harness-types",
@@ -3236,9 +3244,18 @@ dependencies = [
  "marlin-agent-runtime",
  "marlin-agent-search-engine",
  "marlin-agent-sessions",
+ "prost",
+ "reqwest 0.13.5",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -3311,6 +3328,7 @@ dependencies = [
 name = "marlin-deck-runtime"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "gerbil-scheme",
  "gerbil-scheme-sys",
  "libc",
@@ -3340,6 +3358,7 @@ dependencies = [
 name = "marlin-gerbil-ir"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "serde",
 ]
 
@@ -3347,6 +3366,7 @@ dependencies = [
 name = "marlin-gerbil-scheme"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "criterion",
  "futures-executor",
  "gerbil-scheme",
@@ -3381,6 +3401,7 @@ dependencies = [
 name = "marlin-workspace"
 version = "0.1.0"
 dependencies = [
+ "asp-rust",
  "marlin-agent-protocol",
  "marlin-context-org-model",
  "marlin-gerbil-ir",
