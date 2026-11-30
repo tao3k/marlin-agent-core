@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::Arc,
 };
@@ -87,49 +87,72 @@ fn scan_project_files_walk(root: &Path) -> Vec<IndexedProjectFile> {
         if collected.len() >= MAX_PROJECT_FILES {
             break;
         }
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut subdirs = Vec::new();
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
-                if IGNORED_DIRS.contains(&name.as_str()) {
-                    continue;
-                }
-                subdirs.push(path);
-            } else if ft.is_file() {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let rel_lower = rel.to_lowercase();
-                collected.push(IndexedProjectFile {
-                    rel_path: rel,
-                    rel_lower,
-                    abs_path: path.display().to_string(),
-                });
-                if collected.len() >= MAX_PROJECT_FILES {
-                    break;
-                }
-            }
-        }
+        let mut subdirs = visit_project_dir_entries(root, &dir, &mut collected);
         subdirs.sort();
-        for sd in subdirs.into_iter().rev() {
-            stack.push(sd);
-        }
+        stack.extend(subdirs.into_iter().rev());
     }
     collected.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     collected
 }
 
+fn visit_project_dir_entries(
+    root: &Path,
+    dir: &Path,
+    collected: &mut Vec<IndexedProjectFile>,
+) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut subdirs = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if ft.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !IGNORED_DIRS.contains(&name.as_str()) {
+                subdirs.push(path);
+            }
+        } else if ft.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let rel_lower = rel.to_lowercase();
+            collected.push(IndexedProjectFile {
+                rel_path: rel,
+                rel_lower,
+                abs_path: path.display().to_string(),
+            });
+            if collected.len() >= MAX_PROJECT_FILES {
+                break;
+            }
+        }
+    }
+    subdirs
+}
+
 fn scan_project_index_arc(root: &Path) -> Arc<Vec<IndexedProjectFile>> {
     Arc::new(scan_project_files_git(root).unwrap_or_else(|| scan_project_files_walk(root)))
+}
+
+fn match_orderless_tokens(rel_lower: &str, tokens: &[(bool, &str)]) -> Option<bool> {
+    let mut has_prefix = false;
+    for &(neg, tok) in tokens {
+        let hit = rel_lower.contains(tok);
+        if neg {
+            if hit {
+                return None;
+            }
+        } else if !hit {
+            return None;
+        } else if rel_lower.starts_with(tok) {
+            has_prefix = true;
+        }
+    }
+    Some(has_prefix)
 }
 
 fn load_or_refresh_project_index(root: &Path, force_refresh: bool) -> Arc<Vec<IndexedProjectFile>> {
@@ -168,29 +191,10 @@ fn filter_project_files_orderless<'a>(
     let mut tier0 = Vec::new();
     let mut tier1 = Vec::new();
     for f in files {
-        let mut matched = true;
-        let mut has_prefix = false;
-        for &(neg, tok) in &tokens {
-            let hit = f.rel_lower.contains(tok);
-            if neg {
-                if hit {
-                    matched = false;
-                    break;
-                }
-            } else if !hit {
-                matched = false;
-                break;
-            } else if f.rel_lower.starts_with(tok) {
-                has_prefix = true;
-            }
-        }
-        if !matched {
-            continue;
-        }
-        if has_prefix {
-            tier0.push(f);
-        } else {
-            tier1.push(f);
+        match match_orderless_tokens(&f.rel_lower, &tokens) {
+            Some(true) => tier0.push(f),
+            Some(false) => tier1.push(f),
+            None => {}
         }
     }
     tier0.truncate(limit);
@@ -500,6 +504,20 @@ fn discover_known_projects(anchor: &Path, force_refresh: bool) -> Arc<Vec<Discov
     )
 }
 
+fn collect_nested_repo_dirs(active_root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for nested in [".data", "packages", "repos"] {
+        let Ok(rd) = fs::read_dir(active_root.join(nested)) else {
+            continue;
+        };
+        dirs.extend(rd.flatten().filter_map(|entry| {
+            let ft = entry.file_type().ok()?;
+            (ft.is_dir() && !ft.is_symlink()).then(|| entry.path())
+        }));
+    }
+    dirs
+}
+
 fn scan_known_projects(anchor: &Path) -> Arc<Vec<DiscoveredProject>> {
     let mut found: BTreeMap<String, DiscoveredProject> = BTreeMap::new();
     let mut record_if_repo = |dir: &Path| {
@@ -522,18 +540,8 @@ fn scan_known_projects(anchor: &Path) -> Arc<Vec<DiscoveredProject>> {
     record_if_repo(&active_root);
 
     // Inspect nested companion repos inside `active_root` (e.g. `.data/*`, `packages/*`, `repos/*`).
-    for nested in [".data", "packages", "repos"] {
-        let sub = active_root.join(nested);
-        if let Ok(rd) = fs::read_dir(&sub) {
-            for entry in rd.flatten() {
-                if let Ok(ft) = entry.file_type()
-                    && ft.is_dir()
-                    && !ft.is_symlink()
-                {
-                    record_if_repo(&entry.path());
-                }
-            }
-        }
+    for candidate in collect_nested_repo_dirs(&active_root) {
+        record_if_repo(&candidate);
     }
 
     let active_str = active_root.display().to_string();

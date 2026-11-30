@@ -187,6 +187,7 @@ fn bookmarks_to_records(env: &BookmarkFileEnvelope, default_root: &Path) -> Vec<
     records
 }
 
+/// Loads persisted workspace bookmarks and projects them as `GraphRecordView` rows.
 pub fn list_bookmark_records(
     store_path: &Path,
     default_root: &Path,
@@ -195,6 +196,7 @@ pub fn list_bookmark_records(
     Ok(bookmarks_to_records(&env, default_root))
 }
 
+/// Persists or updates a bounded workspace bookmark specified as `<name>|<path>|<line>`.
 pub fn set_bookmark_record(
     store_path: &Path,
     spec: &str,
@@ -229,6 +231,7 @@ pub fn set_bookmark_record(
     Ok(bookmarks_to_records(&env, default_root))
 }
 
+/// Removes a named bookmark from the persisted store and returns the updated records.
 pub fn delete_bookmark_record(
     store_path: &Path,
     name: &str,

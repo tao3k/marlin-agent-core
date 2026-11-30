@@ -6,6 +6,7 @@
 
 use crate::{FleetTaskAction, GovernanceAuthoritySnapshotView, GovernanceFactAction};
 
+/// Parsed top-level CLI options and positional subcommand arguments for `marlin-scheme-ctl`.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CliOptions {
     pub endpoint: Option<String>,
@@ -15,6 +16,7 @@ pub struct CliOptions {
     pub rest: Vec<String>,
 }
 
+/// Parses global `marlin-scheme-ctl` flags (`--endpoint`, `--token`, `--json`, `--help`).
 pub fn parse_cli_args<I>(
     mut args: I,
     default_endpoint: Option<String>,
@@ -69,12 +71,14 @@ where
 }
 
 
+/// Parsed flags for `marlin-scheme-ctl watch`.
 pub struct WatchFlags {
     pub count: Option<usize>,
     pub timeout_ms: Option<u64>,
     pub session: Option<String>,
 }
 
+/// Prints a concise human-readable summary of a `GovernanceAuthoritySnapshotView` to stdout.
 pub fn print_governance_human(gov: &GovernanceAuthoritySnapshotView) {
     println!(
         "GOVERNANCE admitted={} tripped={} trip_epoch={} rev_epoch={} policy_rev={} budget={}/{} rearm_gate={}",
@@ -102,16 +106,19 @@ pub fn print_governance_human(gov: &GovernanceAuthoritySnapshotView) {
     }
 }
 
+/// Parsed polling timeout and interval flags for `marlin-scheme-ctl wait-ready`.
 pub struct WaitReadyFlags {
     pub timeout_ms: u64,
     pub interval_ms: u64,
 }
 
+/// Parsed filter flags for `marlin-scheme-ctl records`.
 pub struct RecordsFlags {
     pub project: Option<String>,
     pub kind_prefix: Option<String>,
 }
 
+/// Parses `--timeout-ms` and `--interval-ms` flags for `wait-ready`.
 pub fn parse_wait_ready_flags(args: &[String]) -> Result<WaitReadyFlags, String> {
     let mut timeout_ms = 5_000u64;
     let mut interval_ms = 100u64;
@@ -156,6 +163,7 @@ pub fn parse_wait_ready_flags(args: &[String]) -> Result<WaitReadyFlags, String>
     })
 }
 
+/// Splits a comma-separated CLI argument into trimmed non-empty strings.
 pub fn parse_csv_arg(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "-" || trimmed.eq_ignore_ascii_case("none") {
@@ -169,6 +177,7 @@ pub fn parse_csv_arg(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parses `gov <subaction> [args...]` CLI tokens into a typed `GovernanceFactAction`.
 pub fn parse_gov_fact_action(args: &[String]) -> Result<GovernanceFactAction, String> {
     let sub = args.first().map(String::as_str).ok_or_else(|| {
         "usage: gov <eval-clean|eval-incident|delegate|revoke|taint-edge|sanitize|context-flow|declassify|retract|register-derivation|check-cedar> [args...]"
@@ -256,6 +265,7 @@ pub fn parse_gov_fact_action(args: &[String]) -> Result<GovernanceFactAction, St
     }
 }
 
+/// Parses `task <subaction> [args...]` CLI tokens into a typed `FleetTaskAction`.
 pub fn parse_fleet_task_action(args: &[String]) -> Result<FleetTaskAction, String> {
     let sub = args.first().map(String::as_str).ok_or_else(|| {
         "usage: task <drill|propose-branch|detour-blocker|detour-sidequest|detour-exit|peek|reopen|fleet-step|sandbox-verify> [args...]"
@@ -312,6 +322,7 @@ pub fn parse_fleet_task_action(args: &[String]) -> Result<FleetTaskAction, Strin
     }
 }
 
+/// Parsed arguments and expected verdict for `marlin-scheme-ctl probe-cedar`.
 #[derive(Debug, Eq, PartialEq)]
 pub struct ProbeCedarArgs {
     pub actor: String,
@@ -322,6 +333,7 @@ pub struct ProbeCedarArgs {
     pub timeout_ms: u64,
 }
 
+/// Parses positional and option flags for `probe-cedar`.
 pub fn parse_probe_cedar_args(args: &[String]) -> Result<ProbeCedarArgs, String> {
     let mut positional: Vec<String> = Vec::new();
     let mut expect: Option<String> = None;
@@ -386,6 +398,7 @@ pub fn parse_probe_cedar_args(args: &[String]) -> Result<ProbeCedarArgs, String>
     })
 }
 
+/// Parses `--project` and `--kind` flags for `records`.
 pub fn parse_records_flags(args: &[String]) -> Result<RecordsFlags, String> {
     let mut project = None;
     let mut kind_prefix = None;
@@ -418,6 +431,7 @@ pub fn parse_records_flags(args: &[String]) -> Result<RecordsFlags, String> {
     })
 }
 
+/// Parses `--count`, `--timeout-ms`, and `--session` flags for `watch`.
 pub fn parse_watch_flags(args: &[String]) -> Result<WatchFlags, String> {
     let mut count = None;
     let mut timeout_ms = None;

@@ -159,6 +159,7 @@ impl ModelStreamingGateway for DeterministicLocalGateway {
     }
 }
 
+/// Maximum number of active `SessionBinding` entries retained in memory before LRU eviction.
 pub const MAX_RESIDENT_SESSIONS: usize = 64;
 
 /// Bounded LRU cache of resident `SessionBinding<S>` handles refining
@@ -229,6 +230,7 @@ impl<S> ResidentSessionTable<S> {
     }
 }
 
+/// Resolves, creates, or rehydrates a `SessionBinding` from the bounded LRU table.
 pub async fn lookup_host_session<S>(
     bindings: &Mutex<ResidentSessionTable<S>>,
     storage: S,

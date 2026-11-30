@@ -301,6 +301,7 @@ enum WireProtocol {
     Anthropic,
 }
 
+/// Top-level model routing configuration parsed from the host TOML file.
 #[derive(Deserialize)]
 pub struct HostModelConfig {
     pub provider: String,
@@ -315,6 +316,7 @@ pub struct HostModelConfig {
     timeout_seconds: u64,
 }
 
+/// Named model profile entry under `[models.<alias>]` in the host TOML file.
 #[derive(Deserialize)]
 pub struct HostModelProfile {
     pub provider: String,
@@ -329,10 +331,12 @@ fn default_timeout_seconds() -> u64 {
     120
 }
 
+/// Marker supertrait for model gateways supporting both unary and streaming turns.
 pub trait LiveRouteGateway: ModelGateway + ModelStreamingGateway {}
 
 impl<T: ModelGateway + ModelStreamingGateway> LiveRouteGateway for T {}
 
+/// Resolved model route binding standard and optional thinking gateways to an endpoint.
 pub struct RouteEntry {
     pub label: String,
     pub endpoint: ModelEndpoint,
@@ -438,6 +442,7 @@ impl ModelStreamingGateway for HotSwappableModelGateway {
     }
 }
 
+/// Initialized live model gateway handle and hot-swappable router for the host.
 pub struct ResolvedLiveGateway {
     pub endpoint: ModelEndpoint,
     pub gateway: Arc<dyn ModelStreamingGateway>,
@@ -727,6 +732,7 @@ impl super::bridge_framework::PackageBridge for WorkspaceHelmSearchBridge {
     }
 }
 
+/// Multi-axis Helm workspace search query parsed into typed filter facets.
 pub struct ParsedHelmQuery {
     pub pattern: String,
     pub languages: Vec<String>,
