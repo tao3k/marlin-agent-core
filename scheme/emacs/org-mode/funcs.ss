@@ -75,7 +75,7 @@
                     (if (string=? prio "") #f (mygo-badge (string-append "[#" prio "]") "warning"))
                     (if (string=? task-id "")
                       (mygo-button "Dispatch" dispatch-act "accent" #f)
-                      (mygo-button task-lbl "cmd:task-tab-index" "success" #f))
+                      (mygo-button task-lbl "picker:Live TaskActors|org:tasks" "success" #f))
                     (if (or (string=? task-id "") (string=? (str-downcase todo) "done"))
                       #f
                       (mygo-button "Done" complete-act "success" #f))
@@ -120,6 +120,7 @@
                (list (mygo-badge "ORG AGENDA" "success"))
                filter-buttons
                (list (mygo-spacer)
+                     (mygo-button "Tasks" "picker:Live TaskActors|org:tasks" "warning" #f)
                      (mygo-button "Dired" "view:dired:view@." "info" #f)
                      (mygo-button "+ Capture (SPC X)" "prompt:Org Capture (inbox.org):|org.capture inbox.org\t" "success" #f)
                      (mygo-button "Refresh" (if (string=? flt "") "view:org:view@*" (string-append "view:org:view@" flt)) "info" #f)))))

@@ -13,7 +13,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -38,7 +38,6 @@ use crate::wire::marlin::projection::v1::{
     WorkspaceDiffSnapshot,
 };
 
-pub(super) const MAX_HUNK_PREVIEW_LINES: usize = 48;
 const MAGIT_SNAPSHOT_TTL: Duration = Duration::from_secs(3);
 const MAX_JOINT_AUDITS: usize = 512;
 
@@ -72,50 +71,6 @@ fn confine_magit_subpath(
         ));
     }
     Ok(canon_target)
-}
-
-pub(super) fn validate_magit_rel_path(raw: &str, cmd_name: &str) -> Result<String, String> {
-    let path = raw.trim();
-    if path.is_empty() {
-        return Err(format!("{cmd_name} requires a file path"));
-    }
-    if path.starts_with('-')
-        || path.starts_with('/')
-        || path == "~"
-        || path.starts_with("~/")
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-    {
-        return Err(format!(
-            "{cmd_name} refuses flag-like, absolute, or control-bearing path {path:?}"
-        ));
-    }
-    if Path::new(path)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
-        return Err(format!(
-            "{cmd_name} refuses parent-directory traversal in path {path:?}"
-        ));
-    }
-    Ok(path.to_owned())
-}
-
-pub(super) fn validate_magit_ref_arg(raw: &str, cmd_name: &str) -> Result<String, String> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err(format!("{cmd_name} requires a non-empty ref/revision"));
-    }
-    if name.starts_with('-')
-        || name.chars().any(|c| c.is_control() || c.is_whitespace())
-        || name.contains("..")
-        || name.contains("@{")
-    {
-        return Err(format!(
-            "{cmd_name} refuses flag-like, whitespace, or malformed ref {name:?}"
-        ));
-    }
-    Ok(name.to_owned())
 }
 
 /// Thread-safe bridge hosting a workspace's `MagitEngine`, persistent RFC 0024

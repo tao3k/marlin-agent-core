@@ -18,7 +18,7 @@ use agent_semantic_search::WorkspaceSearchQuery;
 use crate::mygo_host::config::ParsedHelmQuery;
 use crate::wire::marlin::projection::v1::{GraphRecordView, GraphVisibleSurface};
 
-use super::core::{
+use super::common::{
     DiscoveredProject, IGNORED_DIRS, IndexedProjectFile, MAX_GIT_LS_FILES_BYTES, MAX_GREP_HITS,
     MAX_IMENU_HITS, MAX_PROJECT_FILES, MAX_SERVER_FILTER_RESULTS, canonical_or_self,
     capture_bounded_git_stdout, cmp_ignore_ascii_case, confine_workspace_path, detect_vcs_kind,

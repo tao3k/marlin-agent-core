@@ -5,7 +5,7 @@
 //! `GraphRecordView` projection and Emacs Magit command parsing helpers
 //! for `WorkspaceMagitBridge`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::{Component, Path}};
 
 use marlin_agent_gitops::magit::{
     AitiaFormalOverlayProjection, MagitAction, MagitActionReceipt, MagitDiffHunk,
@@ -16,7 +16,52 @@ use crate::wire::marlin::projection::v1::{
     GraphRecordView, GraphTrajectoryEvent, GraphVisibleSurface,
 };
 
-use super::bridge::{MAX_HUNK_PREVIEW_LINES, validate_magit_ref_arg, validate_magit_rel_path};
+const MAX_HUNK_PREVIEW_LINES: usize = 48;
+
+pub(super) fn validate_magit_rel_path(raw: &str, cmd_name: &str) -> Result<String, String> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Err(format!("{cmd_name} requires a file path"));
+    }
+    if path.starts_with('-')
+        || path.starts_with('/')
+        || path == "~"
+        || path.starts_with("~/")
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{cmd_name} refuses flag-like, absolute, or control-bearing path {path:?}"
+        ));
+    }
+    if Path::new(path)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(format!(
+            "{cmd_name} refuses parent-directory traversal in path {path:?}"
+        ));
+    }
+    Ok(path.to_owned())
+}
+
+pub(super) fn validate_magit_ref_arg(raw: &str, cmd_name: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(format!("{cmd_name} requires a non-empty ref/revision"));
+    }
+    if name.starts_with('-')
+        || name.chars().any(|c| c.is_control() || c.is_whitespace())
+        || name.contains("..")
+        || name.contains("@{")
+    {
+        return Err(format!(
+            "{cmd_name} refuses flag-like, whitespace, or malformed ref {name:?}"
+        ));
+    }
+    Ok(name.to_owned())
+}
+
 
 pub(super) fn push_log_record(
     records: &mut Vec<GraphRecordView>,

@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -25,7 +25,9 @@ use crate::wire::marlin::projection::v1::GraphRecordView;
 use super::{
     BridgeCommandOutcome, PackageBridge, SchemeBridgeBackend, SwrCache,
     dired_babel::{
-        MAX_SCHEME_BRIDGE_FILE_BYTES, read_bounded_scheme_file, run_confined_org_babel,
+        MAX_SCHEME_BRIDGE_FILE_BYTES, canonical_workspace_root_under,
+        collect_confined_dired_listing, confine_scheme_workspace_path_under,
+        execute_confined_dired_command, read_bounded_scheme_file, run_confined_org_babel,
     },
 };
 
@@ -79,104 +81,11 @@ impl UnifiedSchemeBridge {
     }
 
     pub(super) fn canonical_workspace_root(&self) -> Result<PathBuf, String> {
-        fs::canonicalize(&self.workspace_root).map_err(|e| {
-            format!(
-                "canonicalize SchemeBridge workspace root {}: {e}",
-                self.workspace_root.display()
-            )
-        })
+        canonical_workspace_root_under(&self.workspace_root)
     }
 
-    /// Confines `raw` strictly inside canonical `self.workspace_root`, refusing
-    /// `~/`, control chars, backslashes, `..` traversal, out-of-root absolute
-    /// paths, and any symlink ancestor or leaf component (SM42).
     pub(super) fn confine_scheme_workspace_path(&self, raw: &str) -> Result<PathBuf, String> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err("refusing empty SchemeBridge path".to_owned());
-        }
-        if trimmed.chars().any(char::is_control) {
-            return Err("refusing control character in SchemeBridge path".to_owned());
-        }
-        if trimmed.contains('\\') {
-            return Err(format!(
-                "refusing backslash separator in SchemeBridge path: {trimmed}"
-            ));
-        }
-        if trimmed == "~" || trimmed.starts_with("~/") {
-            return Err(format!(
-                "refusing home-directory expansion outside workspace root: {trimmed}"
-            ));
-        }
-
-        let ws_canon = self.canonical_workspace_root()?;
-        let candidate_raw = Path::new(trimmed);
-        let rel_path: PathBuf = if candidate_raw.is_absolute() {
-            if let Ok(stripped) = candidate_raw.strip_prefix(&ws_canon) {
-                stripped.to_path_buf()
-            } else if let Ok(stripped) = candidate_raw.strip_prefix(&self.workspace_root) {
-                stripped.to_path_buf()
-            } else {
-                return Err(format!(
-                    "refusing SchemeBridge absolute path outside workspace root: {trimmed}"
-                ));
-            }
-        } else {
-            candidate_raw.to_path_buf()
-        };
-
-        let mut cur = ws_canon.clone();
-        let mut saw_missing = false;
-        for comp in rel_path.components() {
-            match comp {
-                Component::CurDir => {}
-                Component::Normal(part) => {
-                    cur.push(part);
-                    if !saw_missing {
-                        match fs::symlink_metadata(&cur) {
-                            Ok(meta) => {
-                                if meta.file_type().is_symlink() {
-                                    return Err(format!(
-                                        "refusing symlink component in SchemeBridge path: {}",
-                                        cur.display()
-                                    ));
-                                }
-                            }
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                                saw_missing = true;
-                            }
-                            Err(err) => {
-                                return Err(format!("lstat {}: {err}", cur.display()));
-                            }
-                        }
-                    }
-                }
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(format!(
-                        "refusing traversal component in SchemeBridge path: {trimmed}"
-                    ));
-                }
-            }
-        }
-
-        if !cur.starts_with(&ws_canon) {
-            return Err(format!(
-                "refusing SchemeBridge path escaping workspace root: {}",
-                cur.display()
-            ));
-        }
-        if !saw_missing {
-            let canon = fs::canonicalize(&cur)
-                .map_err(|e| format!("canonicalize {}: {e}", cur.display()))?;
-            if !canon.starts_with(&ws_canon) {
-                return Err(format!(
-                    "refusing SchemeBridge canonical escape outside workspace root: {}",
-                    canon.display()
-                ));
-            }
-            return Ok(canon);
-        }
-        Ok(cur)
+        confine_scheme_workspace_path_under(&self.workspace_root, raw)
     }
 
     /// Collects workspace `.org` files into a multi-file manifest for workspace-wide
@@ -355,7 +264,7 @@ impl UnifiedSchemeBridge {
         arg: Option<&str>,
     ) -> Result<(String, String, u128), String> {
         if self.namespace == "dired" {
-            return self.collect_confined_dired_listing(arg.unwrap_or("."));
+            return collect_confined_dired_listing(&self.workspace_root, arg.unwrap_or("."));
         }
         if self.needs_workspace_org_bundle(verb, arg) {
             let (bundle, hash) = self.collect_workspace_org_bundle();
@@ -578,7 +487,7 @@ impl PackageBridge for UnifiedSchemeBridge {
         if self.namespace == "dired"
             && matches!(action, "mkdir" | "touch" | "rename" | "delete")
         {
-            let summary = self.execute_confined_dired_command(action, rest)?;
+            let summary = execute_confined_dired_command(&self.workspace_root, action, rest)?;
             self.cache.clear();
             return Ok(Some(BridgeCommandOutcome {
                 ok: true,

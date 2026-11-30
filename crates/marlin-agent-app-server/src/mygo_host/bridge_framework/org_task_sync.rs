@@ -96,9 +96,11 @@ impl UnifiedSchemeBridge {
             .unwrap_or_default();
         let mut records = Vec::with_capacity(snap.actors.len());
         for (tid, rec) in snap.actors {
+            let status_str = format!("{:?}", rec.cursor.status);
             let mut facets = HashMap::new();
             facets.insert("task_id".to_owned(), tid.as_str().to_owned());
-            facets.insert("status".to_owned(), format!("{:?}", rec.cursor.status));
+            facets.insert("status".to_owned(), status_str.clone());
+            facets.insert("annotation".to_owned(), status_str.clone());
             facets.insert(
                 "fencing_epoch".to_owned(),
                 rec.cursor.fencing_epoch.value().to_string(),
@@ -107,9 +109,13 @@ impl UnifiedSchemeBridge {
                 Some((p, ln)) => {
                     facets.insert("org_path".to_owned(), p.clone());
                     facets.insert("org_line".to_owned(), ln.to_string());
+                    facets.insert("action".to_owned(), format!("open:{p}:{ln}"));
                     (Some(p.clone()), Some(*ln as u32))
                 }
-                None => (None, None),
+                None => {
+                    facets.insert("action".to_owned(), "view:org:view@*".to_owned());
+                    (None, None)
+                }
             };
             records.push(GraphRecordView {
                 record_id: format!("org:task:{}", tid.as_str()),
