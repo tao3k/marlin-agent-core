@@ -11,10 +11,12 @@ use marlin_agent_search_engine::{
 };
 use marlin_agent_tooling::grpc_search::{
     ClaimKind, ConsultationAction, ConsultationCapability, ConsultationRouteRequest,
-    EvidenceFrontier, FrontierWritebackRequest, KontinuumBridgeConfig, KontinuumBridgeError,
-    KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint, LiveSessionFactBindingRequest,
-    LoopbackSearchGrpcServer, PeerTaskClaimRequest, ReconcileInvalidationsRequest,
-    SearchGatewayService, SearchStepRequest, SessionConsultationRequest, WritebackTier,
+    ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES, ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS,
+    ENV_KONTINUUM_GRAPH_KV_URL, EvidenceFrontier, FrontierWritebackRequest, KontinuumBridgeConfig,
+    KontinuumBridgeError, KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint,
+    LiveSessionFactBindingRequest, LoopbackSearchGrpcServer, PeerTaskClaimRequest,
+    ReconcileInvalidationsRequest, SearchGatewayIndexHandle, SearchGatewayService,
+    SearchStepRequest, SessionConsultationRequest, WritebackTier,
 };
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, method, path};
@@ -526,5 +528,160 @@ async fn live_kontinuum_serve_wire_contract_roundtrip() {
     assert_eq!(
         rec.live_sessions_scheduled_release,
         vec!["rust-live-sess-1".to_owned()]
+    );
+}
+
+#[test]
+fn bridge_config_from_env_reader_valid_unset_and_fail_closed_cases() {
+    let unset = KontinuumBridgeConfig::from_env_reader(|_| None).expect("unset returns Ok(None)");
+    assert!(unset.is_none());
+
+    let valid = KontinuumBridgeConfig::from_env_reader(|k| match k {
+        ENV_KONTINUUM_GRAPH_KV_URL => Some("http://127.0.0.1:18080".to_owned()),
+        ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS => Some("2500".to_owned()),
+        ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES => Some("65536".to_owned()),
+        _ => None,
+    })
+    .expect("valid env config")
+    .expect("present config");
+    assert_eq!(valid.endpoint.as_url().as_str(), "http://127.0.0.1:18080/");
+    assert_eq!(valid.timeout, std::time::Duration::from_millis(2500));
+    assert_eq!(valid.max_response_bytes, 65_536);
+
+    assert!(matches!(
+        KontinuumBridgeConfig::from_env_reader(|k| (k == ENV_KONTINUUM_GRAPH_KV_URL)
+            .then(|| "   ".to_owned())),
+        Err(KontinuumBridgeError::InvalidEndpoint(_))
+    ));
+    assert!(matches!(
+        KontinuumBridgeConfig::from_env_reader(|k| (k == ENV_KONTINUUM_GRAPH_KV_URL)
+            .then(|| "http://remote.example.com:8080".to_owned())),
+        Err(KontinuumBridgeError::InvalidEndpoint(_))
+    ));
+    assert!(matches!(
+        KontinuumBridgeConfig::from_env_reader(|k| match k {
+            ENV_KONTINUUM_GRAPH_KV_URL => Some("http://127.0.0.1:18080".to_owned()),
+            ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS => Some("0".to_owned()),
+            _ => None,
+        }),
+        Err(KontinuumBridgeError::InvalidEndpoint(_))
+    ));
+    assert!(matches!(
+        KontinuumBridgeConfig::from_env_reader(|k| match k {
+            ENV_KONTINUUM_GRAPH_KV_URL => Some("http://127.0.0.1:18080".to_owned()),
+            ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES => Some("not-a-number".to_owned()),
+            _ => None,
+        }),
+        Err(KontinuumBridgeError::InvalidEndpoint(_))
+    ));
+    assert!(matches!(
+        KontinuumBridgeConfig::from_env_reader(|k| (k == ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS)
+            .then(|| "1000".to_owned())),
+        Err(KontinuumBridgeError::InvalidEndpoint(_))
+    ));
+}
+
+#[tokio::test]
+async fn service_sync_and_reconcile_distinguishes_comment_only_vs_structural_ast_drift() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src_dir = tmp.path().join("src");
+    std::fs::create_dir_all(&src_dir).expect("create src");
+    let alloc_path = src_dir.join("allocator.rs");
+    let parser_path = src_dir.join("parser.rs");
+    std::fs::write(
+        &alloc_path,
+        "pub fn alloc_cow_slab(pages: usize) -> usize { pages }\n",
+    )
+    .expect("write allocator.rs");
+    std::fs::write(&parser_path, "pub fn parse_org_outline() -> bool { true }\n")
+        .expect("write parser.rs");
+
+    let index = Arc::new(RwLock::new(WorkspaceSearchIndex::build_with_config(
+        tmp.path(),
+        WorkspaceIndexConfig::default(),
+    )));
+    let handle =
+        SearchGatewayIndexHandle::from_index_with_workspace(tmp.path().to_path_buf(), index);
+    let (runtime, _ev) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+    let runner: SearchDslSessionRunner =
+        Arc::new(|_, _: &str, _, _: &_| Err(SearchPlanProjectionError::Invalid("not invoked")));
+
+    let unconfigured = SearchGatewayService::with_index_handle(
+        handle.clone(),
+        Vec::new(),
+        Arc::clone(&runner),
+        runtime.context(),
+    );
+    let err = unconfigured
+        .sync_and_reconcile_structural_drift(tmp.path())
+        .await
+        .expect_err("unconfigured service must fail closed");
+    assert!(matches!(err, KontinuumBridgeError::Protocol(_)));
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/graph-kv/reconcile"))
+        .and(body_partial_json(json!({
+            "action": "reconcile",
+            "structural_drifted": ["src/allocator.rs"]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "invalidated_sessions": ["sess-alloc"],
+            "reclaimed_sessions": ["sess-alloc"],
+            "deferred_gpu_sessions": [],
+            "freed_slabs": 5,
+            "live_sessions_scheduled_release": ["live-metal-sess-alloc"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = KontinuumGraphKvHttpClient::new(&server.uri()).expect("client");
+    let svc = SearchGatewayService::with_index_handle(handle, Vec::new(), runner, runtime.context())
+        .with_kontinuum_bridge(client);
+    let baseline = svc
+        .snapshot_workspace_structural_baseline()
+        .expect("capture baseline");
+    assert_eq!(baseline.file_count(), 2);
+
+    // Edit 1: comment + blank lines only (shifts line numbers, changes BLAKE3 raw digest,
+    // leaves Open EDB structural signature 100% invariant -> 0 Kontinuum RPCs!).
+    std::fs::write(
+        &alloc_path,
+        "// Updated phase 3 documentation comment\n\n// Extra blank lines shift function line\npub fn alloc_cow_slab(pages: usize) -> usize { pages }\n",
+    )
+    .expect("write comment-only edit");
+    let comment_report = svc
+        .sync_and_reconcile_structural_drift(tmp.path())
+        .await
+        .expect("comment-only drift reconcile");
+    assert!(comment_report.drift.raw_content_changed);
+    assert!(comment_report.drift.structural_drifted_paths.is_empty());
+    assert!(comment_report.reclaim.is_none());
+
+    // Edit 2: real structural AST mutation (new public symbol in src/allocator.rs)
+    // -> triggers exactly ONE POST /v1/graph-kv/reconcile with ["src/allocator.rs"]!
+    std::fs::write(
+        &alloc_path,
+        "// Updated phase 3 documentation comment\npub fn alloc_cow_slab(pages: usize) -> usize { pages }\npub fn reclaim_cow_slab_v2(slab_id: u32) -> bool { slab_id > 0 }\n",
+    )
+    .expect("write structural edit");
+    let structural_report = svc
+        .sync_and_reconcile_structural_drift(tmp.path())
+        .await
+        .expect("structural drift reconcile");
+    assert!(structural_report.drift.raw_content_changed);
+    assert_eq!(
+        structural_report.drift.structural_drifted_paths,
+        vec!["src/allocator.rs".to_owned()]
+    );
+    let reclaim = structural_report
+        .reclaim
+        .expect("structural edit must emit Kontinuum reconcile");
+    assert_eq!(reclaim.freed_slabs, 5);
+    assert_eq!(
+        reclaim.live_sessions_scheduled_release,
+        vec!["live-metal-sess-alloc".to_owned()]
     );
 }

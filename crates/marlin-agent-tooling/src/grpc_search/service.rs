@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -34,6 +35,7 @@ use super::kontinuum_bridge::{
     KontinuumBridgeError, KontinuumGraphKvHttpClient, ReconcileInvalidationsRequest,
     ReconcileReclaimResponse,
 };
+use super::structural_drift::{WorkspaceDriftReconcileReport, WorkspaceStructuralSnapshot};
 use super::proto::search_gateway_server::SearchGateway;
 use super::proto::{
     EvidenceFrontier, GetToolSchemaRequest, GetToolSchemaResponse, ResetSessionRequest,
@@ -122,6 +124,7 @@ pub struct SearchGatewayService {
     runtime_context: RuntimeContext,
     sessions: Arc<Mutex<SessionRegistry>>,
     kontinuum_bridge: Option<KontinuumGraphKvHttpClient>,
+    structural_baseline: Arc<Mutex<Option<WorkspaceStructuralSnapshot>>>,
 }
 
 impl SearchGatewayService {
@@ -141,6 +144,7 @@ impl SearchGatewayService {
             runtime_context,
             sessions: Arc::new(Mutex::new(SessionRegistry::default())),
             kontinuum_bridge: None,
+            structural_baseline: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -160,6 +164,7 @@ impl SearchGatewayService {
             runtime_context,
             sessions: Arc::new(Mutex::new(SessionRegistry::default())),
             kontinuum_bridge: None,
+            structural_baseline: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -179,6 +184,7 @@ impl SearchGatewayService {
             runtime_context,
             sessions: Arc::new(Mutex::new(SessionRegistry::default())),
             kontinuum_bridge: None,
+            structural_baseline: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -190,10 +196,110 @@ impl SearchGatewayService {
         self
     }
 
+    /// Attach a Kontinuum loopback bridge when `KONTINUUM_GRAPH_KV_URL` is present
+    /// in the process environment. Leaves the bridge disabled if unset, and fails
+    /// closed on malformed, non-loopback, or inconsistent environment values.
+    pub fn with_kontinuum_bridge_from_env(mut self) -> Result<Self, KontinuumBridgeError> {
+        self.kontinuum_bridge = KontinuumGraphKvHttpClient::from_env()?;
+        Ok(self)
+    }
+
     /// Returns the attached Kontinuum bridge client, if configured.
     #[must_use]
     pub fn kontinuum_bridge(&self) -> Option<&KontinuumGraphKvHttpClient> {
         self.kontinuum_bridge.as_ref()
+    }
+
+    /// Captures and stores the current resident index's structural Open EDB baseline.
+    /// Fails closed if no resident index is attached or the index lock is poisoned.
+    pub fn snapshot_workspace_structural_baseline(
+        &self,
+    ) -> Result<WorkspaceStructuralSnapshot, KontinuumBridgeError> {
+        let snapshot = self.capture_current_structural_snapshot()?;
+        let mut baseline = self.structural_baseline.lock().map_err(|_| {
+            KontinuumBridgeError::Protocol("structural baseline mutex poisoned".to_owned())
+        })?;
+        *baseline = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    fn capture_current_structural_snapshot(
+        &self,
+    ) -> Result<WorkspaceStructuralSnapshot, KontinuumBridgeError> {
+        let shared = self.index_handle.current().ok_or_else(|| {
+            KontinuumBridgeError::Protocol(
+                "resident WorkspaceSearchIndex is not attached".to_owned(),
+            )
+        })?;
+        let guard = shared.read().map_err(|_| {
+            KontinuumBridgeError::Protocol("resident WorkspaceSearchIndex lock poisoned".to_owned())
+        })?;
+        Ok(WorkspaceStructuralSnapshot::capture(&guard))
+    }
+
+    /// Synchronizes the resident workspace index from `workspace`, classifies raw vs
+    /// structural Open EDB drift against the stored baseline, and pushes ONLY
+    /// structurally drifted paths to Kontinuum `POST /v1/graph-kv/reconcile`.
+    ///
+    /// Comment/whitespace-only edits update the baseline's `generation_digest` and
+    /// emit zero Kontinuum invalidation RPCs (`reclaim: None`). Fails closed if
+    /// no bridge is attached or no resident index is available.
+    pub async fn sync_and_reconcile_structural_drift(
+        &self,
+        workspace: &Path,
+    ) -> Result<WorkspaceDriftReconcileReport, KontinuumBridgeError> {
+        let client = self.kontinuum_bridge.as_ref().ok_or_else(|| {
+            KontinuumBridgeError::Protocol(
+                "Kontinuum bridge is not configured on SearchGatewayService".to_owned(),
+            )
+        })?;
+        let previous = {
+            let mut baseline = self.structural_baseline.lock().map_err(|_| {
+                KontinuumBridgeError::Protocol("structural baseline mutex poisoned".to_owned())
+            })?;
+            match baseline.as_ref() {
+                Some(snap) => snap.clone(),
+                None => {
+                    let captured = self.capture_current_structural_snapshot()?;
+                    *baseline = Some(captured.clone());
+                    captured
+                }
+            }
+        };
+
+        let handle = self.index_handle.clone();
+        let workspace_buf = workspace.to_path_buf();
+        let _changed = self
+            .runtime_context
+            .spawn_blocking(move || handle.sync_from_disk_and_persist(&workspace_buf))
+            .join()
+            .await
+            .map_err(|e| KontinuumBridgeError::Io(format!("workspace sync task failed: {e}")))?;
+
+        let current = self.capture_current_structural_snapshot()?;
+        let drift = previous.diff_structural_drift(&current);
+        {
+            let mut baseline = self.structural_baseline.lock().map_err(|_| {
+                KontinuumBridgeError::Protocol("structural baseline mutex poisoned".to_owned())
+            })?;
+            *baseline = Some(current);
+        }
+
+        let reclaim = if drift.structural_drifted_paths.is_empty() {
+            None
+        } else {
+            Some(
+                client
+                    .reconcile_invalidations(&ReconcileInvalidationsRequest {
+                        invalidated_claims: &[],
+                        structural_drifted: &drift.structural_drifted_paths,
+                        neg_expansions: &[],
+                        kv_rejected: &[],
+                    })
+                    .await?,
+            )
+        };
+        Ok(WorkspaceDriftReconcileReport { drift, reclaim })
     }
 
     /// Returns the latest recorded [`EvidenceFrontier`] for `session_id`, if any.

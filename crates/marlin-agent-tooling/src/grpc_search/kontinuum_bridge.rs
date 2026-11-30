@@ -21,6 +21,16 @@ use url::{Host, Url};
 
 use super::proto::EvidenceFrontier;
 
+/// Environment variable specifying the loopback Kontinuum Graph-KV HTTP base URL
+/// (e.g., `http://127.0.0.1:8080`). When absent, the bridge remains disabled.
+pub const ENV_KONTINUUM_GRAPH_KV_URL: &str = "KONTINUUM_GRAPH_KV_URL";
+
+/// Optional environment variable overriding the loopback HTTP timeout in milliseconds.
+pub const ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS: &str = "KONTINUUM_GRAPH_KV_TIMEOUT_MS";
+
+/// Optional environment variable overriding the maximum JSON response byte ceiling.
+pub const ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES: &str = "KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES";
+
 /// Default upper bound (4 MiB) on any single JSON response body from Kontinuum.
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -78,6 +88,68 @@ impl KontinuumBridgeConfig {
     pub fn with_max_response_bytes(mut self, max_response_bytes: usize) -> Self {
         self.max_response_bytes = max_response_bytes;
         self
+    }
+
+    /// Reads optional Kontinuum Graph-KV bridge settings from process environment.
+    ///
+    /// Returns `Ok(None)` only when [`ENV_KONTINUUM_GRAPH_KV_URL`] and its companion
+    /// tuning variables are all absent. Any malformed, empty, non-loopback, non-positive,
+    /// or orphan tuning variable fails closed with [`KontinuumBridgeError::InvalidEndpoint`].
+    pub fn from_env() -> Result<Option<Self>, KontinuumBridgeError> {
+        Self::from_env_reader(|key| std::env::var(key).ok())
+    }
+
+    /// Deterministic testable environment reader backing [`Self::from_env`].
+    pub fn from_env_reader<F>(lookup: F) -> Result<Option<Self>, KontinuumBridgeError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let raw_url = lookup(ENV_KONTINUUM_GRAPH_KV_URL);
+        let raw_timeout = lookup(ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS);
+        let raw_max_bytes = lookup(ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES);
+
+        let Some(url) = raw_url else {
+            if raw_timeout.is_some() || raw_max_bytes.is_some() {
+                return Err(KontinuumBridgeError::InvalidEndpoint(format!(
+                    "{ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS}/{ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES} set without {ENV_KONTINUUM_GRAPH_KV_URL}"
+                )));
+            }
+            return Ok(None);
+        };
+        if url.trim().is_empty() {
+            return Err(KontinuumBridgeError::InvalidEndpoint(format!(
+                "{ENV_KONTINUUM_GRAPH_KV_URL} is set but empty"
+            )));
+        }
+
+        let mut cfg = Self::new(&url)?;
+        if let Some(raw_ms) = raw_timeout {
+            let ms = raw_ms.trim().parse::<u64>().map_err(|e| {
+                KontinuumBridgeError::InvalidEndpoint(format!(
+                    "invalid {ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS}='{raw_ms}': {e}"
+                ))
+            })?;
+            if ms == 0 {
+                return Err(KontinuumBridgeError::InvalidEndpoint(format!(
+                    "{ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS} must be positive"
+                )));
+            }
+            cfg.timeout = Duration::from_millis(ms);
+        }
+        if let Some(raw_bytes) = raw_max_bytes {
+            let max_bytes = raw_bytes.trim().parse::<usize>().map_err(|e| {
+                KontinuumBridgeError::InvalidEndpoint(format!(
+                    "invalid {ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES}='{raw_bytes}': {e}"
+                ))
+            })?;
+            if max_bytes == 0 {
+                return Err(KontinuumBridgeError::InvalidEndpoint(format!(
+                    "{ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES} must be positive"
+                )));
+            }
+            cfg.max_response_bytes = max_bytes;
+        }
+        Ok(Some(cfg))
     }
 }
 
@@ -472,6 +544,15 @@ impl KontinuumGraphKvHttpClient {
             .build()
             .map_err(|e| KontinuumBridgeError::Io(format!("build reqwest client: {e}")))?;
         Ok(Self { config, http })
+    }
+
+    /// Constructs a loopback client from [`KontinuumBridgeConfig::from_env`], returning
+    /// `Ok(None)` when unconfigured and failing closed on invalid environment values.
+    pub fn from_env() -> Result<Option<Self>, KontinuumBridgeError> {
+        match KontinuumBridgeConfig::from_env()? {
+            Some(cfg) => Self::from_config(cfg).map(Some),
+            None => Ok(None),
+        }
     }
 
     pub fn endpoint(&self) -> &KontinuumLoopbackEndpoint {

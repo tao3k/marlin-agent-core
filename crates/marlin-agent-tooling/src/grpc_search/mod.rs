@@ -11,6 +11,7 @@ mod index_handle;
 pub mod kontinuum_bridge;
 pub mod proto;
 mod service;
+pub mod structural_drift;
 
 pub use client::{
     GrpcSearchToolHandler, LoopbackSearchGrpcServer, declaration_from_tool_schema_entry,
@@ -20,13 +21,17 @@ pub use index_handle::SearchGatewayIndexHandle;
 pub use kontinuum_bridge::{
     ClaimKind, ConsultationAction, ConsultationCapability, ConsultationRouteRequest,
     ConsultationRouteResponse, CustodyStatsResponse, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT,
-    DistilledFrontierPacket, EpochSnapshotResponse, FrontierWritebackRequest,
-    FrontierWritebackResponse, KontinuumBridgeConfig, KontinuumBridgeError,
-    KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint, LiveSessionFactBindingRequest,
-    LiveSessionFactBindingResponse, PeerTaskClaimRequest,
+    DistilledFrontierPacket, ENV_KONTINUUM_GRAPH_KV_MAX_RESPONSE_BYTES,
+    ENV_KONTINUUM_GRAPH_KV_TIMEOUT_MS, ENV_KONTINUUM_GRAPH_KV_URL, EpochSnapshotResponse,
+    FrontierWritebackRequest, FrontierWritebackResponse, KontinuumBridgeConfig,
+    KontinuumBridgeError, KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint,
+    LiveSessionFactBindingRequest, LiveSessionFactBindingResponse, PeerTaskClaimRequest,
     PeerTaskClaimResponse, ReconcileInvalidationsRequest, ReconcileReclaimResponse,
     SharedFeedbackConflict, SharedFeedbackEntry, SharedFeedbackResponse, TtlEnqueueRequest,
     TtlWindowDecision, WritebackTier,
+};
+pub use structural_drift::{
+    WorkspaceDriftReconcileReport, WorkspaceStructuralDrift, WorkspaceStructuralSnapshot,
 };
 pub use proto::search_gateway_client::SearchGatewayClient;
 pub use proto::search_gateway_server::SearchGatewayServer;
