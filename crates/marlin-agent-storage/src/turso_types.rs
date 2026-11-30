@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::records::{MemoryKey, ProjectId, StorageError, StorageResult};
 
+/// Configuration for opening a local Turso-backed agent storage database.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TursoAgentStorageConfig {
     pub path: PathBuf,
@@ -15,6 +16,7 @@ pub struct TursoAgentStorageConfig {
     pub batch_transaction_mode: TursoBatchTransactionMode,
 }
 
+/// Validated remote endpoint URL for Turso sync replication.
 #[cfg(feature = "turso-sync")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TursoSyncRemoteUrl(String);
@@ -28,39 +30,8 @@ impl TursoSyncRemoteUrl {
                 reason: "remote URL must not contain whitespace or control characters",
             });
         }
-        let (scheme, rest) = if let Some(rest) = value.strip_prefix("libsql://") {
-            ("libsql", rest)
-        } else if let Some(rest) = value.strip_prefix("https://") {
-            ("https", rest)
-        } else if let Some(rest) = value.strip_prefix("http://") {
-            ("http", rest)
-        } else {
-            return Err(StorageError::InvalidSyncConfiguration {
-                reason: "remote URL must use libsql, https, or loopback http",
-            });
-        };
-        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-        if authority.is_empty() || authority.contains('@') {
-            return Err(StorageError::InvalidSyncConfiguration {
-                reason: "remote URL must have a non-empty host without embedded userinfo",
-            });
-        }
-        let host = if authority.starts_with('[') {
-            let Some(close_idx) = authority.find(']') else {
-                return Err(StorageError::InvalidSyncConfiguration {
-                    reason: "remote URL has malformed IPv6 host",
-                });
-            };
-            &authority[..=close_idx]
-        } else {
-            authority.split(':').next().unwrap_or("")
-        };
-        if host.is_empty() {
-            return Err(StorageError::InvalidSyncConfiguration {
-                reason: "remote URL host must not be empty",
-            });
-        }
+        let (scheme, rest) = split_sync_scheme(&value)?;
+        let host = parse_sync_host(rest)?;
         if scheme == "http" && !is_loopback_sync_host(host) {
             return Err(StorageError::InvalidSyncConfiguration {
                 reason: "cleartext http:// remote URL is permitted only for loopback hosts",
@@ -75,11 +46,55 @@ impl TursoSyncRemoteUrl {
 }
 
 #[cfg(feature = "turso-sync")]
+fn split_sync_scheme(value: &str) -> StorageResult<(&'static str, &str)> {
+    if let Some(rest) = value.strip_prefix("libsql://") {
+        return Ok(("libsql", rest));
+    }
+    if let Some(rest) = value.strip_prefix("https://") {
+        return Ok(("https", rest));
+    }
+    if let Some(rest) = value.strip_prefix("http://") {
+        return Ok(("http", rest));
+    }
+    Err(StorageError::InvalidSyncConfiguration {
+        reason: "remote URL must use libsql, https, or loopback http",
+    })
+}
+
+#[cfg(feature = "turso-sync")]
+fn parse_sync_host(rest: &str) -> StorageResult<&str> {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(StorageError::InvalidSyncConfiguration {
+            reason: "remote URL must have a non-empty host without embedded userinfo",
+        });
+    }
+    let host = if authority.starts_with('[') {
+        let close_idx = authority
+            .find(']')
+            .ok_or(StorageError::InvalidSyncConfiguration {
+                reason: "remote URL has malformed IPv6 host",
+            })?;
+        &authority[..=close_idx]
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(StorageError::InvalidSyncConfiguration {
+            reason: "remote URL host must not be empty",
+        });
+    }
+    Ok(host)
+}
+
+#[cfg(feature = "turso-sync")]
 fn is_loopback_sync_host(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
     lower == "localhost" || lower == "127.0.0.1" || lower == "[::1]"
 }
 
+/// Redacted bearer authentication token for Turso remote sync endpoints.
 #[cfg(feature = "turso-sync")]
 #[derive(Clone, PartialEq, Eq)]
 pub struct TursoSyncAuthToken(String);
@@ -108,6 +123,7 @@ impl std::fmt::Debug for TursoSyncAuthToken {
     }
 }
 
+/// Configuration for opening a sync-backed Turso agent storage instance.
 #[cfg(feature = "turso-sync")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TursoSyncAgentStorageConfig {
@@ -117,6 +133,7 @@ pub struct TursoSyncAgentStorageConfig {
     pub bootstrap_if_empty: bool,
 }
 
+/// Telemetry receipt reported after inspecting or driving Turso remote sync.
 #[cfg(feature = "turso-sync")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TursoSyncStatsReceipt {
@@ -128,34 +145,40 @@ pub struct TursoSyncStatsReceipt {
     pub last_push_unix_time: Option<i64>,
 }
 
+/// Asynchronous I/O operating mode enabled on Turso connections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoAsyncIoMode {
     Enabled,
 }
 
+/// Multi-version concurrency control mode configured for a Turso database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoMvccMode {
     Required,
     DisabledForCompatibility,
 }
 
+/// Checkpoint strategy applied when MVCC mode is active on Turso.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoMvccCheckpointMode {
     Blocking,
     PassiveExperimental,
 }
 
+/// Prepared statement caching strategy used by Turso connection lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoStatementCacheMode {
     PreparedCachedPerConnection,
 }
 
+/// Transaction isolation mode used for atomic multi-event session writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoBatchTransactionMode {
     Immediate,
     Concurrent,
 }
 
+/// Predefined Turso storage optimization profile combining I/O, MVCC, and lane tuning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoOptimizationProfile {
     AsyncIoOnlyCompatibility,
@@ -191,6 +214,7 @@ impl TursoOptimizationProfile {
     }
 }
 
+/// Resolved receipt describing the active Turso optimization settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TursoOptimizationReceipt {
     pub async_io: TursoAsyncIoMode,
@@ -200,6 +224,7 @@ pub struct TursoOptimizationReceipt {
     pub statement_cache: TursoStatementCacheMode,
 }
 
+/// Receipt summarizing one atomic Turso session event batch write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TursoBatchWriteReceipt {
     pub transaction_mode: TursoBatchTransactionMode,
@@ -208,6 +233,7 @@ pub struct TursoBatchWriteReceipt {
     pub retry_count: u32,
 }
 
+/// Validated non-empty finite dense vector stored for Turso memory search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TursoMemoryEmbedding(Vec<f32>);
 
@@ -237,6 +263,7 @@ impl TursoMemoryEmbedding {
     }
 }
 
+/// Persisted vector embedding associated with a project memory key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TursoMemoryEmbeddingRecord {
     pub project_id: ProjectId,
@@ -245,6 +272,7 @@ pub struct TursoMemoryEmbeddingRecord {
     pub updated_at_unix_ms: i64,
 }
 
+/// Validated top-k limit (`1..=100`) for Turso memory vector similarity queries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TursoMemorySearchLimit(u32);
 
@@ -261,6 +289,7 @@ impl TursoMemorySearchLimit {
     }
 }
 
+/// Query envelope requesting top-k cosine-nearest memory keys for a project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TursoMemorySearchRequest {
     pub project_id: ProjectId,
@@ -268,6 +297,7 @@ pub struct TursoMemorySearchRequest {
     pub limit: TursoMemorySearchLimit,
 }
 
+/// Ranked memory match returned by a Turso vector similarity search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TursoMemorySearchMatch {
     pub memory_key: MemoryKey,
@@ -275,17 +305,20 @@ pub struct TursoMemorySearchMatch {
     pub updated_at_unix_ms: i64,
 }
 
+/// Compile-time availability status of the optional `turso-sync` feature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoSyncFeatureStatus {
     NotCompiled,
     Compiled,
 }
 
+/// Availability status of low-level Turso SDK telemetry hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoSdkTelemetryStatus {
     NotExposedBySdk,
 }
 
+/// Operational capability snapshot reported by an opened Turso backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TursoOperationalReceipt {
     pub optimization: TursoOptimizationReceipt,
@@ -295,6 +328,7 @@ pub struct TursoOperationalReceipt {
     pub database_stats: TursoSdkTelemetryStatus,
 }
 
+/// Named transactional storage operation recorded in Turso audit receipts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoTransactionOperation {
     ArtifactPointerCompareAndSwap,
@@ -308,6 +342,7 @@ impl TursoTransactionOperation {
     }
 }
 
+/// Outcome of a transactional Turso operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TursoTransactionStatus {
     Committed,
@@ -323,6 +358,7 @@ impl TursoTransactionStatus {
     }
 }
 
+/// Structured audit receipt capturing the outcome and retries of a Turso transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TursoTransactionReceipt {
     pub operation: TursoTransactionOperation,

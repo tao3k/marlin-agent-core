@@ -7,13 +7,13 @@
 //! idempotent CAS audit receipts.
 
 use marlin_agent_storage::{
-    AgentId, AgentStorage, ArtifactHash, ArtifactPointerKey, ArtifactPointerUpdate, ArtifactRecord,
-    EventId, InMemoryAgentStorage, ProjectId, SessionId, StorageError, StoragePageLimit, TurnId,
-    VisibilityReceipt,
+    AgentId, AgentStorage, ArtifactHash, ArtifactRecord, EventId, InMemoryAgentStorage, ProjectId,
+    SessionId, StorageError, StoragePageLimit, TurnId,
 };
 #[cfg(feature = "turso")]
 use marlin_agent_storage::{
-    TursoAgentStorage, TursoAgentStorageConfig, TursoBatchTransactionMode, TursoOptimizationProfile,
+    ArtifactPointerKey, ArtifactPointerUpdate, TursoAgentStorage, TursoAgentStorageConfig,
+    TursoBatchTransactionMode, TursoOptimizationProfile, VisibilityReceipt,
 };
 
 const LEGITIMATE_POLICY_BODY: &[u8] = b"LEGITIMATE_POLICY";

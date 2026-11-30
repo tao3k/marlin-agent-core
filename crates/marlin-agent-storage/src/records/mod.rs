@@ -6,19 +6,20 @@
 
 mod contract;
 mod pagination;
+mod types;
 
-pub(crate) use contract::validate_artifact_record;
-pub use contract::{
-    AgentId, AgentStorage, ArtifactHash, ArtifactPointerKey, ArtifactPointerRecord,
-    ArtifactPointerUpdate, ArtifactPutOutcome, ArtifactRecord, EventId, MemoryKey,
-    MemoryProposalId, MemoryProposalRecord, ProjectId, SessionEventBatchWriteReceipt,
-    SessionEventCount, SessionEventHeader, SessionEventKey, SessionEventRecord, SessionEventStore,
-    SessionId, StorageError, StorageFuture, StorageResult, StorageSchemaLifecycle,
-    StorageSchemaSnapshot, StorageSchemaTable, TopologyEdgeId, TopologyEdgeRecord, TopologyNodeId,
-    TurnId, VisibilityReceipt,
-};
+pub use contract::{AgentStorage, SessionEventHeader, SessionEventStore};
 pub use pagination::{
     MemoryProposalCursor, MemoryProposalPageRequest, SessionEventCursor, SessionEventPageRequest,
     SessionPageRequest, StoragePage, StoragePageLimit, TopologyEdgeCursor, TopologyEdgePageRequest,
     VisibilityCursor, VisibilityPageRequest,
+};
+pub(crate) use types::validate_artifact_record;
+pub use types::{
+    AgentId, ArtifactHash, ArtifactPointerKey, ArtifactPointerRecord, ArtifactPointerUpdate,
+    ArtifactPutOutcome, ArtifactRecord, EventId, MemoryKey, MemoryProposalId, MemoryProposalRecord,
+    ProjectId, SessionEventBatchWriteReceipt, SessionEventCount, SessionEventKey,
+    SessionEventRecord, SessionId, StorageError, StorageFuture, StorageResult,
+    StorageSchemaLifecycle, StorageSchemaSnapshot, StorageSchemaTable, TopologyEdgeId,
+    TopologyEdgeRecord, TopologyNodeId, TurnId, VisibilityReceipt,
 };

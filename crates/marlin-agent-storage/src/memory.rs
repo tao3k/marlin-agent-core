@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Deterministic in-memory `AgentStorage` backend for tests and local harnesses.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
 use std::sync::{Arc, Mutex};
@@ -13,6 +15,7 @@ use crate::records::{
     StorageResult, TopologyEdgeId, TopologyEdgeRecord, VisibilityReceipt,
 };
 
+/// Thread-safe in-memory implementation of `SessionEventStore` and `AgentStorage`.
 #[derive(Clone, Debug, Default)]
 pub struct InMemoryAgentStorage {
     state: Arc<Mutex<State>>,

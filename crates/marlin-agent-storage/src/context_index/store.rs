@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Persistent Turso-backed store for Git-cut context index cursors and locators.
+
 use std::path::Path;
 
 use marlin_agent_gitops::{

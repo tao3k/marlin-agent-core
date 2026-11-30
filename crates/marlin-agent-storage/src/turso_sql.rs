@@ -60,7 +60,6 @@ pub(super) async fn append_session_events_transaction(
         .prepare_cached(SESSION_EVENT_INSERT_SQL)
         .await
         .map_err(BatchAttemptError::Backend)?;
-    let mut rows_affected = 0;
     for record in records {
         let affected = statement
             .execute(session_event_insert_params(record))
@@ -75,14 +74,13 @@ pub(super) async fn append_session_events_transaction(
                 StorageError::DuplicateSessionEvent { key: record.key() },
             ));
         }
-        rows_affected += affected;
     }
 
     connection
         .execute("COMMIT", ())
         .await
         .map_err(BatchAttemptError::Backend)?;
-    Ok(rows_affected)
+    Ok(records.len() as u64)
 }
 
 async fn append_session_events_native_transaction(
@@ -99,7 +97,6 @@ async fn append_session_events_native_transaction(
         .prepare(SESSION_EVENT_INSERT_SQL)
         .await
         .map_err(BatchAttemptError::Backend)?;
-    let mut rows_affected = 0;
     for record in records {
         let affected = statement
             .execute(session_event_insert_params(record))
@@ -115,14 +112,13 @@ async fn append_session_events_native_transaction(
                 StorageError::DuplicateSessionEvent { key: record.key() },
             ));
         }
-        rows_affected += affected;
     }
     drop(statement);
     transaction
         .commit()
         .await
         .map_err(BatchAttemptError::Backend)?;
-    Ok(rows_affected)
+    Ok(records.len() as u64)
 }
 
 const SESSION_EVENT_INSERT_SQL: &str = "INSERT OR IGNORE INTO session_events (
@@ -157,7 +153,6 @@ pub(super) async fn execute_retrying(
     mut params: impl FnMut() -> Vec<turso::Value>,
 ) -> StorageResult<ExecuteRetryOutcome> {
     const MAX_ATTEMPTS: u32 = 8;
-    let mut retry_count = 0;
 
     for attempt in 0..MAX_ATTEMPTS {
         let execute_result = async {
@@ -169,11 +164,10 @@ pub(super) async fn execute_retrying(
             Ok(rows_affected) => {
                 return Ok(ExecuteRetryOutcome {
                     rows_affected,
-                    retry_count,
+                    retry_count: attempt,
                 });
             }
             Err(error) if is_retryable_turso_error(&error) && attempt + 1 < MAX_ATTEMPTS => {
-                retry_count += 1;
                 let backoff_ms = 1_u64 << attempt.min(5);
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             }

@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Typed repository cut, locator, and owner-revision models for the context index.
+
 use marlin_agent_gitops::{CommittedCheckout, GitBlobLocator, GitCommitId};
 
 use crate::{StorageError, StorageResult};

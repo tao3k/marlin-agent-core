@@ -8,12 +8,13 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-use super::contract::{
+use super::types::{
     AgentId, EventId, MemoryKey, MemoryProposalId, MemoryProposalRecord, ProjectId,
     SessionEventRecord, SessionId, StorageError, StorageResult, TopologyEdgeId, TopologyEdgeRecord,
     TurnId, VisibilityReceipt,
 };
 
+/// Validated upper bound on the number of items returned in one storage page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u16")]
 pub struct StoragePageLimit(u16);
@@ -47,6 +48,7 @@ impl StoragePageLimit {
     }
 }
 
+/// Keyset-paginated slice of records paired with an optional exclusive continuation cursor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoragePage<T, C> {
     pub items: Vec<T>,
@@ -90,6 +92,7 @@ impl SessionPageRequest {
     }
 }
 
+/// Exclusive keyset cursor identifying a session event by turn and event ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionEventCursor {
     turn_id: TurnId,
@@ -117,6 +120,7 @@ impl SessionEventCursor {
     }
 }
 
+/// Bounded keyset page request for reading ordered events in one session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionEventPageRequest {
     project_id: ProjectId,
@@ -203,6 +207,7 @@ impl SessionEventPageRequest {
     }
 }
 
+/// Exclusive keyset cursor over visibility receipts ordered by timestamp and ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibilityCursor {
     created_at_unix_ms: i64,
@@ -226,6 +231,7 @@ impl VisibilityCursor {
     }
 }
 
+/// Bounded keyset page request for listing project visibility receipts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibilityPageRequest {
     project_id: ProjectId,
@@ -260,6 +266,7 @@ impl VisibilityPageRequest {
     }
 }
 
+/// Exclusive keyset cursor over memory proposals ordered by timestamp and ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryProposalCursor {
     created_at_unix_ms: i64,
@@ -283,6 +290,7 @@ impl MemoryProposalCursor {
     }
 }
 
+/// Bounded keyset page request for listing project memory proposals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryProposalPageRequest {
     project_id: ProjectId,
@@ -328,6 +336,7 @@ impl MemoryProposalPageRequest {
     }
 }
 
+/// Exclusive keyset cursor over topology edges ordered by timestamp and ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyEdgeCursor {
     created_at_unix_ms: i64,
@@ -351,6 +360,7 @@ impl TopologyEdgeCursor {
     }
 }
 
+/// Bounded keyset page request for listing project topology edges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyEdgePageRequest {
     project_id: ProjectId,
