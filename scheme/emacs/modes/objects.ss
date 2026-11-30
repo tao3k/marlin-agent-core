@@ -181,6 +181,10 @@
         dedicated: #f
         local-keymap: (list
                         (.o key: "g" command: "cmd:org-agenda" label: "Refresh *Org Agenda*" exit: #t)
+                        (.o key: "a" command: "view:org:view@*" label: "Filter ALL items" exit: #t)
+                        (.o key: "i" command: "view:org:view@in_progress" label: "Filter IN_PROGRESS tasks" exit: #t)
+                        (.o key: "k" command: "view:org:view@tasks" label: "Filter TaskActor-linked items" exit: #t)
+                        (.o key: "f" command: "view:org:view@done" label: "Filter DONE items" exit: #t)
                         (.o key: "c" command: "cmd:org-capture" label: "Capture TODO to inbox.org" exit: #t)
                         (.o key: "t" command: "cmd:org-tasks" label: "Live TaskActors (org:tasks)" exit: #t)
                         (.o key: "d" command: "cmd:dired" label: "Open *Dired*" exit: #t))

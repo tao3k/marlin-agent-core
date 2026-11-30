@@ -4,6 +4,8 @@
 
 #[path = "unit/governed_context.rs"]
 mod governed_context;
+#[path = "unit/policy.rs"]
+mod policy;
 #[path = "unit/sm35_graph_witness_and_routing_confinement.rs"]
 mod sm35_graph_witness_and_routing_confinement;
 #[path = "unit/task_actor.rs"]
