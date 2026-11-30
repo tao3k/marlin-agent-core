@@ -17,4 +17,5 @@ marlin-context-org-model.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+asp-rust.workspace = true
 serde_json.workspace = true

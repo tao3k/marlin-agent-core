@@ -63,7 +63,7 @@
                 (string-append "view:dired:view@" rel)
                 (string-append "open:" rel ":1")))
          (ren-act (string-append "prompt:Rename " rel " to (rel path):|dired.rename " rel "\t"))
-         (del-act (string-append "bridge:dired.delete " rel))
+         (del-act (string-append "prompt:Confirm delete (type " rel "):|dired.delete "))
          (sub (if is-dir? "directory" (string-append sz " bytes"))))
     (mygo-card
       (list

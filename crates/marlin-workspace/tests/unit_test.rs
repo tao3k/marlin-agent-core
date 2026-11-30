@@ -4,6 +4,8 @@
 
 #[path = "unit/contract_facts.rs"]
 mod contract_facts;
+#[path = "unit/policy.rs"]
+mod policy;
 #[path = "unit/report.rs"]
 mod report;
 #[path = "unit/spec.rs"]

@@ -105,16 +105,16 @@ impl UnifiedSchemeBridge {
                 "fencing_epoch".to_owned(),
                 rec.cursor.fencing_epoch.value().to_string(),
             );
-            let (source_path, start_line) = match bindings.get(&tid) {
+            let (source_path, start_line, location_suffix) = match bindings.get(&tid) {
                 Some((p, ln)) => {
                     facets.insert("org_path".to_owned(), p.clone());
                     facets.insert("org_line".to_owned(), ln.to_string());
                     facets.insert("action".to_owned(), format!("open:{p}:{ln}"));
-                    (Some(p.clone()), Some(*ln as u32))
+                    (Some(p.clone()), Some(*ln as u32), format!(" · {p}:{ln}"))
                 }
                 None => {
-                    facets.insert("action".to_owned(), "view:org:view@*".to_owned());
-                    (None, None)
+                    facets.insert("action".to_owned(), "view:org:view@tasks".to_owned());
+                    (None, None, String::new())
                 }
             };
             records.push(GraphRecordView {
@@ -123,9 +123,10 @@ impl UnifiedSchemeBridge {
                 kind: "org.task_actor".to_owned(),
                 title: rec.title,
                 summary: format!(
-                    "{:?} · epoch={}",
+                    "{:?} · epoch={}{}",
                     rec.cursor.status,
-                    rec.cursor.fencing_epoch.value()
+                    rec.cursor.fencing_epoch.value(),
+                    location_suffix
                 ),
                 source_path,
                 start_line,

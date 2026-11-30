@@ -41,6 +41,7 @@ tokio-util = { workspace = true, optional = true }
 marlin-gerbil-aot-link.workspace = true
 
 [dev-dependencies]
+asp-rust.workspace = true
 marlin-agent-protocol.workspace = true
 sha2.workspace = true
 

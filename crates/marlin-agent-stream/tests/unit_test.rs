@@ -2,6 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+#[path = "unit/openai_http.rs"]
+mod openai_http;
+#[path = "unit/policy.rs"]
+mod policy;
 #[path = "unit/stream.rs"]
 mod stream;
 #[path = "unit/stream_budget_stability.rs"]

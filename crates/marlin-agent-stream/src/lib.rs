@@ -31,5 +31,7 @@ pub use model_probe::{
     run_model_no_write_probe,
 };
 pub use openai_http::{OpenAiCompatibleHttpClient, OpenAiHttpConfig};
+#[doc(hidden)]
+pub use openai_http::normalize_completions_url;
 pub use request::ModelStreamRequest;
 pub use streaming::{ModelGatewayEventStream, ModelStreamOutputLimit, ModelStreamingGateway};
