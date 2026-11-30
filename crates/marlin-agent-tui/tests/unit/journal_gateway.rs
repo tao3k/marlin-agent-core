@@ -12,7 +12,7 @@ use super::journal_gateway::JournalGateway;
 use marlin_agent_protocol::{
     ModelEndpoint, ModelGatewayCompletionChoice, ModelGatewayCompletionResponse, ModelGatewayError,
     ModelGatewayFuture, ModelGatewayRequest, ModelGatewayResult, ModelStreamInterruption,
-    assistant_gateway_message, user_gateway_message,
+    ModelStreamSizeLimitExceeded, assistant_gateway_message, user_gateway_message,
 };
 use marlin_agent_sessions::{
     ConversationJournal, ConversationTurnOutcome, ConversationUncertaintyReason,
@@ -265,7 +265,7 @@ async fn oversized_completion_is_not_committed_and_preserves_the_prefix() {
     stream.next().await.unwrap().unwrap();
     let reason = match stream.next().await.unwrap() {
         Err(ModelGatewayError::StreamInterrupted(
-            reason @ ModelStreamInterruption::CompletionHeapLimit { .. },
+            reason @ ModelStreamInterruption::CompletionHeapLimit(_),
         )) => reason,
         _ => panic!("expected typed completion heap limit"),
     };
@@ -402,10 +402,10 @@ async fn invalid_chunks_preserve_only_accepted_prefix_and_block_replay() {
                 actual: 9,
             }
         } else {
-            ModelStreamInterruption::ChunkTooLarge {
+            ModelStreamInterruption::ChunkTooLarge(ModelStreamSizeLimitExceeded {
                 limit_bytes: marlin_agent_stream::MODEL_STREAM_MAX_CHUNK_BYTES,
                 actual_bytes: marlin_agent_stream::MODEL_STREAM_MAX_CHUNK_BYTES + 1,
-            }
+            })
         };
         assert!(
             matches!(stream.next().await.unwrap(), Err(ModelGatewayError::StreamInterrupted(reason)) if reason == expected)

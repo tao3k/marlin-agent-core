@@ -106,9 +106,9 @@ pub use model_gateway::{
     ModelGatewayCompletionChoice, ModelGatewayCompletionOptions, ModelGatewayCompletionResponse,
     ModelGatewayError, ModelGatewayFuture, ModelGatewayMessage, ModelGatewayMessageRole,
     ModelGatewayRequest, ModelGatewayResult, ModelGatewayTransport, ModelStreamInterruption,
-    ModelToolCall, ModelToolCallId, ModelToolChoice, ModelToolDefinition, ModelToolName,
-    assistant_gateway_message, developer_gateway_message, system_gateway_message,
-    tool_gateway_message, user_gateway_message,
+    ModelStreamSizeLimitExceeded, ModelToolCall, ModelToolCallId, ModelToolChoice,
+    ModelToolDefinition, ModelToolName, assistant_gateway_message, developer_gateway_message,
+    system_gateway_message, tool_gateway_message, user_gateway_message,
 };
 pub use project_runtime::{
     AgentContentCompressionState, AgentContentNode, AgentContentNodeInput, AgentContentRole,

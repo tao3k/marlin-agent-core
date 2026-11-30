@@ -6,7 +6,7 @@
 
 use marlin_agent_protocol::{
     ModelGatewayCompletionResponse, ModelGatewayError, ModelGatewayMessageRole,
-    ModelStreamInterruption,
+    ModelStreamInterruption, ModelStreamSizeLimitExceeded,
 };
 use marlin_agent_stream::ModelStreamEvent;
 
@@ -18,10 +18,10 @@ pub(crate) fn completion_heap_limit(
 ) -> Option<ModelStreamInterruption> {
     let actual_bytes = response.heap_capacity();
     (actual_bytes > MAX_COMPLETION_HEAP_BYTES).then_some(
-        ModelStreamInterruption::CompletionHeapLimit {
+        ModelStreamInterruption::CompletionHeapLimit(ModelStreamSizeLimitExceeded {
             limit_bytes: MAX_COMPLETION_HEAP_BYTES,
             actual_bytes,
-        },
+        }),
     )
 }
 

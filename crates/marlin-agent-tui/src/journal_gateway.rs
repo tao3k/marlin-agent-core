@@ -11,7 +11,7 @@ use std::{
 
 use marlin_agent_protocol::{
     ModelGatewayError, ModelGatewayFuture, ModelGatewayMessageRole, ModelGatewayRequest,
-    ModelGatewayResult, ModelStreamInterruption,
+    ModelGatewayResult, ModelStreamInterruption, ModelStreamSizeLimitExceeded,
 };
 use marlin_agent_runtime::{ModelToolOffer, ModelToolOutcome, RuntimeContext};
 use marlin_agent_sessions::{
@@ -378,7 +378,7 @@ impl<G: ModelStreamingGateway, S: SessionEventStore + 'static> ModelStreamingGat
                             let rejected = if chunk.sequence != next_sequence {
                                 Some(ModelStreamInterruption::InvalidSequence { expected: next_sequence, actual: chunk.sequence })
                             } else if chunk.content.len() > MODEL_STREAM_MAX_CHUNK_BYTES {
-                                Some(ModelStreamInterruption::ChunkTooLarge { limit_bytes: MODEL_STREAM_MAX_CHUNK_BYTES, actual_bytes: chunk.content.len() })
+                                Some(ModelStreamInterruption::ChunkTooLarge(ModelStreamSizeLimitExceeded { limit_bytes: MODEL_STREAM_MAX_CHUNK_BYTES, actual_bytes: chunk.content.len() }))
                             } else if partial.len().checked_add(thinking_bytes).and_then(|size| size.checked_add(chunk.content.len())).is_none_or(|size| size > MAX_RESPONSE_BYTES) {
                                 Some(ModelStreamInterruption::OutputLimit { limit_bytes: MAX_RESPONSE_BYTES })
                             } else { None };
@@ -411,7 +411,7 @@ impl<G: ModelStreamingGateway, S: SessionEventStore + 'static> ModelStreamingGat
                             } else if chunk.content.is_empty() {
                                 Some(ModelStreamInterruption::InvalidCompletion)
                             } else if chunk.content.len() > MODEL_STREAM_MAX_CHUNK_BYTES {
-                                Some(ModelStreamInterruption::ChunkTooLarge { limit_bytes: MODEL_STREAM_MAX_CHUNK_BYTES, actual_bytes: chunk.content.len() })
+                                Some(ModelStreamInterruption::ChunkTooLarge(ModelStreamSizeLimitExceeded { limit_bytes: MODEL_STREAM_MAX_CHUNK_BYTES, actual_bytes: chunk.content.len() }))
                             } else if partial.len().checked_add(thinking_bytes).and_then(|size| size.checked_add(chunk.content.len())).is_none_or(|size| size > MAX_RESPONSE_BYTES) {
                                 Some(ModelStreamInterruption::OutputLimit { limit_bytes: MAX_RESPONSE_BYTES })
                             } else { None };

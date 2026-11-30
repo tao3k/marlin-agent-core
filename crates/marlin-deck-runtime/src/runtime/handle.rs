@@ -311,12 +311,26 @@ impl DeckRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(owner) = owner {
-            tokio::task::spawn_blocking(move || owner.join())
-                .await
-                .map_err(|_| DeckRuntimeShutdownError)?
-                .map_err(|_| DeckRuntimeShutdownError)?;
+            join_owner_thread(owner).await?;
         }
         Ok(receipt)
+    }
+}
+
+async fn join_owner_thread(
+    owner: std::thread::JoinHandle<()>,
+) -> Result<(), DeckRuntimeShutdownError> {
+    let (done_tx, done_rx) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("marlin-deck-vm-join".into())
+        .spawn(move || {
+            let _ = done_tx.send(owner.join().is_ok());
+        })
+        .map_err(|_| DeckRuntimeShutdownError)?;
+    if done_rx.await.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(DeckRuntimeShutdownError)
     }
 }
 

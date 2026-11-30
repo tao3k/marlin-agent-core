@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Typed sub-agent sources, activity records, and spawn configuration models.
+
 use std::fmt::{self, Display, Formatter};
 
 use serde::{Deserialize, Serialize};

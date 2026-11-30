@@ -200,7 +200,7 @@ pub(super) fn gateway_status(error: ModelGatewayError) -> Status {
         }
         ModelGatewayError::StreamInterrupted(
             ModelStreamInterruption::OutputLimit { .. }
-            | ModelStreamInterruption::CompletionHeapLimit { .. }
+            | ModelStreamInterruption::CompletionHeapLimit(_)
             | ModelStreamInterruption::ProviderByteLimit,
         ) => Status::resource_exhausted("model output exceeds the turn budget"),
         ModelGatewayError::EndpointContract(_) | ModelGatewayError::RequestNotDispatched(_) => {
