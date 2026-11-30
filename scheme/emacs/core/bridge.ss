@@ -132,6 +132,48 @@
                               (cons "async" (if (vector-ref row 5) "true" "false"))))
                       acc)))))))
 
+(def (emacs-project-picker)
+  (let* ((jumps (emacs-jump-list-records))
+         (marks (emacs-mark-ring-records))
+         (jump-items
+           (let loop ((rem jumps) (i 0) (acc '()))
+             (if (null? rem)
+               (reverse acc)
+               (let* ((r (car rem))
+                      (p (vector-ref r 4))
+                      (ln (vector-ref r 5))
+                      (ln-s (number->string (if (> ln 0) ln 1)))
+                      (lbl (vector-ref r 3)))
+                 (loop (cdr rem) (+ i 1)
+                       (cons (mygo-picker-item
+                               (string-append "emacs:pick:jump:" (number->string i))
+                               (string-append p ":" ln-s)
+                               (if (string=? lbl "") "Jump entry" lbl)
+                               "JUMP"
+                               (string-append "open:" p ":" ln-s)
+                               p
+                               (if (> ln 0) ln 1))
+                             acc))))))
+         (mark-items
+           (let loop ((rem marks) (i 0) (acc '()))
+             (if (null? rem)
+               (reverse acc)
+               (let* ((r (car rem))
+                      (p (vector-ref r 4))
+                      (ln (vector-ref r 5))
+                      (ln-s (number->string (if (> ln 0) ln 1))))
+                 (loop (cdr rem) (+ i 1)
+                       (cons (mygo-picker-item
+                               (string-append "emacs:pick:mark:" (number->string i))
+                               (string-append p ":" ln-s)
+                               "Global mark"
+                               "MARK"
+                               (string-append "open:" p ":" ln-s)
+                               p
+                               (if (> ln 0) ln 1))
+                             acc)))))))
+    (append jump-items mark-items)))
+
 (def (emacs-project-view)
   (let* ((kills (emacs-kill-ring-records))
          (marks (emacs-mark-ring-records))
@@ -141,28 +183,58 @@
                          (mygo-text (string-append "Kill: " (number->string (length kills))
                                                    " · Marks: " (number->string (length marks))
                                                    " · Jumps: " (number->string (length jumps)))
-                                    "muted" #f #t 12 "" #t)
-                         (mygo-button "Refresh" "view:emacs:view@*" "info" #f))))
+                                    "muted" #f #t 12 "" #f "")
+                         (mygo-spacer)
+                         (mygo-button "Yank Pop" "bridge:emacs.yank-pop" "accent" #f)
+                         (mygo-button "Jump Back" "bridge:emacs.jump-back" "info" #f)
+                         (mygo-button "Jump Fwd" "bridge:emacs.jump-forward" "info" #f)
+                         (mygo-button "Tasks" "picker:Live TaskActors|org:tasks" "warning" #f)
+                         (mygo-button "Org Agenda" "view:org:view@*" "success" #f)
+                         (mygo-button "Dired" "view:dired:view@." "info" #f)
+                         (mygo-button "Refresh" "view:emacs:view@*" "muted" #f))))
          (kill-cards
            (if (null? kills)
              (list (mygo-text "Kill ring empty" "muted" #f #t 12))
-             (map (lambda (r) (mygo-text (vector-ref r 2) "normal" #f #t 12)) kills)))
+             (map (lambda (r)
+                    (let ((is-cur? (string=? (vector-ref r 3) "current")))
+                      (mygo-card
+                        (list (mygo-row
+                                (if is-cur?
+                                  (list (mygo-badge "CURRENT" "success")
+                                        (mygo-text (vector-ref r 2) "normal" #t #t 12 "" #t ""))
+                                  (list (mygo-text (vector-ref r 2) "normal" #f #t 12 "" #t "")))
+                                8 0 #t)))))
+                  kills)))
          (mark-cards
            (if (null? marks)
              (list (mygo-text "Global mark ring empty" "muted" #f #t 12))
              (map (lambda (r)
-                    (let ((p (vector-ref r 4))
-                          (ln (vector-ref r 5)))
+                    (let* ((p (vector-ref r 4))
+                           (ln (vector-ref r 5))
+                           (ln-s (number->string (if (> ln 0) ln 1))))
                       (mygo-card
-                        (list (mygo-text (string-append p ":" (number->string ln)) "info" #f #t 12
-                                         "" #t (string-append "open:" p ":" (number->string ln)))))))
-                  marks))))
+                        (list (mygo-text (string-append p ":" ln-s) "info" #f #t 12
+                                         "" #t (string-append "open:" p ":" ln-s))))))
+                  marks)))
+         (jump-cards
+           (if (null? jumps)
+             (list (mygo-text "Jump list empty" "muted" #f #t 12))
+             (map (lambda (r)
+                    (let* ((p (vector-ref r 4))
+                           (ln (vector-ref r 5))
+                           (ln-s (number->string (if (> ln 0) ln 1)))
+                           (lbl (vector-ref r 3)))
+                      (mygo-card
+                        (list (mygo-text (string-append p ":" ln-s) "accent" #t #t 12
+                                         lbl #t (string-append "open:" p ":" ln-s))))))
+                  jumps))))
     (mygo-flatten-view
       (mygo-col
         (list header
               (mygo-scroll
-                (list (mygo-panel "Kill Ring" "accent" kill-cards)
-                      (mygo-panel "Global Mark Ring" "info" mark-cards))
+                (list (mygo-panel (string-append "Kill Ring (" (number->string (length kills)) ")") "accent" kill-cards)
+                      (mygo-panel (string-append "Global Mark Ring (" (number->string (length marks)) ")") "info" mark-cards)
+                      (mygo-panel (string-append "Jump List (" (number->string (length jumps)) ")") "success" jump-cards))
                 14))
         0 0 #t))))
 
@@ -172,6 +244,7 @@
     ((string=? verb "marks") (emacs-mark-ring-records))
     ((string=? verb "jumps") (emacs-jump-list-records))
     ((string=? verb "consult-sources") (emacs-consult-source-records))
+    ((string=? verb "picker") (emacs-project-picker))
     ((string=? verb "view") (emacs-project-view))
     (else (emacs-state-records))))
 
