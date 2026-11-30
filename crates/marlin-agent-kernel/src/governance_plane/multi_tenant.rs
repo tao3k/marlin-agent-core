@@ -11,6 +11,7 @@ use super::types::{
     TenantOutboxEntryId,
 };
 
+/// Epoch-pinned execution ticket bound to a single tenant isolation boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TenantExecutionTicket {
     pub ticket_id: TenantExecutionTicketId,
@@ -18,6 +19,7 @@ pub struct TenantExecutionTicket {
     pub epoch: AuthorityEpoch,
 }
 
+/// Pending outbox item pinned to its originating tenant until explicitly drained.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TenantOutboxEntry {
     pub entry_id: TenantOutboxEntryId,
@@ -31,6 +33,7 @@ struct TenantRecord {
     revoked: bool,
 }
 
+/// Isolation fence preventing cross-tenant execution, stale epochs, and outbox leakage.
 #[derive(Clone, Debug)]
 pub struct MultiTenantIsolationFence {
     active_tenant: GovernanceTenantId,
@@ -198,4 +201,3 @@ impl MultiTenantIsolationFence {
 // ===========================================================================
 // 3. Multi-Party Chatroom Ingress Governance & One-Shot Human Gate
 // ===========================================================================
-

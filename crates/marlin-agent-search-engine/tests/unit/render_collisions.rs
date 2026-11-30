@@ -126,8 +126,16 @@ fn grouped_collision_renderer_orders_rarest_kind_first_and_prevents_byte_budget_
         });
     }
     for (name, p1, p2) in [
-        ("RuntimeConfig", "crates/a/src/cfg.rs", "crates/b/src/cfg.rs"),
-        ("SessionState", "crates/a/src/sess.rs", "crates/b/src/sess.rs"),
+        (
+            "RuntimeConfig",
+            "crates/a/src/cfg.rs",
+            "crates/b/src/cfg.rs",
+        ),
+        (
+            "SessionState",
+            "crates/a/src/sess.rs",
+            "crates/b/src/sess.rs",
+        ),
     ] {
         rows.push(SearchDslStructuredRow {
             cells: vec![
@@ -216,7 +224,10 @@ fn grouped_impact_renderer_orders_prod_before_test_and_summarizes_roles() {
     let joined = rendered.lines.join("");
     let prod_pos = joined.find("[PROD]").expect("PROD section");
     let test_pos = joined.find("[TEST]").expect("TEST section");
-    assert!(prod_pos < test_pos, "PROD must appear before TEST: {joined}");
+    assert!(
+        prod_pos < test_pos,
+        "PROD must appear before TEST: {joined}"
+    );
     assert!(
         joined.contains("crates/a/src/types.rs: def[SearchReq@L12]")
             && joined.contains("crates/a/src/runner.rs: caller[run_search@L88]")
@@ -261,7 +272,8 @@ fn grouped_impact_renderer_follows_cross_language_ffi_boundaries_automatically()
     )
     .unwrap();
 
-    let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
+    let index =
+        WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
     let rows = vec![SearchDslStructuredRow {
         cells: vec![
             "def".to_owned(),
@@ -285,8 +297,9 @@ fn grouped_impact_renderer_follows_cross_language_ffi_boundaries_automatically()
         .as_deref()
         .expect("next_reads checklist for multi-layer impact");
     assert!(
-        next_reads.contains("(read-file \"crates/search-engine/src/edb_bridge/runner.rs\" signature-only?: #t)")
-            && next_reads.contains("(read-file \"scheme/c-abi/search-dsl.ss\" signature-only?: #t)"),
+        next_reads.contains(
+            "(read-file \"crates/search-engine/src/edb_bridge/runner.rs\" signature-only?: #t)"
+        ) && next_reads.contains("(read-file \"scheme/c-abi/search-dsl.ss\" signature-only?: #t)"),
         "next_reads must include both Rust and auto-followed Scheme FFI layers: {next_reads}"
     );
     let joined = rendered.lines.join("");
@@ -301,12 +314,15 @@ fn grouped_impact_renderer_follows_cross_language_ffi_boundaries_automatically()
 
 #[test]
 fn ascent_text_renderer_prioritizes_prod_rows_and_emits_exact_truncation_recovery_hint() {
-    use super::super::render::{AscentRenderInputs, render_ascent_search_text};
-    use super::super::types::{SearchDslDecodeContext, SearchDslExecutionMode};
-    use agent_semantic_search::{WorkspaceEdbPrefilter, WorkspaceIndexConfig, WorkspaceSearchIndex};
+    use crate::edb_bridge::render::{AscentRenderInputs, render_ascent_search_text};
+    use crate::edb_bridge::types::{SearchDslDecodeContext, SearchDslExecutionMode};
+    use agent_semantic_search::{
+        WorkspaceEdbPrefilter, WorkspaceIndexConfig, WorkspaceSearchIndex,
+    };
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let index = WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
+    let index =
+        WorkspaceSearchIndex::build_with_config(dir.path(), WorkspaceIndexConfig::default());
     let snapshot = index.project_prefiltered_edb(&WorkspaceEdbPrefilter {
         languages: &[],
         documents: &[],
@@ -381,7 +397,9 @@ fn ascent_text_renderer_prioritizes_prod_rows_and_emits_exact_truncation_recover
         rendered.contains("exclude-tests?: #t")
             && rendered.contains("path-prefix: \"crates/marlin-agent-stream/\"")
             && rendered.contains("limit: 65")
-            && rendered.contains("(read-file \"crates/marlin-agent-stream/src/gateway.rs\" signature-only?: #t)"),
+            && rendered.contains(
+                "(read-file \"crates/marlin-agent-stream/src/gateway.rs\" signature-only?: #t)"
+            ),
         "truncation recovery hint must carry top prod crate prefix, exact limit: 65, and top prod read-file:\n{rendered}"
     );
 }

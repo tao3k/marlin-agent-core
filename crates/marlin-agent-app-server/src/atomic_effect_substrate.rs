@@ -569,13 +569,13 @@ impl<S, G, R> CompositeAtomicEffectExecutor<S, G, R> {
         let resource = GovernedSubjectName::new(resource_label)
             .unwrap_or_else(|_| GovernedSubjectName::new("workspace").unwrap());
         self.governance_gate
-            .authorize_side_effect_on_resource(
-                self.derivation_id.as_ref(),
-                &self.governance_actor,
-                &tool,
-                &resource,
-                &self.ifc_context,
-            )
+            .authorize_side_effect_on_resource(marlin_agent_kernel::ResourceSideEffectRequest {
+                derivation_id: self.derivation_id.as_ref(),
+                actor: &self.governance_actor,
+                tool: &tool,
+                resource: &resource,
+                ifc: &self.ifc_context,
+            })
             .map(|_| ())
             .map_err(|err| format!("governance_admission_denied: {err}"))
     }

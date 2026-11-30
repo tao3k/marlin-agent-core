@@ -216,13 +216,19 @@ impl fmt::Display for BreakerRejectionReason {
             }
             Self::NotTripped => write!(f, "execution breaker is not tripped"),
             Self::HumanOnlyRearmRequired(actor) => {
-                write!(f, "verified human operator required to re-arm breaker (got {actor:?})")
+                write!(
+                    f,
+                    "verified human operator required to re-arm breaker (got {actor:?})"
+                )
             }
             Self::LowIntegrityPlanDenied => {
                 write!(f, "tool execution blocked: plan integrity is low")
             }
             Self::PromptInjectionControlHijackDenied => {
-                write!(f, "tool execution blocked: CaMeL control-flow controlled by tainted data")
+                write!(
+                    f,
+                    "tool execution blocked: CaMeL control-flow controlled by tainted data"
+                )
             }
             Self::ConfidentialExfiltrationDenied => {
                 write!(
@@ -245,6 +251,7 @@ pub struct ToolExecutionLease {
     pub tool_label: String,
 }
 
+/// Point-in-time snapshot of [`ExecutionCircuitBreaker`] state and active lease counts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBreakerSnapshot {
     pub tripped: bool,
@@ -255,6 +262,7 @@ pub struct ExecutionBreakerSnapshot {
     pub last_trip_reason: Option<BreakerTripReason>,
 }
 
+/// Receipt emitted after committing an active [`ToolExecutionLease`] against the budget.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBreakerCommitReceipt {
     pub lease_id: ToolExecutionLeaseId,
@@ -263,6 +271,7 @@ pub struct ExecutionBreakerCommitReceipt {
     pub budget_limit: u32,
 }
 
+/// Receipt emitted when the execution circuit breaker trips and fences active leases.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBreakerTripReceipt {
     pub trip_epoch: BreakerTripEpoch,
@@ -271,6 +280,7 @@ pub struct ExecutionBreakerTripReceipt {
     pub reason: BreakerTripReason,
 }
 
+/// Receipt emitted when an authorized human operator rearms the execution circuit breaker.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionBreakerRearmReceipt {
     pub previous_epoch: BreakerTripEpoch,

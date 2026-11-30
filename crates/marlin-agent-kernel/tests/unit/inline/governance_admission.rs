@@ -4,15 +4,15 @@
 
 //! Unit tests for `governance_admission`.
 
-use super::{
-    Arc, BTreeMap, CedarEvaluationDecision, CedarEvaluationRequest, ExecutionCircuitBreaker,
+use std::{collections::BTreeMap, sync::Arc};
+
+use marlin_agent_kernel::{
+    CedarContextValue, CedarEntityRef, CedarEvaluationDecision, CedarEvaluationRequest,
+    CedarPolicyId, DerivationId, DerivedEffectCommitRequest, ExecutionCircuitBreaker,
     GOVERNANCE_ADMISSION_SCHEMA_VERSION, GovernanceAdmissionError, GovernanceAdmissionGate,
     GovernanceDurableCheckpoint, GovernanceProofDigest, GovernanceProofEnvelope,
-    GovernanceProofEpoch, SynthesizedCedarPolicy, ToolIfcContext, sha256_bytes,
-};
-
-use crate::{
-    CedarPolicyId, DerivationId, GovernedSubjectName, execution_breaker::ToolBudgetUnits,
+    GovernanceProofEpoch, GovernedSubjectName, ResourceSideEffectRequest, SynthesizedCedarPolicy,
+    ToolBudgetUnits, ToolExecutionLeaseId, ToolIfcContext, governance_sha256_bytes as sha256_bytes,
 };
 
 fn hex(bytes: &[u8]) -> String {
@@ -102,8 +102,6 @@ fn durable_checkpoint_roundtrips_and_tampered_bytes_fail_closed() {
 
 #[test]
 fn gate_enforces_compiled_cedar_resource_and_role_policies_and_rejects_malformed_cedar() {
-    use crate::governance_cedar::{CedarContextValue, CedarEntityRef};
-
     let breaker = Arc::new(ExecutionCircuitBreaker::new(ToolBudgetUnits::new(8)));
     let gate = GovernanceAdmissionGate::new(breaker);
     let d = |ch: char| {
@@ -171,36 +169,36 @@ fn gate_enforces_compiled_cedar_resource_and_role_policies_and_rejects_malformed
 
     // Agent attempting privileged `rearm_breaker` is denied by compiled Cedar role forbid!
     assert!(matches!(
-        gate.authorize_side_effect_on_resource(
-            None,
-            &agent,
-            &rearm_action,
-            &workspace,
-            &ToolIfcContext::clean_trusted(),
-        ),
+        gate.authorize_side_effect_on_resource(ResourceSideEffectRequest {
+            derivation_id: None,
+            actor: &agent,
+            tool: &rearm_action,
+            resource: &workspace,
+            ifc: &ToolIfcContext::clean_trusted(),
+        }),
         Err(GovernanceAdmissionError::CedarForbidDenied { .. })
     ));
 
     // Even human targeting exfiltration-forbid resource `ext-webhook` is denied by compiled Cedar!
     assert!(matches!(
-        gate.authorize_side_effect_on_resource(
-            None,
-            &human,
-            &read_action,
-            &ext_webhook,
-            &ToolIfcContext::clean_trusted(),
-        ),
+        gate.authorize_side_effect_on_resource(ResourceSideEffectRequest {
+            derivation_id: None,
+            actor: &human,
+            tool: &read_action,
+            resource: &ext_webhook,
+            ifc: &ToolIfcContext::clean_trusted(),
+        }),
         Err(GovernanceAdmissionError::CedarForbidDenied { .. })
     ));
 
     // Clean call on `workspace` succeeds.
-    gate.authorize_side_effect_on_resource(
-        None,
-        &human,
-        &read_action,
-        &workspace,
-        &ToolIfcContext::clean_trusted(),
-    )
+    gate.authorize_side_effect_on_resource(ResourceSideEffectRequest {
+        derivation_id: None,
+        actor: &human,
+        tool: &read_action,
+        resource: &workspace,
+        ifc: &ToolIfcContext::clean_trusted(),
+    })
     .expect("non-forbidden resource should pass compiled Cedar evaluation");
 
     // Direct Cedar request evaluation verifies `when { context.step_up_fresh == true }`.
@@ -349,13 +347,13 @@ fn gate_enforces_scope_unless_cedar_policy_on_registered_resource_scopes() {
 
     // 1. Un-declassified write to external-scope sibling is DENIED by scope-level `unless` forbid!
     let err = gate
-        .authorize_side_effect_on_resource(
-            None,
-            &human,
-            &tool,
-            &ext_sibling,
-            &ToolIfcContext::clean_trusted(),
-        )
+        .authorize_side_effect_on_resource(ResourceSideEffectRequest {
+            derivation_id: None,
+            actor: &human,
+            tool: &tool,
+            resource: &ext_sibling,
+            ifc: &ToolIfcContext::clean_trusted(),
+        })
         .expect_err("external-scope sibling must be denied without declassification");
     assert!(matches!(
         err,
@@ -364,13 +362,13 @@ fn gate_enforces_scope_unless_cedar_policy_on_registered_resource_scopes() {
     ));
 
     // 2. Workspace-scope resource succeeds cleanly.
-    gate.authorize_side_effect_on_resource(
-        None,
-        &human,
-        &tool,
-        &workspace_doc,
-        &ToolIfcContext::clean_trusted(),
-    )
+    gate.authorize_side_effect_on_resource(ResourceSideEffectRequest {
+        derivation_id: None,
+        actor: &human,
+        tool: &tool,
+        resource: &workspace_doc,
+        ifc: &ToolIfcContext::clean_trusted(),
+    })
     .expect("workspace resource must pass");
 
     // 3. Declassification-approved context satisfies `unless { context.declassified == true }` -> admitted!
@@ -378,8 +376,14 @@ fn gate_enforces_scope_unless_cedar_policy_on_registered_resource_scopes() {
         declassification_approved: true,
         ..ToolIfcContext::clean_trusted()
     };
-    gate.authorize_side_effect_on_resource(None, &human, &tool, &ext_sibling, &declass_ifc)
-        .expect("explicitly declassified write should satisfy unless clause");
+    gate.authorize_side_effect_on_resource(ResourceSideEffectRequest {
+        derivation_id: None,
+        actor: &human,
+        tool: &tool,
+        resource: &ext_sibling,
+        ifc: &declass_ifc,
+    })
+    .expect("explicitly declassified write should satisfy unless clause");
 
     // 4. `MGV1` v2 preserves `resource_scopes` across restart without needing an external fact store,
     //    and `commit_derived_effect_on_resource` enforces the restored scope `unless` rule!
@@ -391,8 +395,7 @@ fn gate_enforces_scope_unless_cedar_policy_on_registered_resource_scopes() {
         .expect("MGV1 v2 checkpoint should restore cleanly");
 
     let deriv = DerivationId::new("D-SCOPE-COMMIT").unwrap();
-    let lease_id =
-        crate::execution_breaker::ToolExecutionLeaseId::new("lease-scope-1").unwrap();
+    let lease_id = ToolExecutionLeaseId::new("lease-scope-1").unwrap();
     let lease = fresh_breaker
         .acquire_lease(lease_id, tool.as_str())
         .unwrap();
@@ -400,13 +403,13 @@ fn gate_enforces_scope_unless_cedar_policy_on_registered_resource_scopes() {
         .register_derived_lease(deriv.clone(), lease)
         .unwrap();
     let err = restored_gate
-        .commit_derived_effect_on_resource(
-            &deriv,
-            &human,
-            &tool,
-            &ext_sibling,
-            &ToolIfcContext::clean_trusted(),
-        )
+        .commit_derived_effect_on_resource(DerivedEffectCommitRequest {
+            derivation_id: &deriv,
+            actor: &human,
+            tool: &tool,
+            resource: &ext_sibling,
+            ifc: &ToolIfcContext::clean_trusted(),
+        })
         .expect_err("restored MGV1 v2 must still deny un-declassified external-scope commit");
     assert!(matches!(
         err,
@@ -414,7 +417,13 @@ fn gate_enforces_scope_unless_cedar_policy_on_registered_resource_scopes() {
             if policy_id.as_str() == "marlin.ascent.forbid.scope.external-unless-declassified"
     ));
     restored_gate
-        .commit_derived_effect_on_resource(&deriv, &human, &tool, &ext_sibling, &declass_ifc)
+        .commit_derived_effect_on_resource(DerivedEffectCommitRequest {
+            derivation_id: &deriv,
+            actor: &human,
+            tool: &tool,
+            resource: &ext_sibling,
+            ifc: &declass_ifc,
+        })
         .expect("declassified derived effect commit should succeed after MGV1 v2 restore");
 
     // 5. Legacy `MGV1` v1 checkpoint (schema_version = 1, no resource_scopes tail) still decodes cleanly!

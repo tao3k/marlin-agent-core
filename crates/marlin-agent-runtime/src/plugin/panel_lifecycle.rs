@@ -253,33 +253,67 @@ impl PanelPluginHost {
         if settings_toml.len() > MAX_PANEL_SETTINGS_BYTES {
             return Err(PluginDenial::CapacityExceeded);
         }
-        let verified = self
-            .releases
-            .get(plugin_id)
-            .ok_or(PluginDenial::MissingRelease)?;
-        let contrib: &PanelContribution = verified
-            .contribution(contribution_id)
-            .ok_or(PluginDenial::UnregisteredWorkflow)?;
-
-        let granted_caps = self.grants.get(&(project_id.clone(), plugin_id.clone()));
-        for required in &contrib.requires {
-            let is_granted = granted_caps.is_some_and(|set| set.contains(required));
-            if !is_granted {
-                return Err(PluginDenial::MissingCapability(required.clone()));
-            }
-        }
-
+        let (bundle_digest, panel_spec) =
+            self.validate_panel_enable_grants(&project_id, plugin_id, contribution_id)?;
         let key = (
             project_id.clone(),
             plugin_id.clone(),
             contribution_id.clone(),
         );
-        if let Some(prev_id) = self.active_by_key.get(&key).cloned()
+        self.close_active_panel_for_key(&key);
+        let (activation_id, record) = self.build_panel_activation_record(
+            &project_id,
+            plugin_id,
+            contribution_id,
+            bundle_digest,
+            &panel_spec,
+            settings_toml,
+        );
+        self.prune_closed_activations_if_needed();
+        self.active_by_key.insert(key, activation_id.clone());
+        self.activations.insert(activation_id, record.clone());
+        Ok(record)
+    }
+
+    fn validate_panel_enable_grants(
+        &self,
+        project_id: &PanelProjectId,
+        plugin_id: &PluginId,
+        contribution_id: &ContributionId,
+    ) -> Result<(BundleDigest, PanelContribution), PluginDenial> {
+        let verified = self
+            .releases
+            .get(plugin_id)
+            .ok_or(PluginDenial::MissingRelease)?;
+        let contrib = verified
+            .contribution(contribution_id)
+            .ok_or(PluginDenial::UnregisteredWorkflow)?;
+        let granted_caps = self.grants.get(&(project_id.clone(), plugin_id.clone()));
+        for required in &contrib.requires {
+            if !granted_caps.is_some_and(|set| set.contains(required)) {
+                return Err(PluginDenial::MissingCapability(required.clone()));
+            }
+        }
+        Ok((verified.digest(), contrib.clone()))
+    }
+
+    fn close_active_panel_for_key(&mut self, key: &(PanelProjectId, PluginId, ContributionId)) {
+        if let Some(prev_id) = self.active_by_key.get(key).cloned()
             && let Some(prev) = self.activations.get_mut(&prev_id)
         {
             prev.closed = true;
         }
+    }
 
+    fn build_panel_activation_record(
+        &mut self,
+        project_id: &PanelProjectId,
+        plugin_id: &PluginId,
+        contribution_id: &ContributionId,
+        bundle_digest: BundleDigest,
+        contrib: &PanelContribution,
+        settings_toml: &[u8],
+    ) -> (PanelActivationId, PanelActivationRecord) {
         self.next_generation = self.next_generation.saturating_add(1);
         let active_gen = self.next_generation;
         let activation_id = PanelActivationId::new(format!(
@@ -288,26 +322,22 @@ impl PanelPluginHost {
             plugin_id.as_str(),
             contribution_id.as_str()
         ));
-        let settings_digest = sha256_bytes(settings_toml);
         let record = PanelActivationRecord {
             activation_id: activation_id.as_str().to_owned(),
             project_id: project_id.as_str().to_owned(),
             plugin_id: plugin_id.clone(),
             contribution_id: contribution_id.clone(),
-            bundle_digest: verified.digest(),
+            bundle_digest,
             generation: active_gen,
             runtime: contrib.panel.runtime,
             slot_id: contrib.panel.slot_id.clone(),
             declared_actions: contrib.panel.declared_actions.iter().cloned().collect(),
             read_scopes: contrib.panel.read_scopes.iter().cloned().collect(),
-            settings_digest,
+            settings_digest: sha256_bytes(settings_toml),
             closed: false,
             actions: Vec::new(),
         };
-        self.prune_closed_activations_if_needed();
-        self.active_by_key.insert(key, activation_id.clone());
-        self.activations.insert(activation_id, record.clone());
-        Ok(record)
+        (activation_id, record)
     }
 
     /// Atomically disable and close an activation generation so subsequent
@@ -493,11 +523,7 @@ impl PanelPluginHost {
         }
     }
 
-    fn close_revoked_activations(
-        &mut self,
-        project_id: &PanelProjectId,
-        plugin_id: &PluginId,
-    ) {
+    fn close_revoked_activations(&mut self, project_id: &PanelProjectId, plugin_id: &PluginId) {
         let Some(verified) = self.releases.get(plugin_id) else {
             return;
         };

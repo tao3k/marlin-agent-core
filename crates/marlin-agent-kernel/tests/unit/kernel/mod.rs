@@ -6,6 +6,8 @@ mod adapters;
 mod c_abi;
 mod controller;
 mod driver;
+#[path = "../inline/governance_admission.rs"]
+mod governance_admission;
 mod loop_machine;
 mod loop_program_execution;
 mod loop_program_handoff;

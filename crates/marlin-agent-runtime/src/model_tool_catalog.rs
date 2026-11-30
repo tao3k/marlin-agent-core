@@ -21,7 +21,8 @@ use tracing::Instrument;
 
 use crate::{
     ModelToolDeclaration, ModelToolGovernance, RuntimeContext, ShellToolHandler, ToolCapabilityId,
-    ToolRuntime, observability::{RUNTIME_KIND_TOOL, TARGET_RUNTIME_SPAN},
+    ToolRuntime,
+    observability::{RUNTIME_KIND_TOOL, TARGET_RUNTIME_SPAN},
 };
 use std::path::PathBuf;
 
@@ -225,60 +226,65 @@ impl ToolCapabilityRegistry {
     }
 }
 
-/// Computes a canonical SHA-256 digest (`sha256:<64 hex>`) binding a tool's
-/// name, description, and JSON parameter schema (B11 anti-rug-pull pin).
-pub fn schema_digest_for_definition(definition: &ModelToolDefinition) -> String {
-    fn feed_canonical_json(ctx: &mut Sha256Context, value: &serde_json::Value) {
-        match value {
-            serde_json::Value::Null => ctx.update(b"null"),
-            serde_json::Value::Bool(b) => ctx.update(if *b { b"true" } else { b"false" }),
-            serde_json::Value::Number(n) => ctx.update(n.to_string().as_bytes()),
-            serde_json::Value::String(s) => {
-                ctx.update(b"s:");
-                ctx.update(&(s.len() as u64).to_be_bytes());
-                ctx.update(s.as_bytes());
+fn feed_canonical_json(ctx: &mut Sha256Context, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Null => ctx.update(b"null"),
+        serde_json::Value::Bool(b) => ctx.update(if *b { b"true" } else { b"false" }),
+        serde_json::Value::Number(n) => ctx.update(n.to_string().as_bytes()),
+        serde_json::Value::String(s) => {
+            ctx.update(b"s:");
+            ctx.update(&(s.len() as u64).to_be_bytes());
+            ctx.update(s.as_bytes());
+        }
+        serde_json::Value::Array(items) => {
+            ctx.update(b"[");
+            for item in items {
+                feed_canonical_json(ctx, item);
+                ctx.update(b",");
             }
-            serde_json::Value::Array(items) => {
-                ctx.update(b"[");
-                for item in items {
-                    feed_canonical_json(ctx, item);
-                    ctx.update(b",");
-                }
-                ctx.update(b"]");
+            ctx.update(b"]");
+        }
+        serde_json::Value::Object(map) => {
+            ctx.update(b"{");
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for key in keys {
+                ctx.update(b"k:");
+                ctx.update(&(key.len() as u64).to_be_bytes());
+                ctx.update(key.as_bytes());
+                ctx.update(b"=");
+                feed_canonical_json(ctx, &map[key]);
+                ctx.update(b";");
             }
-            serde_json::Value::Object(map) => {
-                ctx.update(b"{");
-                let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-                keys.sort_unstable();
-                for key in keys {
-                    ctx.update(b"k:");
-                    ctx.update(&(key.len() as u64).to_be_bytes());
-                    ctx.update(key.as_bytes());
-                    ctx.update(b"=");
-                    feed_canonical_json(ctx, &map[key]);
-                    ctx.update(b";");
-                }
-                ctx.update(b"}");
-            }
+            ctx.update(b"}");
         }
     }
+}
 
-    let mut ctx = Sha256Context::new(&SHA256);
-    ctx.update(b"marlin-tool-schema-v1\0");
-    ctx.update(&(definition.name.as_str().len() as u64).to_be_bytes());
-    ctx.update(definition.name.as_str().as_bytes());
+fn feed_length_prefixed_field(ctx: &mut Sha256Context, value: &str) {
+    ctx.update(&(value.len() as u64).to_be_bytes());
+    ctx.update(value.as_bytes());
     ctx.update(b"\0");
-    ctx.update(&(definition.description.len() as u64).to_be_bytes());
-    ctx.update(definition.description.as_bytes());
-    ctx.update(b"\0");
-    feed_canonical_json(&mut ctx, &definition.parameters);
-    let digest = ctx.finish();
-    let mut out = String::with_capacity(7 + 64);
+}
+
+fn format_sha256_digest(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(7 + digest.len() * 2);
     out.push_str("sha256:");
-    for byte in digest.as_ref() {
+    for byte in digest {
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
+}
+
+/// Computes a canonical SHA-256 digest (`sha256:<64 hex>`) binding a tool's
+/// name, description, and JSON parameter schema (B11 anti-rug-pull pin).
+pub fn schema_digest_for_definition(definition: &ModelToolDefinition) -> String {
+    let mut ctx = Sha256Context::new(&SHA256);
+    ctx.update(b"marlin-tool-schema-v1\0");
+    feed_length_prefixed_field(&mut ctx, definition.name.as_str());
+    feed_length_prefixed_field(&mut ctx, &definition.description);
+    feed_canonical_json(&mut ctx, &definition.parameters);
+    format_sha256_digest(ctx.finish().as_ref())
 }
 
 impl ModelToolCatalog {
@@ -482,12 +488,9 @@ impl ModelToolOffer {
             None => self.entries.is_empty(),
             Some(tools) => {
                 tools.len() == self.entries.len()
-                    && tools
-                        .iter()
-                        .zip(&self.entries)
-                        .all(|(tool, entry)| {
-                            tool == &entry.definition && self.verify_pinned_schema(tool).is_ok()
-                        })
+                    && tools.iter().zip(&self.entries).all(|(tool, entry)| {
+                        tool == &entry.definition && self.verify_pinned_schema(tool).is_ok()
+                    })
             }
         }
     }

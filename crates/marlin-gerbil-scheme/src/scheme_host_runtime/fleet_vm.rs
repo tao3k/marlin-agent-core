@@ -6,24 +6,22 @@
 
 use std::{
     env,
-    sync::{
-        Arc,
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
 use crate::{
-    AtomicEffectAbiError, FleetAuditCapsuleProjection, GovernancePolicyVectorProjection,
-    GovernancePolicyVectorRequest, SchemeAtomicEffect,
-    SchemeAtomicReceipt, SchemeFleetDispatchStep, SchemeFleetLinkedDriver,
-    SchemeFleetLinkedExports, SchemeFleetQuiescentSummary, encode_scheme_atomic_receipt_vector,
+    AtomicEffectAbiError, FleetAuditCapsuleProjection, FleetAutoArchiveMode, FleetDispatchRequest,
+    FleetTaskId, GovernancePolicyVectorProjection, GovernancePolicyVectorRequest,
+    SchemeAtomicEffect, SchemeAtomicReceipt, SchemeCasGetEffect, SchemeFleetDispatchStep,
+    SchemeFleetLinkedDriver, SchemeFleetLinkedExports, SchemeFleetQuiescentSummary,
+    encode_scheme_atomic_receipt_vector,
 };
 #[cfg(not(feature = "external-program"))]
-use crate::SchemeFleetSessionDriver;
-use gerbil_scheme::{CollectionKind, GerbilRuntime};
+use crate::{FleetSessionOpenRequest, SchemeFleetSessionDriver};
 #[cfg(not(feature = "external-program"))]
 use gerbil_scheme::RootedSchemeObject;
+use gerbil_scheme::{CollectionKind, GerbilRuntime};
 use marlin_agent_app_server::{OpenAiCompatibleHttpClient, OpenAiHttpConfig};
 
 #[cfg(unix)]
@@ -157,14 +155,29 @@ impl<'vm> HostFleetDriver<'vm> {
         receipts: &[SchemeAtomicReceipt],
         auto_archive: bool,
     ) -> Result<SchemeFleetDispatchStep, AtomicEffectAbiError> {
+        let task_id_owned = task_id.map(FleetTaskId::from);
+        let request = FleetDispatchRequest {
+            action_sym,
+            task_id: task_id_owned.as_ref(),
+            arg,
+            receipts,
+            auto_archive: if auto_archive {
+                FleetAutoArchiveMode::Enabled
+            } else {
+                FleetAutoArchiveMode::Disabled
+            },
+        };
         match self {
             #[cfg(not(feature = "external-program"))]
-            Self::Dynamic(d) => d.dispatch(action_sym, task_id, arg, receipts, auto_archive),
-            Self::Linked(d) => d.dispatch(action_sym, task_id, arg, receipts, auto_archive),
+            Self::Dynamic(d) => d.dispatch(request),
+            Self::Linked(d) => d.dispatch(request),
         }
     }
 
-    pub(super) fn checkpoint(&mut self, cas_key: &str) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
+    pub(super) fn checkpoint(
+        &mut self,
+        cas_key: &str,
+    ) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
         match self {
             #[cfg(not(feature = "external-program"))]
             Self::Dynamic(d) => d.checkpoint(cas_key),
@@ -182,18 +195,25 @@ impl<'vm> HostFleetDriver<'vm> {
     where
         F: FnMut(Vec<SchemeAtomicEffect>) -> Result<Vec<SchemeAtomicReceipt>, AtomicEffectAbiError>,
     {
+        let archive_mode = if auto_archive {
+            FleetAutoArchiveMode::Enabled
+        } else {
+            FleetAutoArchiveMode::Disabled
+        };
         match self {
             #[cfg(not(feature = "external-program"))]
             Self::Dynamic(d) => {
-                d.pump_until_quiescent(initial_receipts, auto_archive, max_rounds, execute_batch)
+                d.pump_until_quiescent(initial_receipts, archive_mode, max_rounds, execute_batch)
             }
             Self::Linked(d) => {
-                d.pump_until_quiescent(initial_receipts, auto_archive, max_rounds, execute_batch)
+                d.pump_until_quiescent(initial_receipts, archive_mode, max_rounds, execute_batch)
             }
         }
     }
 
-    pub(super) fn audit_capsule(&self) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {
+    pub(super) fn audit_capsule(
+        &self,
+    ) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {
         match self {
             #[cfg(not(feature = "external-program"))]
             Self::Dynamic(d) => d.audit_capsule(),
@@ -218,7 +238,9 @@ pub(super) fn execute_effects_on_tokio(
         .map_err(|_| AtomicEffectAbiError("tokio atomic effect worker dropped reply".to_owned()))
 }
 
-pub(super) fn assert_non_authorizing_capsule(capsule: &FleetAuditCapsuleProjection) -> Result<(), String> {
+pub(super) fn assert_non_authorizing_capsule(
+    capsule: &FleetAuditCapsuleProjection,
+) -> Result<(), String> {
     if capsule.favored_path_collapsed || capsule.authenticates_evidence || capsule.authorizes_effect
     {
         return Err(format!(
@@ -236,10 +258,10 @@ pub(super) fn bootstrap_scheme_fleet<'vm>(
 ) -> Result<(HostFleetDriver<'vm>, FleetBootReport), String> {
     let probe = execute_effects_on_tokio(
         effect_tx,
-        vec![SchemeAtomicEffect::CasGet {
+        vec![SchemeAtomicEffect::CasGet(SchemeCasGetEffect {
             effect_id: "scheme-host-boot-probe".to_owned(),
             key: checkpoint_key.to_owned(),
-        }],
+        })],
     )
     .map_err(|err| format!("boot cas probe: {err}"))?;
 
@@ -262,11 +284,13 @@ pub(super) fn bootstrap_scheme_fleet<'vm>(
                     HostFleetDriver::Dynamic(
                         SchemeFleetSessionDriver::open(
                             runtime,
-                            &procs.open_proc,
-                            procs.dispatch_proc,
-                            procs.audit_proc,
-                            restored_fleet,
-                            "L3",
+                            FleetSessionOpenRequest {
+                                open_proc: &procs.open_proc,
+                                dispatch_proc: procs.dispatch_proc,
+                                audit_proc: procs.audit_proc,
+                                fleet: restored_fleet,
+                                disclosure_level: "L3",
+                            },
                         )
                         .map_err(|err| format!("open restored fleet driver: {err}"))?,
                     )
@@ -331,11 +355,13 @@ pub(super) fn bootstrap_scheme_fleet<'vm>(
                     HostFleetDriver::Dynamic(
                         SchemeFleetSessionDriver::open(
                             runtime,
-                            &procs.open_proc,
-                            procs.dispatch_proc,
-                            procs.audit_proc,
-                            fleet,
-                            "L1",
+                            FleetSessionOpenRequest {
+                                open_proc: &procs.open_proc,
+                                dispatch_proc: procs.dispatch_proc,
+                                audit_proc: procs.audit_proc,
+                                fleet,
+                                disclosure_level: "L1",
+                            },
                         )
                         .map_err(|err| format!("open cold fleet driver: {err}"))?,
                     )
@@ -391,8 +417,8 @@ pub(super) fn bootstrap_scheme_fleet<'vm>(
     }
 }
 
-
-pub(super) fn parse_openai_http_client_from_env() -> Result<Option<Arc<OpenAiCompatibleHttpClient>>, String> {
+pub(super) fn parse_openai_http_client_from_env()
+-> Result<Option<Arc<OpenAiCompatibleHttpClient>>, String> {
     let Ok(raw_url) = env::var("MARLIN_SCHEME_LLM_BASE_URL") else {
         return Ok(None);
     };
@@ -421,4 +447,3 @@ pub(super) fn parse_openai_http_client_from_env() -> Result<Option<Arc<OpenAiCom
     })?;
     Ok(Some(Arc::new(client)))
 }
-

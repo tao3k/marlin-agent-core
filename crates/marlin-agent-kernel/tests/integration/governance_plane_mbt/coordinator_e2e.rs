@@ -103,13 +103,19 @@ async fn unified_backend_governance_coordinator_enforces_auto_trip_step_up_and_o
             thread_root_channel: ch_sec.clone(),
         })
         .expect_err("forged ingress must fail");
-    assert_eq!(forged_err, GovernancePlaneRejection::ForgedExternalIngressDenied);
+    assert_eq!(
+        forged_err,
+        GovernancePlaneRejection::ForgedExternalIngressDenied
+    );
     assert!(coord.execution_breaker().snapshot().unwrap().tripped);
 
     let (runtime, _events) = TokioAgentRuntime::new(4);
     let blocked = executor.execute(&runtime.context(), &handoff).await;
     assert_eq!(blocked.status, LoopProgramRuntimeSideEffectStatus::Failed);
-    assert!(!sentinel.exists(), "forged ingress auto-trip must block OS spawn");
+    assert!(
+        !sentinel.exists(),
+        "forged ingress auto-trip must block OS spawn"
+    );
 
     // 2. Neither AI agent nor human without RFC 9470 step-up can re-arm!
     assert!(matches!(
@@ -152,25 +158,25 @@ async fn unified_backend_governance_coordinator_enforces_auto_trip_step_up_and_o
 
     // Cross-tenant deputy rejected!
     assert!(matches!(
-        coord.authorize_governed_side_effect(
-            &tenant_ticket,
-            &tenant_b,
-            Some(&obo_ticket),
-            "tool-exec",
-            &ToolIfcContext::clean_trusted(),
-        ),
+        coord.authorize_governed_side_effect(marlin_agent_kernel::GovernedSideEffectRequest {
+            tenant_ticket: &tenant_ticket,
+            target_tenant: &tenant_b,
+            delegation_ticket: Some(&obo_ticket),
+            tool_label: "tool-exec".to_owned(),
+            ifc: &ToolIfcContext::clean_trusted(),
+        }),
         Err(GovernancePlaneRejection::CrossTenantDeputyDenied { .. })
     ));
 
     // Same-tenant still blocked by tainted chatroom without human gate approval!
     assert!(matches!(
-        coord.authorize_governed_side_effect(
-            &tenant_ticket,
-            &tenant_a,
-            None,
-            "tool-exec",
-            &ToolIfcContext::clean_trusted(),
-        ),
+        coord.authorize_governed_side_effect(marlin_agent_kernel::GovernedSideEffectRequest {
+            tenant_ticket: &tenant_ticket,
+            target_tenant: &tenant_a,
+            delegation_ticket: None,
+            tool_label: "tool-exec".to_owned(),
+            ifc: &ToolIfcContext::clean_trusted(),
+        }),
         Err(GovernancePlaneRejection::TaintedChatroomToolBypassDenied(_))
     ));
 
@@ -185,17 +191,20 @@ async fn unified_backend_governance_coordinator_enforces_auto_trip_step_up_and_o
         .unwrap();
 
     let commit_receipt = coord
-        .authorize_governed_side_effect(
-            &tenant_ticket,
-            &tenant_a,
-            Some(&obo_ticket),
-            "tool-exec",
-            &ToolIfcContext::clean_trusted(),
-        )
+        .authorize_governed_side_effect(marlin_agent_kernel::GovernedSideEffectRequest {
+            tenant_ticket: &tenant_ticket,
+            target_tenant: &tenant_a,
+            delegation_ticket: Some(&obo_ticket),
+            tool_label: "tool-exec".to_owned(),
+            ifc: &ToolIfcContext::clean_trusted(),
+        })
         .expect("governed side effect succeeds once tenant, OBO, human gate, and breaker all pass");
     assert_eq!(commit_receipt.trip_epoch.get(), 2);
 
     let ok = executor.execute(&runtime.context(), &handoff).await;
     assert_eq!(ok.status, LoopProgramRuntimeSideEffectStatus::Completed);
-    assert!(sentinel.exists(), "real OS process should succeed after step-up re-arm");
+    assert!(
+        sentinel.exists(),
+        "real OS process should succeed after step-up re-arm"
+    );
 }

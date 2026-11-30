@@ -14,14 +14,12 @@ pub use chatroom_sod::{
     ChatroomIngressGovernor, ChatroomIngressReceipt, DualControlSodLedger, ExternalIngressRequest,
     SodProposalRecord,
 };
-pub use coordinator::BackendSecurityGovernanceCoordinator;
+pub use coordinator::{BackendSecurityGovernanceCoordinator, GovernedSideEffectRequest};
 pub use delegated_authz::{
     DelegatedAgentAuthzLedger, DelegatedAgentTicket, DelegatedExecutionReceipt,
     PrivilegedHumanReceipt,
 };
-pub use multi_tenant::{
-    MultiTenantIsolationFence, TenantExecutionTicket, TenantOutboxEntry,
-};
+pub use multi_tenant::{MultiTenantIsolationFence, TenantExecutionTicket, TenantOutboxEntry};
 pub use types::{
     AuthorityEpoch, ChatroomGateStatus, DelegationScopeLevel, DelegationTicketId,
     GovernanceActorId, GovernanceChannelId, GovernanceGateId, GovernancePlaneRejection,

@@ -4,20 +4,51 @@
 
 //! Side-effect admission, Cedar evaluation, and durable checkpoint export/restore methods.
 
-use crate::execution_breaker::{
-    BreakerTripReason, ExecutionBreakerCommitReceipt, ToolIfcContext,
-};
+use crate::execution_breaker::{BreakerTripReason, ExecutionBreakerCommitReceipt, ToolIfcContext};
 use crate::governance_cedar::{
-    CedarEvaluationDecision, CedarEvaluationRequest, compile_cedar_policy,
+    CedarEvaluationDecision, CedarEvaluationRequest, CedarIfcClassification,
+    CedarSideEffectRequest, CompiledCedarPolicy, compile_cedar_policy,
     evaluate_compiled_cedar_policies,
 };
 use crate::{DerivationId, GovernedSubjectName};
 
 use super::checkpoint::GovernanceDurableCheckpoint;
-use super::gate::GovernanceAdmissionGate;
+use super::gate::{GateInner, GovernanceAdmissionGate};
 use super::types::{
     GOVERNANCE_DURABLE_CHECKPOINT_VERSION, GovernanceAdmissionError, GovernanceGateSnapshot,
 };
+
+/// Typed request to commit a causally derived side effect against a named resource.
+#[derive(Clone, Copy, Debug)]
+pub struct DerivedEffectCommitRequest<'a> {
+    pub derivation_id: &'a DerivationId,
+    pub actor: &'a GovernedSubjectName,
+    pub tool: &'a GovernedSubjectName,
+    pub resource: &'a GovernedSubjectName,
+    pub ifc: &'a ToolIfcContext,
+}
+
+/// Typed request to authorize an atomic side effect against a named resource.
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceSideEffectRequest<'a> {
+    pub derivation_id: Option<&'a DerivationId>,
+    pub actor: &'a GovernedSubjectName,
+    pub tool: &'a GovernedSubjectName,
+    pub resource: &'a GovernedSubjectName,
+    pub ifc: &'a ToolIfcContext,
+}
+
+fn classify_tool_ifc(ifc: &ToolIfcContext) -> CedarIfcClassification {
+    match (
+        ifc.tool_controlled_by_tainted_data,
+        ifc.declassification_approved,
+    ) {
+        (false, false) => CedarIfcClassification::Clean,
+        (false, true) => CedarIfcClassification::CleanDeclassified,
+        (true, false) => CedarIfcClassification::Tainted,
+        (true, true) => CedarIfcClassification::TaintedDeclassified,
+    }
+}
 
 impl GovernanceAdmissionGate {
     /// Commits a causally derived side effect ONLY IF:
@@ -35,51 +66,52 @@ impl GovernanceAdmissionGate {
         ifc: &ToolIfcContext,
     ) -> Result<ExecutionBreakerCommitReceipt, GovernanceAdmissionError> {
         let default_resource = GovernedSubjectName::new("workspace")?;
-        self.commit_derived_effect_on_resource(derivation_id, actor, tool, &default_resource, ifc)
+        self.commit_derived_effect_on_resource(DerivedEffectCommitRequest {
+            derivation_id,
+            actor,
+            tool,
+            resource: &default_resource,
+            ifc,
+        })
     }
 
     /// Resource-aware variant of `commit_derived_effect` enforcing compiled Cedar
     /// resource-scoped and `Marlin::Scope::"..."` `unless`-clause policies.
     pub fn commit_derived_effect_on_resource(
         &self,
-        derivation_id: &DerivationId,
-        actor: &GovernedSubjectName,
-        tool: &GovernedSubjectName,
-        resource: &GovernedSubjectName,
-        ifc: &ToolIfcContext,
+        request: DerivedEffectCommitRequest<'_>,
     ) -> Result<ExecutionBreakerCommitReceipt, GovernanceAdmissionError> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| GovernanceAdmissionError::LockPoisoned)?;
 
-        if guard.retracted_derivations.contains(derivation_id) {
+        if guard.retracted_derivations.contains(request.derivation_id) {
             return Err(GovernanceAdmissionError::DerivationRetractedDenied(
-                derivation_id.clone(),
+                request.derivation_id.clone(),
             ));
         }
 
-        if guard.fenced_actors.contains(actor) {
+        if guard.fenced_actors.contains(request.actor) {
             return Err(GovernanceAdmissionError::AscentFencedActorDenied(
-                actor.clone(),
+                request.actor.clone(),
             ));
         }
 
-        if guard.blocked_tools.contains(tool) {
+        if guard.blocked_tools.contains(request.tool) {
             return Err(GovernanceAdmissionError::AscentBlockedToolDenied(
-                tool.clone(),
+                request.tool.clone(),
             ));
         }
 
         // Evaluate compiled Scheme-synthesized Cedar policies under strict forbid-overrides-permit.
-        let mut cedar_req = CedarEvaluationRequest::for_side_effect(
-            actor,
-            tool,
-            resource,
-            ifc.tool_controlled_by_tainted_data,
-            ifc.declassification_approved,
-        );
-        if let Some(scope) = guard.resource_scopes.get(resource) {
+        let mut cedar_req = CedarEvaluationRequest::for_side_effect(CedarSideEffectRequest {
+            actor: request.actor,
+            tool: request.tool,
+            resource: request.resource,
+            ifc: classify_tool_ifc(request.ifc),
+        });
+        if let Some(scope) = guard.resource_scopes.get(request.resource) {
             cedar_req = cedar_req.with_resource_scope(scope.clone());
         }
         if let CedarEvaluationDecision::Deny { matching_forbids } =
@@ -87,18 +119,18 @@ impl GovernanceAdmissionGate {
         {
             return Err(GovernanceAdmissionError::CedarForbidDenied {
                 policy_id: matching_forbids[0].clone(),
-                subject: resource.clone(),
+                subject: request.resource.clone(),
             });
         }
 
-        let Some(lease) = guard.active_derivations.get(derivation_id).cloned() else {
+        let Some(lease) = guard.active_derivations.get(request.derivation_id).cloned() else {
             return Err(GovernanceAdmissionError::DerivationNotRegistered(
-                derivation_id.clone(),
+                request.derivation_id.clone(),
             ));
         };
 
-        let receipt = self.breaker.commit_effect_with_ifc(&lease, ifc)?;
-        guard.active_derivations.remove(derivation_id);
+        let receipt = self.breaker.commit_effect_with_ifc(&lease, request.ifc)?;
+        guard.active_derivations.remove(request.derivation_id);
         Ok(receipt)
     }
 
@@ -130,25 +162,27 @@ impl GovernanceAdmissionGate {
         ifc: &ToolIfcContext,
     ) -> Result<ExecutionBreakerCommitReceipt, GovernanceAdmissionError> {
         let default_resource = GovernedSubjectName::new("workspace")?;
-        self.authorize_side_effect_on_resource(derivation_id, actor, tool, &default_resource, ifc)
+        self.authorize_side_effect_on_resource(ResourceSideEffectRequest {
+            derivation_id,
+            actor,
+            tool,
+            resource: &default_resource,
+            ifc,
+        })
     }
 
     /// Resource-aware variant of `authorize_side_effect` enforcing compiled Cedar resource-scoped
     /// `forbid` policies (such as ASCENT 5-scope exfiltration rules on `Marlin::Resource::"<target>"`).
     pub fn authorize_side_effect_on_resource(
         &self,
-        derivation_id: Option<&DerivationId>,
-        actor: &GovernedSubjectName,
-        tool: &GovernedSubjectName,
-        resource: &GovernedSubjectName,
-        ifc: &ToolIfcContext,
+        request: ResourceSideEffectRequest<'_>,
     ) -> Result<ExecutionBreakerCommitReceipt, GovernanceAdmissionError> {
         let guard = self
             .inner
             .lock()
             .map_err(|_| GovernanceAdmissionError::LockPoisoned)?;
 
-        if let Some(did) = derivation_id
+        if let Some(did) = request.derivation_id
             && guard.retracted_derivations.contains(did)
         {
             return Err(GovernanceAdmissionError::DerivationRetractedDenied(
@@ -156,26 +190,25 @@ impl GovernanceAdmissionGate {
             ));
         }
 
-        if guard.fenced_actors.contains(actor) {
+        if guard.fenced_actors.contains(request.actor) {
             return Err(GovernanceAdmissionError::AscentFencedActorDenied(
-                actor.clone(),
+                request.actor.clone(),
             ));
         }
 
-        if guard.blocked_tools.contains(tool) {
+        if guard.blocked_tools.contains(request.tool) {
             return Err(GovernanceAdmissionError::AscentBlockedToolDenied(
-                tool.clone(),
+                request.tool.clone(),
             ));
         }
 
-        let mut cedar_req = CedarEvaluationRequest::for_side_effect(
-            actor,
-            tool,
-            resource,
-            ifc.tool_controlled_by_tainted_data,
-            ifc.declassification_approved,
-        );
-        if let Some(scope) = guard.resource_scopes.get(resource) {
+        let mut cedar_req = CedarEvaluationRequest::for_side_effect(CedarSideEffectRequest {
+            actor: request.actor,
+            tool: request.tool,
+            resource: request.resource,
+            ifc: classify_tool_ifc(request.ifc),
+        });
+        if let Some(scope) = guard.resource_scopes.get(request.resource) {
             cedar_req = cedar_req.with_resource_scope(scope.clone());
         }
         if let CedarEvaluationDecision::Deny { matching_forbids } =
@@ -183,12 +216,14 @@ impl GovernanceAdmissionGate {
         {
             return Err(GovernanceAdmissionError::CedarForbidDenied {
                 policy_id: matching_forbids[0].clone(),
-                subject: resource.clone(),
+                subject: request.resource.clone(),
             });
         }
         drop(guard);
 
-        Ok(self.breaker.authorize_side_effect(tool.as_str(), ifc)?)
+        Ok(self
+            .breaker
+            .authorize_side_effect(request.tool.as_str(), request.ifc)?)
     }
 
     pub fn is_derivation_retracted(&self, derivation_id: &DerivationId) -> bool {
@@ -244,6 +279,90 @@ impl GovernanceAdmissionGate {
         Ok(self.export_durable_checkpoint()?.to_canonical_bytes())
     }
 
+    fn decode_and_compile_checkpoint(
+        &self,
+        bytes: &[u8],
+    ) -> Result<(GovernanceDurableCheckpoint, Vec<CompiledCedarPolicy>), GovernanceAdmissionError>
+    {
+        let cp = match GovernanceDurableCheckpoint::from_canonical_bytes(bytes) {
+            Ok(cp) => cp,
+            Err(err) => {
+                let _ = self.trip_corrupt_checkpoint_fail_closed(&err.to_string());
+                return Err(err);
+            }
+        };
+        let compiled_cedar = match cp
+            .cedar_policies
+            .iter()
+            .map(compile_cedar_policy)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(compiled) => compiled,
+            Err(err) => {
+                let detail = err.to_string();
+                let _ = self.trip_corrupt_checkpoint_fail_closed(&detail);
+                return Err(GovernanceAdmissionError::CorruptDurableCheckpoint(detail));
+            }
+        };
+        Ok((cp, compiled_cedar))
+    }
+
+    fn apply_restored_checkpoint(
+        &self,
+        guard: &mut GateInner,
+        cp: GovernanceDurableCheckpoint,
+        compiled_cedar: Vec<CompiledCedarPolicy>,
+    ) -> Result<(), GovernanceAdmissionError> {
+        if cp.min_revocation_epoch < guard.min_revocation_epoch {
+            return Err(GovernanceAdmissionError::StaleProofEpoch {
+                supplied: cp.min_revocation_epoch,
+                current_floor: guard.min_revocation_epoch,
+            });
+        }
+        if cp.min_revocation_epoch == guard.min_revocation_epoch
+            && cp.policy_revision < guard.policy_revision
+        {
+            return Err(GovernanceAdmissionError::ProofEnvelopeRejected(vec![
+                format!(
+                    "stale-checkpoint-policy-revision:{}<{}",
+                    cp.policy_revision, guard.policy_revision
+                ),
+            ]));
+        }
+
+        // Hold `self.inner` across `self.breaker.restore_durable_state` (canonical lock order
+        // `inner -> breaker`) so no concurrent trip/sync can race through a lock gap.
+        self.breaker.restore_durable_state(
+            cp.breaker_tripped,
+            cp.breaker_trip_epoch,
+            cp.breaker_budget_used,
+            cp.breaker_last_trip_reason.clone(),
+        )?;
+
+        let same_proof_epoch = cp.min_revocation_epoch == guard.min_revocation_epoch;
+        guard.active_derivations.clear();
+        guard.min_revocation_epoch = cp.min_revocation_epoch;
+        guard.policy_revision = cp.policy_revision;
+        guard.last_admitted = cp.last_admitted;
+        guard.assessment_digest = cp.assessment_digest;
+        guard.taint_proof_digest = cp.taint_proof_digest;
+        guard.fixpoint_proof_digest = cp.fixpoint_proof_digest;
+        guard.temporal_proof_digest = cp.temporal_proof_digest;
+        guard.invalidation_digest = cp.invalidation_digest;
+        guard.rejection_reasons = cp.rejection_reasons;
+        guard.fenced_actors = cp.fenced_actors.into_iter().collect();
+        guard.blocked_tools = cp.blocked_tools.into_iter().collect();
+        if same_proof_epoch {
+            guard.retracted_derivations.extend(cp.retracted_conclusions);
+        } else {
+            guard.retracted_derivations = cp.retracted_conclusions.into_iter().collect();
+        }
+        guard.cedar_policies = cp.cedar_policies;
+        guard.compiled_cedar_policies = compiled_cedar;
+        guard.resource_scopes = cp.resource_scopes;
+        Ok(())
+    }
+
     /// Restores durable persisted governance state across an OS process restart.
     ///
     /// Anti-Restart-Reset & Tamper Fail-Closed invariants:
@@ -258,82 +377,14 @@ impl GovernanceAdmissionGate {
         &self,
         bytes: &[u8],
     ) -> Result<GovernanceGateSnapshot, GovernanceAdmissionError> {
-        let cp = match GovernanceDurableCheckpoint::from_canonical_bytes(bytes) {
-            Ok(cp) => cp,
-            Err(err) => {
-                let _ = self.trip_corrupt_checkpoint_fail_closed(&err.to_string());
-                return Err(err);
-            }
-        };
-
-        let compiled_cedar = match cp
-            .cedar_policies
-            .iter()
-            .map(compile_cedar_policy)
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(compiled) => compiled,
-            Err(err) => {
-                let detail = err.to_string();
-                let _ = self.trip_corrupt_checkpoint_fail_closed(&detail);
-                return Err(GovernanceAdmissionError::CorruptDurableCheckpoint(detail));
-            }
-        };
-
+        let (cp, compiled_cedar) = self.decode_and_compile_checkpoint(bytes)?;
         {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| GovernanceAdmissionError::LockPoisoned)?;
-            if cp.min_revocation_epoch < guard.min_revocation_epoch {
-                return Err(GovernanceAdmissionError::StaleProofEpoch {
-                    supplied: cp.min_revocation_epoch,
-                    current_floor: guard.min_revocation_epoch,
-                });
-            }
-            if cp.min_revocation_epoch == guard.min_revocation_epoch
-                && cp.policy_revision < guard.policy_revision
-            {
-                return Err(GovernanceAdmissionError::ProofEnvelopeRejected(vec![
-                    format!(
-                        "stale-checkpoint-policy-revision:{}<{}",
-                        cp.policy_revision, guard.policy_revision
-                    ),
-                ]));
-            }
-
-            // Hold `self.inner` across `self.breaker.restore_durable_state` (canonical lock order
-            // `inner -> breaker`) so no concurrent trip/sync can race through a lock gap.
-            self.breaker.restore_durable_state(
-                cp.breaker_tripped,
-                cp.breaker_trip_epoch,
-                cp.breaker_budget_used,
-                cp.breaker_last_trip_reason.clone(),
-            )?;
-
-            let same_proof_epoch = cp.min_revocation_epoch == guard.min_revocation_epoch;
-            guard.active_derivations.clear();
-            guard.min_revocation_epoch = cp.min_revocation_epoch;
-            guard.policy_revision = cp.policy_revision;
-            guard.last_admitted = cp.last_admitted;
-            guard.assessment_digest = cp.assessment_digest;
-            guard.taint_proof_digest = cp.taint_proof_digest;
-            guard.fixpoint_proof_digest = cp.fixpoint_proof_digest;
-            guard.temporal_proof_digest = cp.temporal_proof_digest;
-            guard.invalidation_digest = cp.invalidation_digest;
-            guard.rejection_reasons = cp.rejection_reasons;
-            guard.fenced_actors = cp.fenced_actors.into_iter().collect();
-            guard.blocked_tools = cp.blocked_tools.into_iter().collect();
-            if same_proof_epoch {
-                guard.retracted_derivations.extend(cp.retracted_conclusions);
-            } else {
-                guard.retracted_derivations = cp.retracted_conclusions.into_iter().collect();
-            }
-            guard.cedar_policies = cp.cedar_policies;
-            guard.compiled_cedar_policies = compiled_cedar;
-            guard.resource_scopes = cp.resource_scopes;
+            self.apply_restored_checkpoint(&mut guard, cp, compiled_cedar)?;
         }
-
         self.snapshot()
     }
 

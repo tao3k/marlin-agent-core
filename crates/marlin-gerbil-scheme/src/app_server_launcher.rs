@@ -59,8 +59,9 @@ fn run_scheme_vm_plane(scheme_dir: &Path, host: MyGoBridgeHost) -> Result<(), St
         .ok_or_else(|| "marlin-app-server: scheme dir path is not valid UTF-8".to_owned())?;
 
     let t0 = Instant::now();
-    let runtime = GerbilRuntime::initialize()
-        .map_err(|err| format!("marlin-app-server: failed to initialize embedded Gerbil VM: {err}"))?;
+    let runtime = GerbilRuntime::initialize().map_err(|err| {
+        format!("marlin-app-server: failed to initialize embedded Gerbil VM: {err}")
+    })?;
     let _ = runtime.set_package_resolution_progress(PackageResolutionProgress::Quiet);
 
     let mut phase1_counts = (0usize, 0usize, 0usize, 0usize);
@@ -144,8 +145,32 @@ fn run_scheme_vm_plane(scheme_dir: &Path, host: MyGoBridgeHost) -> Result<(), St
     Ok(())
 }
 
+/// Error returned when launching or running the dynamic `marlin-app-server` host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppServerLaunchError(pub String);
+
+impl std::fmt::Display for AppServerLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AppServerLaunchError {}
+
+impl From<String> for AppServerLaunchError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<std::io::Error> for AppServerLaunchError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 /// Runs the dynamic embedded-VM `marlin-app-server` binary.
-pub fn run_dynamic_app_server() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_dynamic_app_server() -> Result<(), AppServerLaunchError> {
     let scheme_dir = resolve_scheme_dir().map_err(|err| format!("marlin-app-server: {err}"))?;
     configure_gerbil_loadpath_before_threads(&scheme_dir);
 
@@ -153,10 +178,9 @@ pub fn run_dynamic_app_server() -> Result<(), Box<dyn std::error::Error>> {
     let server_thread = std::thread::Builder::new()
         .name("marlin-grpc-server".to_owned())
         .spawn(move || -> Result<(), String> {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| format!("tokio runtime: {e}"))?;
+            let rt =
+                marlin_agent_app_server::TokioAgentRuntime::build_multi_thread_tokio_runtime(None)
+                    .map_err(|e| format!("tokio runtime: {e}"))?;
             let res = rt
                 .block_on(marlin_agent_app_server::mygo_host::run_cli_with_host_ready(
                     None,
@@ -172,12 +196,14 @@ pub fn run_dynamic_app_server() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(host) = ready_rx.recv()
         && let Err(err) = run_scheme_vm_plane(&scheme_dir, host)
     {
-        return Err(err.into());
+        return Err(AppServerLaunchError(err));
     }
 
     match server_thread.join() {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(err)) => Err(err.into()),
-        Err(_) => Err("marlin-grpc-server thread panicked".into()),
+        Ok(Err(err)) => Err(AppServerLaunchError(err)),
+        Err(_) => Err(AppServerLaunchError(
+            "marlin-grpc-server thread panicked".to_owned(),
+        )),
     }
 }

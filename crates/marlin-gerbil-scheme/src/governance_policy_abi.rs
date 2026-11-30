@@ -11,13 +11,16 @@
 
 use std::fmt;
 
-use gerbil_scheme::{CollectionKind, GerbilRuntime, RootedSchemeObject, SchemeScalar};
 #[cfg(feature = "external-program")]
 use gerbil_scheme::RootedSchemeCollection;
+use gerbil_scheme::{CollectionKind, GerbilRuntime, RootedSchemeObject, SchemeScalar};
 
+/// Supported schema version for the governance admission C-ABI vector protocol.
 pub const MARLIN_GOVERNANCE_ADMISSION_SCHEMA_VERSION: u32 = 1;
+/// Scheme entrypoint symbol exporting governance proof-vector projection.
 pub const MARLIN_GOVERNANCE_PROJECT_SYMBOL: &str = "marlin-governance-project-vector";
 
+/// Error returned when encoding or decoding governance C-ABI vectors fails.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GovernancePolicyAbiError(pub String);
 
@@ -305,8 +308,21 @@ struct RawGovernancePolicyVec(
 );
 
 /// Decodes a 14-slot rooted Gambit heap governance proof vector with fail-closed arity & version validation.
-#[cfg(not(feature = "external-program"))]
 pub fn decode_governance_policy_vector(
+    object: RootedSchemeObject<'_>,
+) -> Result<GovernancePolicyVectorProjection, GovernancePolicyAbiError> {
+    #[cfg(not(feature = "external-program"))]
+    {
+        decode_governance_policy_vector_dynamic(object)
+    }
+    #[cfg(feature = "external-program")]
+    {
+        decode_governance_policy_vector_external(object)
+    }
+}
+
+#[cfg(not(feature = "external-program"))]
+fn decode_governance_policy_vector_dynamic(
     object: RootedSchemeObject<'_>,
 ) -> Result<GovernancePolicyVectorProjection, GovernancePolicyAbiError> {
     let raw: RawGovernancePolicyVec = crate::scheme_types::project_rooted_scheme_object(object)
@@ -335,9 +351,8 @@ pub fn decode_governance_policy_vector(
     })
 }
 
-/// Decodes a 14-slot rooted Gambit heap governance proof vector with fail-closed arity & version validation.
 #[cfg(feature = "external-program")]
-pub fn decode_governance_policy_vector(
+fn decode_governance_policy_vector_external(
     object: RootedSchemeObject<'_>,
 ) -> Result<GovernancePolicyVectorProjection, GovernancePolicyAbiError> {
     let vec = object

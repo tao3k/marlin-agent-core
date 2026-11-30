@@ -193,7 +193,13 @@ where
     /// - `!force_refresh` + stale entry -> immediate return + coalesced background
     ///   `spawn_blocking` refresh when a Tokio runtime is active.
     /// - Cache miss or `force_refresh` -> executes `fg_loader` synchronously and caches.
-    pub fn get_or_load_sync<Fg, Bg>(&self, key: K, force_refresh: bool, fg_loader: Fg, bg_loader: Bg) -> V
+    pub fn get_or_load_sync<Fg, Bg>(
+        &self,
+        key: K,
+        force_refresh: bool,
+        fg_loader: Fg,
+        bg_loader: Bg,
+    ) -> V
     where
         Fg: FnOnce() -> V,
         Bg: FnOnce(K) -> V + Send + 'static,
@@ -347,6 +353,16 @@ pub struct SchemeCommandResult {
     pub target_path: Option<String>,
 }
 
+/// Typed command request dispatched across [`SchemeBridgeBackend::dispatch_command`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SchemeBridgeCommandRequest<'a> {
+    pub namespace: &'a str,
+    pub action: &'a str,
+    pub arg: Option<&'a str>,
+    pub extra: &'a str,
+    pub payload: &'a str,
+}
+
 /// Resident single-threaded Gerbil Scheme VM backend plugged once into
 /// `BridgeRegistry`. Every Scheme-owned package (`org`, `markdown`, `doc`,
 /// `emacs`, `roam`, and any future Scheme module registered in `scheme/ui-bridge`)
@@ -364,7 +380,9 @@ pub trait SchemeBridgeBackend: Send + Sync {
         arg: Option<&str>,
         payload: &str,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static>,
+        Box<
+            dyn std::future::Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static,
+        >,
     >;
 
     /// Invokes `marlin-scheme-bridge-command(#(namespace action arg extra payload))`
@@ -372,17 +390,12 @@ pub trait SchemeBridgeBackend: Send + Sync {
     /// Emacs kill-ring/mark-ring/jumper/hooks, etc.).
     fn dispatch_command(
         &self,
-        namespace: &str,
-        action: &str,
-        arg: Option<&str>,
-        extra: &str,
-        payload: &str,
+        request: SchemeBridgeCommandRequest<'_>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<SchemeCommandResult, String>> + Send + 'static>,
     > {
-        let ns = namespace.to_owned();
-        let act = action.to_owned();
-        let _ = (arg, extra, payload);
+        let ns = request.namespace.to_owned();
+        let act = request.action.to_owned();
         Box::pin(async move {
             Ok(SchemeCommandResult {
                 ok: false,
@@ -393,7 +406,6 @@ pub trait SchemeBridgeBackend: Send + Sync {
         })
     }
 }
-
 
 /// Unified `PackageBridge` serving Scheme-projected Major/Minor/Polymode &
 /// Consult virtual-source registry records under the `modes:*` namespace.
@@ -555,7 +567,10 @@ impl BridgeRegistry {
 
     /// Parses `<namespace>:<verb>[@<arg>]` and dispatches to the matching
     /// registered `PackageBridge`. Returns `None` when no bridge owns the prefix.
-    pub async fn dispatch_query(&self, raw_query: &str) -> Option<Result<Vec<GraphRecordView>, String>> {
+    pub async fn dispatch_query(
+        &self,
+        raw_query: &str,
+    ) -> Option<Result<Vec<GraphRecordView>, String>> {
         let trimmed = raw_query.trim();
         let (ns_raw, rest) = trimmed.split_once(':')?;
         let ns = ns_raw.trim().to_ascii_lowercase();
@@ -586,12 +601,7 @@ impl BridgeRegistry {
             return Ok(None);
         };
         let ns = ns_raw.trim().to_ascii_lowercase();
-        let Some(bridge) = self
-            .bridges
-            .read()
-            .ok()
-            .and_then(|m| m.get(&ns).cloned())
-        else {
+        let Some(bridge) = self.bridges.read().ok().and_then(|m| m.get(&ns).cloned()) else {
             return Ok(None);
         };
         self.metrics
@@ -604,4 +614,3 @@ impl BridgeRegistry {
             .map_err(|err| (owner, err))
     }
 }
-

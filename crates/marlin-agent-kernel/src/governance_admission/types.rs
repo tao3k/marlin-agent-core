@@ -8,8 +8,11 @@ use std::{error::Error, fmt};
 
 use crate::execution_breaker::{BreakerRejectionReason, ExecutionBreakerSnapshot};
 
+/// Supported schema version for rooted Scheme governance proof envelopes.
 pub const GOVERNANCE_ADMISSION_SCHEMA_VERSION: u32 = 1;
+/// Four-byte magic prefix identifying canonical governance durable checkpoint bytes.
 pub const GOVERNANCE_DURABLE_CHECKPOINT_MAGIC: &[u8; 4] = b"MGV1";
+/// Binary format version for canonical governance durable checkpoint encoding.
 pub const GOVERNANCE_DURABLE_CHECKPOINT_VERSION: u32 = 2;
 pub(super) const MAX_ACTIVE_DERIVATIONS: usize = 4096;
 
@@ -144,6 +147,7 @@ pub struct GovernanceGateSnapshot {
     pub cedar_policies: Vec<SynthesizedCedarPolicy>,
 }
 
+/// Fail-closed rejection returned by `GovernanceAdmissionGate` operations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GovernanceAdmissionError {
     InvalidIdentifier(&'static str),

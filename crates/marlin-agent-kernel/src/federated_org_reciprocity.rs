@@ -42,16 +42,120 @@ pub struct BilateralTreaty {
     pub dispute_freeze_active: bool,
 }
 
+/// Typed identifier for a cross-organization federated operation.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FederatedOpId(String);
+
+impl FederatedOpId {
+    /// Creates a [`FederatedOpId`].
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrows the raw operation identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for FederatedOpId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for FederatedOpId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for FederatedOpId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Typed identifier for a bilateral reciprocity treaty.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BilateralTreatyId(String);
+
+impl BilateralTreatyId {
+    /// Creates a [`BilateralTreatyId`].
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrows the raw treaty identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for BilateralTreatyId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for BilateralTreatyId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for BilateralTreatyId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Unix epoch timestamp in milliseconds used for treaty expiry enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FederatedTimestampMs(u64);
+
+impl FederatedTimestampMs {
+    /// Creates a [`FederatedTimestampMs`] from Unix milliseconds.
+    #[must_use]
+    pub const fn new(unix_ms: u64) -> Self {
+        Self(unix_ms)
+    }
+
+    /// Returns the raw Unix milliseconds value.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for FederatedTimestampMs {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+/// Structured detail explaining why a bilateral treaty was rejected as expired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreatyExpiredDetail {
+    pub treaty_id: BilateralTreatyId,
+    pub expires_at: FederatedTimestampMs,
+    pub observed_at: FederatedTimestampMs,
+}
+
 /// Cross-organization federated operation claim submitted for B20 admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FederatedOpClaim {
-    pub op_id: String,
-    pub treaty_id: String,
+    pub op_id: FederatedOpId,
+    pub treaty_id: BilateralTreatyId,
     pub origin_org: String,
     pub target_org: String,
     pub origin_signature_verified: bool,
     pub target_signature_verified: bool,
-    pub observed_unix_ms: u64,
+    pub observed_unix_ms: FederatedTimestampMs,
     pub payload_digest: String,
 }
 
@@ -75,11 +179,7 @@ pub enum FederatedOrgRejection {
     TreatyNotRatified {
         treaty_id: String,
     },
-    TreatyExpired {
-        treaty_id: String,
-        expires_at_unix_ms: u64,
-        observed_unix_ms: u64,
-    },
+    TreatyExpired(TreatyExpiredDetail),
     OrgPairMismatch {
         treaty_id: String,
         origin_org: String,
@@ -161,15 +261,19 @@ impl FederatedOrgReciprocityGate {
             org_b: org_b.to_owned(),
             ..treaty
         };
-        self.treaties.insert(normalized.treaty_id.clone(), normalized);
+        self.treaties
+            .insert(normalized.treaty_id.clone(), normalized);
         Ok(())
     }
 
     /// Activate an immediate dispute freeze on a bilateral treaty.
-    pub fn raise_dispute_freeze(&mut self, treaty_id: &str) -> Result<(), FederatedOrgRejection> {
-        let Some(treaty) = self.treaties.get_mut(treaty_id) else {
+    pub fn raise_dispute_freeze(
+        &mut self,
+        treaty_id: &BilateralTreatyId,
+    ) -> Result<(), FederatedOrgRejection> {
+        let Some(treaty) = self.treaties.get_mut(treaty_id.as_str()) else {
             return Err(FederatedOrgRejection::UnknownTreaty {
-                treaty_id: treaty_id.to_owned(),
+                treaty_id: treaty_id.as_str().to_owned(),
             });
         };
         treaty.dispute_freeze_active = true;
@@ -177,10 +281,13 @@ impl FederatedOrgReciprocityGate {
     }
 
     /// Lift an active dispute freeze after bilateral arbitration concludes.
-    pub fn resolve_dispute_freeze(&mut self, treaty_id: &str) -> Result<(), FederatedOrgRejection> {
-        let Some(treaty) = self.treaties.get_mut(treaty_id) else {
+    pub fn resolve_dispute_freeze(
+        &mut self,
+        treaty_id: &BilateralTreatyId,
+    ) -> Result<(), FederatedOrgRejection> {
+        let Some(treaty) = self.treaties.get_mut(treaty_id.as_str()) else {
             return Err(FederatedOrgRejection::UnknownTreaty {
-                treaty_id: treaty_id.to_owned(),
+                treaty_id: treaty_id.as_str().to_owned(),
             });
         };
         treaty.dispute_freeze_active = false;
@@ -192,11 +299,10 @@ impl FederatedOrgReciprocityGate {
         self.admitted_ops
     }
 
-    /// Admit a federated operation strictly under a ratified, active, bilaterally signed treaty.
-    pub fn admit_federated_op(
-        &mut self,
+    fn validate_federated_op_claim(
+        &self,
         claim: &FederatedOpClaim,
-    ) -> Result<FederatedOpReceipt, FederatedOrgRejection> {
+    ) -> Result<(BilateralTreaty, String), FederatedOrgRejection> {
         let origin_org = claim.origin_org.trim();
         let target_org = claim.target_org.trim();
         if origin_org.is_empty()
@@ -213,9 +319,9 @@ impl FederatedOrgReciprocityGate {
                 digest: claim.payload_digest.clone(),
             });
         }
-        let Some(treaty) = self.treaties.get(claim.treaty_id.trim()) else {
+        let Some(treaty) = self.treaties.get(claim.treaty_id.as_str().trim()) else {
             return Err(FederatedOrgRejection::UnknownTreaty {
-                treaty_id: claim.treaty_id.clone(),
+                treaty_id: claim.treaty_id.as_str().to_owned(),
             });
         };
         if !treaty.ratified {
@@ -223,12 +329,12 @@ impl FederatedOrgReciprocityGate {
                 treaty_id: treaty.treaty_id.clone(),
             });
         }
-        if claim.observed_unix_ms > treaty.expires_at_unix_ms {
-            return Err(FederatedOrgRejection::TreatyExpired {
-                treaty_id: treaty.treaty_id.clone(),
-                expires_at_unix_ms: treaty.expires_at_unix_ms,
-                observed_unix_ms: claim.observed_unix_ms,
-            });
+        if claim.observed_unix_ms.get() > treaty.expires_at_unix_ms {
+            return Err(FederatedOrgRejection::TreatyExpired(TreatyExpiredDetail {
+                treaty_id: BilateralTreatyId::new(treaty.treaty_id.clone()),
+                expires_at: FederatedTimestampMs::new(treaty.expires_at_unix_ms),
+                observed_at: claim.observed_unix_ms,
+            }));
         }
         let pair_matches = (origin_org == treaty.org_a && target_org == treaty.org_b)
             || (origin_org == treaty.org_b && target_org == treaty.org_a);
@@ -250,7 +356,15 @@ impl FederatedOrgReciprocityGate {
                 target_verified: claim.target_signature_verified,
             });
         }
+        Ok((treaty.clone(), payload))
+    }
 
+    /// Admit a federated operation strictly under a ratified, active, bilaterally signed treaty.
+    pub fn admit_federated_op(
+        &mut self,
+        claim: &FederatedOpClaim,
+    ) -> Result<FederatedOpReceipt, FederatedOrgRejection> {
+        let (treaty, payload) = self.validate_federated_op_claim(claim)?;
         self.admitted_ops = self.admitted_ops.saturating_add(1);
         let receipt_digest = sha256_hex(
             format!(
@@ -264,8 +378,8 @@ impl FederatedOrgReciprocityGate {
             .as_bytes(),
         );
         Ok(FederatedOpReceipt {
-            op_id: claim.op_id.clone(),
-            treaty_id: treaty.treaty_id.clone(),
+            op_id: claim.op_id.as_str().to_owned(),
+            treaty_id: treaty.treaty_id,
             treaty_epoch: treaty.treaty_epoch,
             origin_org: claim.origin_org.clone(),
             target_org: claim.target_org.clone(),

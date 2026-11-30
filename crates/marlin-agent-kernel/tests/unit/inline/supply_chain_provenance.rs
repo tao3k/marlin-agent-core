@@ -4,7 +4,10 @@
 
 //! Unit tests for `supply_chain_provenance`.
 
-use super::{SupplyChainBuildClaim, SupplyChainDependencySpec, SupplyChainProvenanceGate, SupplyChainRejection};
+use super::{
+    SupplyChainBuildClaim, SupplyChainBuilderId, SupplyChainDependencySpec,
+    SupplyChainProvenanceGate, SupplyChainRejection, SupplyChainReleaseId,
+};
 
 fn sample_digest(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
@@ -18,7 +21,7 @@ fn clean_gate_and_claim() -> (SupplyChainProvenanceGate, SupplyChainBuildClaim) 
         .expect("pin ring");
 
     let claim = SupplyChainBuildClaim {
-        release_id: "rel-2026.11.27".to_owned(),
+        release_id: SupplyChainReleaseId::new("rel-2026.11.27"),
         artifact_digest: sample_digest('f'),
         dependencies: vec![
             SupplyChainDependencySpec {
@@ -34,9 +37,9 @@ fn clean_gate_and_claim() -> (SupplyChainProvenanceGate, SupplyChainBuildClaim) 
         ],
         hermetic_sandbox: true,
         network_access_during_build: false,
-        builder_a_id: "builder-eu-nix-01".to_owned(),
+        builder_a_id: SupplyChainBuilderId::new("builder-eu-nix-01"),
         builder_a_digest: sample_digest('f'),
-        builder_b_id: "builder-us-nix-02".to_owned(),
+        builder_b_id: SupplyChainBuilderId::new("builder-us-nix-02"),
         builder_b_digest: sample_digest('f'),
     };
     (gate, claim)

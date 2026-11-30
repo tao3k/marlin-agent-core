@@ -14,15 +14,17 @@ pub use codec::{
     encode_scheme_atomic_receipt_vector,
 };
 pub use drivers::{
-    SchemeFleetDispatchStep, SchemeFleetLinkedDriver, SchemeFleetLinkedExports,
-    SchemeFleetQuiescentSummary, SchemeFleetSessionDriver,
+    FleetDispatchRequest, FleetSessionOpenRequest, SchemeFleetDispatchStep,
+    SchemeFleetLinkedDriver, SchemeFleetLinkedExports, SchemeFleetQuiescentSummary,
+    SchemeFleetSessionDriver,
 };
 pub use types::{
-    AtomicEffectAbiError, FleetAuditCapsuleProjection, MARLIN_GRAPH_ENGINE_ATOMIC_FLEET_ABI_ID,
-    MARLIN_GRAPH_ENGINE_ATOMIC_FLEET_ABI_VERSION,
+    AtomicEffectAbiError, FleetAuditCapsuleProjection, FleetAutoArchiveMode, FleetTaskId,
+    MARLIN_GRAPH_ENGINE_ATOMIC_FLEET_ABI_ID, MARLIN_GRAPH_ENGINE_ATOMIC_FLEET_ABI_VERSION,
     MARLIN_GRAPH_ENGINE_FLEET_CONTROLLER_AUDIT_CAPSULE_SYMBOL,
     MARLIN_GRAPH_ENGINE_FLEET_CONTROLLER_DISPATCH_SYMBOL,
     MARLIN_GRAPH_ENGINE_FLEET_CONTROLLER_OPEN_SYMBOL, MARLIN_GRAPH_ENGINE_STEP_DRIVER_SYMBOL,
     MARLIN_GRAPH_ENGINE_STEP_FLEET_SYMBOL, SchemeAtomicEffect, SchemeAtomicReceipt,
-    marlin_graph_engine_atomic_fleet_abi_contract, marlin_graph_engine_atomic_fleet_readiness_plan,
+    SchemeCasGetEffect, SchemeCasPutEffect, marlin_graph_engine_atomic_fleet_abi_contract,
+    marlin_graph_engine_atomic_fleet_readiness_plan,
 };

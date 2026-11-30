@@ -143,12 +143,9 @@ fn format_ascent_row_with_context(
     context_radius: Option<usize>,
 ) -> String {
     let mut block = format!("- {}\n", row.display);
-    let (Some(idx), Some(radius), Some(path), Some(line)) = (
-        index,
-        context_radius,
-        row.path.as_deref(),
-        row.line,
-    ) else {
+    let (Some(idx), Some(radius), Some(path), Some(line)) =
+        (index, context_radius, row.path.as_deref(), row.line)
+    else {
         return block;
     };
     let ctx_lines = idx.live_file_context(path, line, radius);
@@ -208,10 +205,8 @@ fn append_ram_witness_fallback(
                     format!("{}:{line}", h.path)
                 })
                 .collect();
-            let scope_arg = scope_prefix.map_or_else(
-                String::new,
-                |p| format!(" path-prefix: \"{p}\""),
-            );
+            let scope_arg =
+                scope_prefix.map_or_else(String::new, |p| format!(" path-prefix: \"{p}\""));
             let _ = writeln!(
                 rendered_text,
                 "l0_ram_witness: {} file(s) matched \"{tok}\" in RAM ({})\nnext_query: (brute-search \"{tok}\"{scope_arg} limit: 24)",
@@ -535,20 +530,14 @@ fn row_is_test_like(row: &SearchDslStructuredRow) -> bool {
 }
 
 fn prioritize_prod_rows(rows: &[SearchDslStructuredRow]) -> Vec<&SearchDslStructuredRow> {
-    let mut prod = Vec::with_capacity(rows.len());
-    let mut tests = Vec::new();
-    for row in rows {
-        if row_is_test_like(row) {
-            tests.push(row);
-        } else {
-            prod.push(row);
-        }
-    }
+    let (mut prod, tests): (Vec<_>, Vec<_>) = rows.iter().partition(|row| !row_is_test_like(row));
     prod.extend(tests);
     prod
 }
 
-fn top_prod_prefix_and_file<'a>(rows: &[&'a SearchDslStructuredRow]) -> (Option<String>, Option<&'a str>) {
+fn top_prod_prefix_and_file<'a>(
+    rows: &[&'a SearchDslStructuredRow],
+) -> (Option<String>, Option<&'a str>) {
     let mut prefix_counts: HashMap<String, usize> = HashMap::new();
     let mut file_counts: HashMap<&'a str, usize> = HashMap::new();
     for row in rows {
@@ -616,17 +605,19 @@ pub(super) fn render_ascent_search_text(inputs: AscentRenderInputs<'_>) -> Strin
 
     let header_reserve = 512usize;
     let footer_reserve = 160usize;
-    let body_budget = ctx.output_limit.saturating_sub(header_reserve + footer_reserve);
+    let body_budget = ctx
+        .output_limit
+        .saturating_sub(header_reserve + footer_reserve);
 
     let grouped_collision_mode = is_collision_row_shape(rows) && explicit_context.is_none();
     let grouped_impact_mode =
         !grouped_collision_mode && is_impact_row_shape(rows) && explicit_context.is_none();
-    let ordered_rows: Vec<&SearchDslStructuredRow> = if grouped_collision_mode || grouped_impact_mode
-    {
-        rows.iter().collect()
-    } else {
-        prioritize_prod_rows(rows)
-    };
+    let ordered_rows: Vec<&SearchDslStructuredRow> =
+        if grouped_collision_mode || grouped_impact_mode {
+            rows.iter().collect()
+        } else {
+            prioritize_prod_rows(rows)
+        };
     let (body_lines, grouped_collisions_meta, impact_meta) = if grouped_collision_mode {
         let rendered = render_grouped_collision_lines(rows, ctx.index, body_budget);
         (

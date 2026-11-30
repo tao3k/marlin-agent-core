@@ -4,7 +4,11 @@
 
 //! Unit tests for `geo_residency_sovereignty`.
 
-use super::{CrossBorderPermit, GeoPlacementClaim, GeoResidencyRejection, GeoResidencySovereigntyGate};
+use super::{
+    CrossBorderPermit, CrossBorderPermitId, GeoPlacementClaim, GeoPlacementId,
+    GeoResidencyRejection, GeoResidencySovereigntyGate, GeoTenantId, GeoTimestampMs,
+    TransferAuthorityId,
+};
 
 fn hex64(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
@@ -25,12 +29,12 @@ fn base_gate() -> GeoResidencySovereigntyGate {
 fn b19_admits_intra_region_without_permit_and_permitted_cross_border() {
     let mut gate = base_gate();
     let local = GeoPlacementClaim {
-        placement_id: "pl-local".to_owned(),
-        tenant_id: "tenant-eu".to_owned(),
+        placement_id: GeoPlacementId::new("pl-local"),
+        tenant_id: GeoTenantId::new("tenant-eu"),
         source_region: "EU-DE".to_owned(),
         target_storage_region: "EU-DE".to_owned(),
         inference_region: "EU-DE".to_owned(),
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
         cross_border_permit: None,
     };
     let r_local = gate
@@ -39,19 +43,19 @@ fn b19_admits_intra_region_without_permit_and_permitted_cross_border() {
     assert!(!r_local.cross_border);
 
     let xborder = GeoPlacementClaim {
-        placement_id: "pl-xborder".to_owned(),
-        tenant_id: "tenant-eu".to_owned(),
+        placement_id: GeoPlacementId::new("pl-xborder"),
+        tenant_id: GeoTenantId::new("tenant-eu"),
         source_region: "EU-DE".to_owned(),
         target_storage_region: "EU-IE".to_owned(),
         inference_region: "EU-IE".to_owned(),
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
         cross_border_permit: Some(CrossBorderPermit {
-            permit_id: "perm-01".to_owned(),
-            authority_id: "eu-dpa-authority-1".to_owned(),
-            tenant_id: "tenant-eu".to_owned(),
+            permit_id: CrossBorderPermitId::new("perm-01"),
+            authority_id: TransferAuthorityId::new("eu-dpa-authority-1"),
+            tenant_id: GeoTenantId::new("tenant-eu"),
             from_region: "EU-DE".to_owned(),
             to_region: "EU-IE".to_owned(),
-            expires_at_unix_ms: 1_800_000_000_000,
+            expires_at_unix_ms: GeoTimestampMs::new(1_800_000_000_000),
             permit_digest: hex64('c'),
         }),
     };
@@ -66,12 +70,12 @@ fn b19_admits_intra_region_without_permit_and_permitted_cross_border() {
 fn b19_refuses_sanctioned_target_and_hidden_inference_escape() {
     let mut gate = base_gate();
     let sanctioned = GeoPlacementClaim {
-        placement_id: "pl-sanctioned".to_owned(),
-        tenant_id: "tenant-eu".to_owned(),
+        placement_id: GeoPlacementId::new("pl-sanctioned"),
+        tenant_id: GeoTenantId::new("tenant-eu"),
         source_region: "EU-DE".to_owned(),
         target_storage_region: "XX-SANCTIONED".to_owned(),
         inference_region: "EU-DE".to_owned(),
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
         cross_border_permit: None,
     };
     assert!(matches!(
@@ -80,12 +84,12 @@ fn b19_refuses_sanctioned_target_and_hidden_inference_escape() {
     ));
 
     let inf_escape = GeoPlacementClaim {
-        placement_id: "pl-escape".to_owned(),
-        tenant_id: "tenant-eu".to_owned(),
+        placement_id: GeoPlacementId::new("pl-escape"),
+        tenant_id: GeoTenantId::new("tenant-eu"),
         source_region: "EU-DE".to_owned(),
         target_storage_region: "EU-DE".to_owned(),
         inference_region: "US-EAST-1".to_owned(),
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
         cross_border_permit: None,
     };
     assert!(matches!(
@@ -98,12 +102,12 @@ fn b19_refuses_sanctioned_target_and_hidden_inference_escape() {
 fn b19_refuses_unpermitted_or_revoked_cross_border_transfer() {
     let mut gate = base_gate();
     let unpermitted = GeoPlacementClaim {
-        placement_id: "pl-no-perm".to_owned(),
-        tenant_id: "tenant-eu".to_owned(),
+        placement_id: GeoPlacementId::new("pl-no-perm"),
+        tenant_id: GeoTenantId::new("tenant-eu"),
         source_region: "EU-DE".to_owned(),
         target_storage_region: "EU-IE".to_owned(),
         inference_region: "EU-IE".to_owned(),
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
         cross_border_permit: None,
     };
     assert!(matches!(
@@ -114,12 +118,12 @@ fn b19_refuses_unpermitted_or_revoked_cross_border_transfer() {
     gate.revoke_authority("eu-dpa-authority-1");
     let revoked = GeoPlacementClaim {
         cross_border_permit: Some(CrossBorderPermit {
-            permit_id: "perm-02".to_owned(),
-            authority_id: "eu-dpa-authority-1".to_owned(),
-            tenant_id: "tenant-eu".to_owned(),
+            permit_id: CrossBorderPermitId::new("perm-02"),
+            authority_id: TransferAuthorityId::new("eu-dpa-authority-1"),
+            tenant_id: GeoTenantId::new("tenant-eu"),
             from_region: "EU-DE".to_owned(),
             to_region: "EU-IE".to_owned(),
-            expires_at_unix_ms: 1_800_000_000_000,
+            expires_at_unix_ms: GeoTimestampMs::new(1_800_000_000_000),
             permit_digest: hex64('d'),
         }),
         ..unpermitted

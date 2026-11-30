@@ -70,15 +70,17 @@ impl SchemeBridgeBackend for RecordingSchemeBackend {
 
     fn dispatch_command(
         &self,
-        _namespace: &str,
-        _action: &str,
-        _arg: Option<&str>,
-        _extra: &str,
-        payload: &str,
+        request: marlin_agent_app_server::mygo_host::bridge_framework::SchemeBridgeCommandRequest<
+            '_,
+        >,
     ) -> Pin<Box<dyn Future<Output = Result<SchemeCommandResult, String>> + Send + 'static>> {
         let payloads = Arc::clone(&self.captured_payloads);
-        let captured = payload.to_owned();
-        let next = self.next_command_result.lock().expect("lock result").clone();
+        let captured = request.payload.to_owned();
+        let next = self
+            .next_command_result
+            .lock()
+            .expect("lock result")
+            .clone();
         Box::pin(async move {
             payloads.lock().expect("lock payloads").push(captured);
             Ok(next)
@@ -144,7 +146,11 @@ async fn sm42_scheme_bridge_confines_reads_commands_and_org_bundles() {
         std::os::unix::fs::symlink(&outside, &link_dir).expect("symlink dir");
 
         let sym_query = bridge
-            .query("outline", Some("escape_link.org"), "org:outline@escape_link.org")
+            .query(
+                "outline",
+                Some("escape_link.org"),
+                "org:outline@escape_link.org",
+            )
             .await;
         assert!(
             sym_query.is_err(),
@@ -206,7 +212,10 @@ async fn sm42_scheme_bridge_atomic_write_refuses_precheck_mkdir_symlink_and_boun
     //    any directory is created outside workspace_root!
     let escaped_dir = tmp.path().join("outside_pwned");
     let res = bridge.execute_command("org.capture test").await;
-    assert!(res.is_err(), "SM42: write outside workspace must fail closed");
+    assert!(
+        res.is_err(),
+        "SM42: write outside workspace must fail closed"
+    );
     assert!(
         !escaped_dir.exists(),
         "SM42: write_workspace_file_atomic created escaped directory {} BEFORE workspace confinement check!",

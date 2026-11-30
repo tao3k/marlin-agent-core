@@ -50,5 +50,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         governance_project_vector: marlin_governance_project_vector,
     };
     // SAFETY: all 10 C-ABI exports belong to `runtime`'s statically linked program.
-    unsafe { run_linked_scheme_host(runtime, exports) }
+    unsafe { run_linked_scheme_host(runtime, exports)? };
+    Ok(())
 }

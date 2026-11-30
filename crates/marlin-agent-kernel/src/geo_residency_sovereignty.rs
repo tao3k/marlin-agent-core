@@ -36,27 +36,116 @@ fn norm_region(r: &str) -> String {
     r.trim().to_ascii_uppercase()
 }
 
+macro_rules! geo_id {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Constructs a new identifier value.
+            #[must_use]
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            /// Borrows the raw identifier string.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_owned())
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+geo_id!(
+    CrossBorderPermitId,
+    "Typed identifier for a signed cross-border transfer permit."
+);
+geo_id!(
+    TransferAuthorityId,
+    "Typed identifier for a sovereign transfer authority."
+);
+geo_id!(
+    GeoTenantId,
+    "Typed tenant identifier bound to a geo-residency claim or permit."
+);
+geo_id!(
+    GeoPlacementId,
+    "Typed identifier for a sovereign storage/inference placement claim."
+);
+
+/// Unix epoch timestamp in milliseconds used for cross-border permit expiry checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GeoTimestampMs(u64);
+
+impl GeoTimestampMs {
+    /// Creates a [`GeoTimestampMs`] from Unix milliseconds.
+    #[must_use]
+    pub const fn new(unix_ms: u64) -> Self {
+        Self(unix_ms)
+    }
+
+    /// Returns the raw Unix milliseconds value.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for GeoTimestampMs {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+/// Structured detail explaining why a cross-border permit was rejected as expired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredCrossBorderPermitDetail {
+    pub permit_id: CrossBorderPermitId,
+    pub expires_at: GeoTimestampMs,
+    pub observed_at: GeoTimestampMs,
+}
+
 /// Signed cross-border transfer permit required whenever data or inference crosses jurisdictions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossBorderPermit {
-    pub permit_id: String,
-    pub authority_id: String,
-    pub tenant_id: String,
+    pub permit_id: CrossBorderPermitId,
+    pub authority_id: TransferAuthorityId,
+    pub tenant_id: GeoTenantId,
     pub from_region: String,
     pub to_region: String,
-    pub expires_at_unix_ms: u64,
+    pub expires_at_unix_ms: GeoTimestampMs,
     pub permit_digest: String,
 }
 
 /// Placement & inference residency claim submitted for B19 admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeoPlacementClaim {
-    pub placement_id: String,
-    pub tenant_id: String,
+    pub placement_id: GeoPlacementId,
+    pub tenant_id: GeoTenantId,
     pub source_region: String,
     pub target_storage_region: String,
     pub inference_region: String,
-    pub observed_unix_ms: u64,
+    pub observed_unix_ms: GeoTimestampMs,
     pub cross_border_permit: Option<CrossBorderPermit>,
 }
 
@@ -85,11 +174,7 @@ pub enum GeoResidencyRejection {
     RevokedPermitOrAuthority {
         identifier: String,
     },
-    ExpiredCrossBorderPermit {
-        permit_id: String,
-        expires_at_unix_ms: u64,
-        observed_unix_ms: u64,
-    },
+    ExpiredCrossBorderPermit(ExpiredCrossBorderPermitDetail),
 }
 
 /// Deterministic admission receipt bound to regions, tenant, and optional permit digest.
@@ -152,15 +237,13 @@ impl GeoResidencySovereigntyGate {
         self.admitted_count
     }
 
-    /// Evaluate and admit a placement & inference claim fail-closed.
-    pub fn admit_placement(
-        &mut self,
+    fn validate_residency_regions(
+        &self,
         claim: &GeoPlacementClaim,
-    ) -> Result<GeoPlacementReceipt, GeoResidencyRejection> {
+    ) -> Result<(String, String, String), GeoResidencyRejection> {
         let source = norm_region(&claim.source_region);
         let target = norm_region(&claim.target_storage_region);
         let inference = norm_region(&claim.inference_region);
-
         if self.sanctioned_regions.contains(&target) {
             return Err(GeoResidencyRejection::SanctionedTargetRegion { region: target });
         }
@@ -173,74 +256,100 @@ impl GeoResidencySovereigntyGate {
         if !self.allowed_inference_regions.contains(&inference) {
             return Err(GeoResidencyRejection::InferenceRegionEscape { region: inference });
         }
+        Ok((source, target, inference))
+    }
 
+    fn validate_cross_border_permit(
+        &self,
+        claim: &GeoPlacementClaim,
+        source: &str,
+        target: &str,
+        inference: &str,
+    ) -> Result<String, GeoResidencyRejection> {
         let cross_border_storage = source != target;
         let cross_border_inference = source != inference;
-        let cross_border = cross_border_storage || cross_border_inference;
-        let permit_digest_str = if cross_border {
-            let destination = if cross_border_inference {
-                inference.clone()
-            } else {
-                target.clone()
-            };
-            let Some(permit) = claim.cross_border_permit.as_ref() else {
-                return Err(GeoResidencyRejection::MissingCrossBorderPermit {
-                    from_region: source,
-                    destination_region: destination,
-                });
-            };
-            if self.revoked_permits.contains(&permit.permit_id) {
-                return Err(GeoResidencyRejection::RevokedPermitOrAuthority {
-                    identifier: permit.permit_id.clone(),
-                });
-            }
-            if self.revoked_authorities.contains(&permit.authority_id) {
-                return Err(GeoResidencyRejection::RevokedPermitOrAuthority {
-                    identifier: permit.authority_id.clone(),
-                });
-            }
-            if !self.trusted_authorities.contains(&permit.authority_id) {
-                return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
-                    reason: format!("untrusted transfer authority '{}'", permit.authority_id),
-                });
-            }
-            if permit.tenant_id != claim.tenant_id {
-                return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
-                    reason: format!(
-                        "permit tenant '{}' does not match claim tenant '{}'",
-                        permit.tenant_id, claim.tenant_id
-                    ),
-                });
-            }
-            let p_from = norm_region(&permit.from_region);
-            let p_to = norm_region(&permit.to_region);
-            if p_from != source
-                || (cross_border_storage && p_to != target)
-                || (cross_border_inference && p_to != inference)
-            {
-                return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
-                    reason: format!(
-                        "permit corridor {p_from}->{p_to} does not cover {source}->({target},{inference})"
-                    ),
-                });
-            }
-            if claim.observed_unix_ms > permit.expires_at_unix_ms {
-                return Err(GeoResidencyRejection::ExpiredCrossBorderPermit {
-                    permit_id: permit.permit_id.clone(),
-                    expires_at_unix_ms: permit.expires_at_unix_ms,
-                    observed_unix_ms: claim.observed_unix_ms,
-                });
-            }
-            let digest = permit.permit_digest.to_ascii_lowercase();
-            if !is_valid_sha256_hex(&digest) {
-                return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
-                    reason: "permit digest must be 64-hex SHA-256".to_owned(),
-                });
-            }
-            digest
+        if !(cross_border_storage || cross_border_inference) {
+            return Ok("intra-region".to_owned());
+        }
+        let destination = if cross_border_inference {
+            inference.to_owned()
         } else {
-            "intra-region".to_owned()
+            target.to_owned()
         };
+        let Some(permit) = claim.cross_border_permit.as_ref() else {
+            return Err(GeoResidencyRejection::MissingCrossBorderPermit {
+                from_region: source.to_owned(),
+                destination_region: destination,
+            });
+        };
+        if self.revoked_permits.contains(permit.permit_id.as_str()) {
+            return Err(GeoResidencyRejection::RevokedPermitOrAuthority {
+                identifier: permit.permit_id.as_str().to_owned(),
+            });
+        }
+        if self
+            .revoked_authorities
+            .contains(permit.authority_id.as_str())
+        {
+            return Err(GeoResidencyRejection::RevokedPermitOrAuthority {
+                identifier: permit.authority_id.as_str().to_owned(),
+            });
+        }
+        if !self
+            .trusted_authorities
+            .contains(permit.authority_id.as_str())
+        {
+            return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
+                reason: format!("untrusted transfer authority '{}'", permit.authority_id),
+            });
+        }
+        if permit.tenant_id != claim.tenant_id {
+            return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
+                reason: format!(
+                    "permit tenant '{}' does not match claim tenant '{}'",
+                    permit.tenant_id, claim.tenant_id
+                ),
+            });
+        }
+        let p_from = norm_region(&permit.from_region);
+        let p_to = norm_region(&permit.to_region);
+        if p_from != source
+            || (cross_border_storage && p_to != target)
+            || (cross_border_inference && p_to != inference)
+        {
+            return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
+                reason: format!(
+                    "permit corridor {p_from}->{p_to} does not cover {source}->({target},{inference})"
+                ),
+            });
+        }
+        if claim.observed_unix_ms > permit.expires_at_unix_ms {
+            return Err(GeoResidencyRejection::ExpiredCrossBorderPermit(
+                ExpiredCrossBorderPermitDetail {
+                    permit_id: permit.permit_id.clone(),
+                    expires_at: permit.expires_at_unix_ms,
+                    observed_at: claim.observed_unix_ms,
+                },
+            ));
+        }
+        let digest = permit.permit_digest.to_ascii_lowercase();
+        if !is_valid_sha256_hex(&digest) {
+            return Err(GeoResidencyRejection::InvalidCrossBorderPermit {
+                reason: "permit digest must be 64-hex SHA-256".to_owned(),
+            });
+        }
+        Ok(digest)
+    }
+
+    /// Evaluate and admit a placement & inference claim fail-closed.
+    pub fn admit_placement(
+        &mut self,
+        claim: &GeoPlacementClaim,
+    ) -> Result<GeoPlacementReceipt, GeoResidencyRejection> {
+        let (source, target, inference) = self.validate_residency_regions(claim)?;
+        let cross_border = source != target || source != inference;
+        let permit_digest_str =
+            self.validate_cross_border_permit(claim, &source, &target, &inference)?;
 
         self.admitted_count = self.admitted_count.saturating_add(1);
         let receipt_digest = sha256_hex(
@@ -251,8 +360,8 @@ impl GeoResidencySovereigntyGate {
             .as_bytes(),
         );
         Ok(GeoPlacementReceipt {
-            placement_id: claim.placement_id.clone(),
-            tenant_id: claim.tenant_id.clone(),
+            placement_id: claim.placement_id.as_str().to_owned(),
+            tenant_id: claim.tenant_id.as_str().to_owned(),
             target_storage_region: target,
             inference_region: inference,
             cross_border,

@@ -516,3 +516,79 @@ async fn durable_checkpoint_round_trip_and_async_executor_preserve_epoch_and_det
     ));
     assert_eq!(restored.cursor(&task_id).unwrap().fencing_epoch.value(), 2);
 }
+
+#[test]
+fn sm21_concurrent_save_checkpoint_file_has_zero_tmp_collisions_and_zero_torn_reads() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = Arc::new(dir.path().join("task-actor-state.json"));
+    let registry = Arc::new(TaskActorRuntimeRegistry::new());
+    registry
+        .register_actor(
+            TaskActorId::new("actor-sm21-a").expect("id"),
+            "SM21 Initial Actor",
+            TaskActorScopeMode::Project,
+        )
+        .expect("register");
+    registry
+        .save_checkpoint_file(&path)
+        .expect("initial checkpoint save");
+
+    let done = Arc::new(AtomicBool::new(false));
+    let reader_path = Arc::clone(&path);
+    let reader_done = Arc::clone(&done);
+    let reader = std::thread::spawn(move || {
+        let mut reads = 0usize;
+        while !reader_done.load(Ordering::Acquire) {
+            let bytes =
+                std::fs::read(&*reader_path).expect("SM21 live checkpoint file must always exist");
+            let parsed = TaskActorRuntimeRegistry::from_snapshot_json_bytes(&bytes);
+            assert!(
+                parsed.is_ok(),
+                "SM21 torn/corrupt checkpoint read ({} bytes): {:?}",
+                bytes.len(),
+                parsed.err()
+            );
+            reads += 1;
+        }
+        reads
+    });
+
+    let mut writers = Vec::new();
+    for w in 0..8usize {
+        let p = Arc::clone(&path);
+        let reg = Arc::clone(&registry);
+        writers.push(std::thread::spawn(move || {
+            for iter in 0..30usize {
+                let res = reg.save_checkpoint_file(&p);
+                assert!(
+                    res.is_ok(),
+                    "SM21 shared-.tmp collision on writer {w} iter {iter}: {:?}",
+                    res.err()
+                );
+            }
+        }));
+    }
+
+    for handle in writers {
+        handle.join().expect("writer thread panicked");
+    }
+    done.store(true, Ordering::Release);
+    let reads = reader.join().expect("reader thread panicked");
+    assert!(reads > 0, "reader must observe live checkpoint reads");
+
+    let leftover_tmps: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "SM21 orphaned temp files remained: {leftover_tmps:?}"
+    );
+}

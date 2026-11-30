@@ -4,6 +4,8 @@
 
 //! Linked and interpreted Scheme `FleetWorkbenchController.` atomic effect pump drivers.
 
+use std::ops::ControlFlow;
+
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, RootedSchemeCollection, RootedSchemeObject, SchemeScalar,
 };
@@ -13,11 +15,30 @@ use super::codec::{
     encode_scheme_atomic_receipt_vector,
 };
 use super::types::{
-    AtomicEffectAbiError, FleetAuditCapsuleProjection, SchemeAtomicEffect, SchemeAtomicReceipt,
-    sym, txt, vec_obj,
+    AtomicEffectAbiError, FleetAuditCapsuleProjection, FleetAutoArchiveMode, FleetTaskId,
+    SchemeAtomicEffect, SchemeAtomicReceipt, sym, txt, vec_obj,
 };
 #[cfg(feature = "external-program")]
-use super::types::{read_bool, read_nonneg_usize, read_str, read_sym};
+use super::types::{read_nonneg_usize, read_str, read_sym};
+
+/// Typed configuration for opening a dynamic [`SchemeFleetSessionDriver`].
+pub struct FleetSessionOpenRequest<'vm, 'a> {
+    pub open_proc: &'a RootedSchemeObject<'vm>,
+    pub dispatch_proc: RootedSchemeObject<'vm>,
+    pub audit_proc: RootedSchemeObject<'vm>,
+    pub fleet: RootedSchemeObject<'vm>,
+    pub disclosure_level: &'a str,
+}
+
+/// Typed dispatch request for stepping a Scheme `FleetWorkbenchController.`.
+#[derive(Clone, Debug)]
+pub struct FleetDispatchRequest<'a> {
+    pub action_sym: &'a str,
+    pub task_id: Option<&'a FleetTaskId>,
+    pub arg: Option<&'a str>,
+    pub receipts: &'a [SchemeAtomicReceipt],
+    pub auto_archive: FleetAutoArchiveMode,
+}
 
 /// Decoded step output from one `FleetWorkbenchController.` dispatch call.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,23 +77,22 @@ pub struct SchemeFleetSessionDriver<'vm> {
 }
 
 impl<'vm> SchemeFleetSessionDriver<'vm> {
-    /// Opens a live `FleetWorkbenchController.` over `fleet` at `disclosure_level` (e.g. `"L1"`/`"L3"`).
+    /// Opens a live `FleetWorkbenchController.` over `request.fleet` at `request.disclosure_level`.
     pub fn open(
         runtime: &'vm GerbilRuntime,
-        open_proc: &RootedSchemeObject<'vm>,
-        dispatch_proc: RootedSchemeObject<'vm>,
-        audit_proc: RootedSchemeObject<'vm>,
-        fleet: RootedSchemeObject<'vm>,
-        disclosure_level: &str,
+        request: FleetSessionOpenRequest<'vm, '_>,
     ) -> Result<Self, AtomicEffectAbiError> {
-        let open_in = vec_obj(runtime, &[fleet, sym(runtime, disclosure_level)?])?;
+        let open_in = vec_obj(
+            runtime,
+            &[request.fleet, sym(runtime, request.disclosure_level)?],
+        )?;
         let controller = runtime
-            .call_rooted(open_proc, &open_in)
+            .call_rooted(request.open_proc, &open_in)
             .map_err(|e| AtomicEffectAbiError(format!("open fleet controller: {e}")))?;
         Ok(Self {
             runtime,
-            dispatch_proc,
-            audit_proc,
+            dispatch_proc: request.dispatch_proc,
+            audit_proc: request.audit_proc,
             state: FleetControllerRoot::Initial(controller),
         })
     }
@@ -96,53 +116,14 @@ impl<'vm> SchemeFleetSessionDriver<'vm> {
     /// and updates the rooted controller handle in place.
     pub fn dispatch(
         &mut self,
-        action_sym: &str,
-        task_id: Option<&str>,
-        arg: Option<&str>,
-        receipts: &[SchemeAtomicReceipt],
-        auto_archive: bool,
+        request: FleetDispatchRequest<'_>,
     ) -> Result<SchemeFleetDispatchStep, AtomicEffectAbiError> {
-        let rt = self.runtime;
-        let task_obj = match task_id {
-            Some(t) => txt(rt, t)?,
-            None => rt
-                .scalar_object(SchemeScalar::Boolean(false))
-                .map_err(|e| AtomicEffectAbiError(format!("alloc false: {e}")))?,
-        };
-        let arg_obj = match arg {
-            Some(a) => txt(rt, a)?,
-            None => rt
-                .scalar_object(SchemeScalar::Boolean(false))
-                .map_err(|e| AtomicEffectAbiError(format!("alloc false: {e}")))?,
-        };
-        let mut rcpt_objs = Vec::with_capacity(receipts.len());
-        for rcpt in receipts {
-            rcpt_objs.push(encode_scheme_atomic_receipt_vector(rt, rcpt)?);
-        }
-        let rcpts_vec = vec_obj(rt, &rcpt_objs)?;
-        let auto_obj = rt
-            .scalar_object(SchemeScalar::Boolean(auto_archive))
-            .map_err(|e| AtomicEffectAbiError(format!("alloc bool: {e}")))?;
-
-        let action_obj = sym(rt, action_sym)?;
-        let dispatch_in = self.with_controller(|ctrl| {
-            rt.collection_from_objects(
-                CollectionKind::Vector,
-                &[
-                    ctrl,
-                    &action_obj,
-                    &task_obj,
-                    &arg_obj,
-                    &rcpts_vec,
-                    &auto_obj,
-                ],
-            )
-            .map(|c| c.into_object())
-            .map_err(|e| AtomicEffectAbiError(format!("construct dispatch vector: {e}")))
-        })?;
-        let out = rt
+        let dispatch_in = self
+            .with_controller(|ctrl| encode_fleet_dispatch_vector(self.runtime, ctrl, &request))?;
+        let out = self
+            .runtime
             .call_rooted(&self.dispatch_proc, &dispatch_in)
-            .map_err(|e| AtomicEffectAbiError(format!("dispatch `{action_sym}`: {e}")))?
+            .map_err(|e| AtomicEffectAbiError(format!("dispatch `{}`: {e}", request.action_sym)))?
             .into_collection(CollectionKind::Vector)
             .map_err(|e| AtomicEffectAbiError(format!("dispatch output vector: {e}")))?;
         let step = decode_fleet_dispatch_output(&out)?;
@@ -165,10 +146,16 @@ impl<'vm> SchemeFleetSessionDriver<'vm> {
         &mut self,
         cas_key: &str,
     ) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
-        let step = self.dispatch("task-fleet-checkpoint", None, Some(cas_key), &[], false)?;
+        let step = self.dispatch(FleetDispatchRequest {
+            action_sym: "task-fleet-checkpoint",
+            task_id: None,
+            arg: Some(cas_key),
+            receipts: &[],
+            auto_archive: FleetAutoArchiveMode::Disabled,
+        })?;
         let mut effects = step.effects.into_iter();
         match (effects.next(), effects.next()) {
-            (Some(effect @ SchemeAtomicEffect::CasPut { .. }), None) => Ok(effect),
+            (Some(effect @ SchemeAtomicEffect::CasPut(_)), None) => Ok(effect),
             (Some(other), _) => Err(AtomicEffectAbiError(format!(
                 "expected single CasPut checkpoint effect, got {other:?}"
             ))),
@@ -185,7 +172,7 @@ impl<'vm> SchemeFleetSessionDriver<'vm> {
     pub fn pump_until_quiescent<F>(
         &mut self,
         initial_receipts: &[SchemeAtomicReceipt],
-        auto_archive: bool,
+        auto_archive: FleetAutoArchiveMode,
         max_rounds: usize,
         execute_batch: F,
     ) -> Result<SchemeFleetQuiescentSummary, AtomicEffectAbiError>
@@ -195,7 +182,15 @@ impl<'vm> SchemeFleetSessionDriver<'vm> {
         pump_fleet_rounds(
             initial_receipts,
             max_rounds,
-            |receipts| self.dispatch("task-fleet-step", None, None, receipts, auto_archive),
+            |receipts| {
+                self.dispatch(FleetDispatchRequest {
+                    action_sym: "task-fleet-step",
+                    task_id: None,
+                    arg: None,
+                    receipts,
+                    auto_archive,
+                })
+            },
             execute_batch,
         )
     }
@@ -417,55 +412,21 @@ impl<'vm> SchemeFleetLinkedDriver<'vm> {
     /// Dispatches one declarative TUI `scheme-action` via the linked `dispatch_vector` symbol.
     pub fn dispatch(
         &mut self,
-        action_sym: &str,
-        task_id: Option<&str>,
-        arg: Option<&str>,
-        receipts: &[SchemeAtomicReceipt],
-        auto_archive: bool,
+        request: FleetDispatchRequest<'_>,
     ) -> Result<SchemeFleetDispatchStep, AtomicEffectAbiError> {
-        let rt = self.runtime;
-        let dispatch_proc = unsafe { rt.bind_object_export(self.exports.dispatch_vector) }
-            .map_err(|e| AtomicEffectAbiError(format!("bind linked dispatch_vector: {e}")))?;
-        let task_obj = match task_id {
-            Some(t) => txt(rt, t)?,
-            None => rt
-                .scalar_object(SchemeScalar::Boolean(false))
-                .map_err(|e| AtomicEffectAbiError(format!("alloc false: {e}")))?,
-        };
-        let arg_obj = match arg {
-            Some(a) => txt(rt, a)?,
-            None => rt
-                .scalar_object(SchemeScalar::Boolean(false))
-                .map_err(|e| AtomicEffectAbiError(format!("alloc false: {e}")))?,
-        };
-        let mut rcpt_objs = Vec::with_capacity(receipts.len());
-        for rcpt in receipts {
-            rcpt_objs.push(encode_scheme_atomic_receipt_vector(rt, rcpt)?);
+        let dispatch_proc = unsafe {
+            self.runtime
+                .bind_object_export(self.exports.dispatch_vector)
         }
-        let rcpts_vec = vec_obj(rt, &rcpt_objs)?;
-        let auto_obj = rt
-            .scalar_object(SchemeScalar::Boolean(auto_archive))
-            .map_err(|e| AtomicEffectAbiError(format!("alloc bool: {e}")))?;
-        let action_obj = sym(rt, action_sym)?;
-        let dispatch_in = self.with_controller(|ctrl| {
-            rt.collection_from_objects(
-                CollectionKind::Vector,
-                &[
-                    ctrl,
-                    &action_obj,
-                    &task_obj,
-                    &arg_obj,
-                    &rcpts_vec,
-                    &auto_obj,
-                ],
-            )
-            .map(|c| c.into_object())
-            .map_err(|e| AtomicEffectAbiError(format!("construct dispatch vector: {e}")))
-        })?;
+        .map_err(|e| AtomicEffectAbiError(format!("bind linked dispatch_vector: {e}")))?;
+        let dispatch_in = self
+            .with_controller(|ctrl| encode_fleet_dispatch_vector(self.runtime, ctrl, &request))?;
         let out = dispatch_proc
             .call(&dispatch_in)
             .into_result()
-            .map_err(|e| AtomicEffectAbiError(format!("linked dispatch `{action_sym}`: {e}")))?
+            .map_err(|e| {
+                AtomicEffectAbiError(format!("linked dispatch `{}`: {e}", request.action_sym))
+            })?
             .into_collection(CollectionKind::Vector)
             .map_err(|e| AtomicEffectAbiError(format!("dispatch output vector: {e}")))?;
         let step = decode_fleet_dispatch_output(&out)?;
@@ -494,7 +455,13 @@ impl<'vm> SchemeFleetLinkedDriver<'vm> {
         &mut self,
         cas_key: &str,
     ) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
-        let step = self.dispatch("task-fleet-checkpoint", None, Some(cas_key), &[], false)?;
+        let step = self.dispatch(FleetDispatchRequest {
+            action_sym: "task-fleet-checkpoint",
+            task_id: None,
+            arg: Some(cas_key),
+            receipts: &[],
+            auto_archive: FleetAutoArchiveMode::Disabled,
+        })?;
         step.effects
             .into_iter()
             .next()
@@ -507,7 +474,7 @@ impl<'vm> SchemeFleetLinkedDriver<'vm> {
     pub fn pump_until_quiescent<F>(
         &mut self,
         initial_receipts: &[SchemeAtomicReceipt],
-        auto_archive: bool,
+        auto_archive: FleetAutoArchiveMode,
         max_rounds: usize,
         execute_batch: F,
     ) -> Result<SchemeFleetQuiescentSummary, AtomicEffectAbiError>
@@ -517,10 +484,60 @@ impl<'vm> SchemeFleetLinkedDriver<'vm> {
         pump_fleet_rounds(
             initial_receipts,
             max_rounds,
-            |receipts| self.dispatch("task-fleet-step", None, None, receipts, auto_archive),
+            |receipts| {
+                self.dispatch(FleetDispatchRequest {
+                    action_sym: "task-fleet-step",
+                    task_id: None,
+                    arg: None,
+                    receipts,
+                    auto_archive,
+                })
+            },
             execute_batch,
         )
     }
+}
+
+fn encode_fleet_dispatch_vector<'vm>(
+    rt: &'vm GerbilRuntime,
+    ctrl: &RootedSchemeObject<'_>,
+    request: &FleetDispatchRequest<'_>,
+) -> Result<RootedSchemeObject<'vm>, AtomicEffectAbiError> {
+    let task_obj = match request.task_id {
+        Some(t) => txt(rt, t.as_str())?,
+        None => rt
+            .scalar_object(SchemeScalar::Boolean(false))
+            .map_err(|e| AtomicEffectAbiError(format!("alloc false: {e}")))?,
+    };
+    let arg_obj = match request.arg {
+        Some(a) => txt(rt, a)?,
+        None => rt
+            .scalar_object(SchemeScalar::Boolean(false))
+            .map_err(|e| AtomicEffectAbiError(format!("alloc false: {e}")))?,
+    };
+    let rcpt_objs = request
+        .receipts
+        .iter()
+        .map(|rcpt| encode_scheme_atomic_receipt_vector(rt, rcpt))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rcpts_vec = vec_obj(rt, &rcpt_objs)?;
+    let auto_obj = rt
+        .scalar_object(SchemeScalar::Boolean(request.auto_archive.is_enabled()))
+        .map_err(|e| AtomicEffectAbiError(format!("alloc bool: {e}")))?;
+    let action_obj = sym(rt, request.action_sym)?;
+    rt.collection_from_objects(
+        CollectionKind::Vector,
+        &[
+            ctrl,
+            &action_obj,
+            &task_obj,
+            &arg_obj,
+            &rcpts_vec,
+            &auto_obj,
+        ],
+    )
+    .map(|c| c.into_object())
+    .map_err(|e| AtomicEffectAbiError(format!("construct dispatch vector: {e}")))
 }
 
 fn pump_fleet_rounds<D, F>(
@@ -538,22 +555,30 @@ where
             "max_rounds must be >= 1 for pump_until_quiescent".to_owned(),
         ));
     }
-    let mut pending_receipts: Vec<SchemeAtomicReceipt> = initial_receipts.to_vec();
-    let mut total_effects_executed = 0usize;
-    for round in 1..=max_rounds {
-        let step = dispatch_step(&pending_receipts)?;
-        if step.effects.is_empty() {
-            return Ok(SchemeFleetQuiescentSummary {
-                rounds: round,
-                total_effects_executed,
-                final_step: step,
-            });
-        }
-        total_effects_executed += step.effects.len();
-        pending_receipts = execute_batch(step.effects)?;
+    let outcome = (1..=max_rounds).try_fold(
+        (0usize, initial_receipts.to_vec()),
+        |(total_effects_executed, pending_receipts), round| match dispatch_step(&pending_receipts) {
+            Err(err) => ControlFlow::Break(Err(err)),
+            Ok(step) if step.effects.is_empty() => {
+                ControlFlow::Break(Ok(SchemeFleetQuiescentSummary {
+                    rounds: round,
+                    total_effects_executed,
+                    final_step: step,
+                }))
+            }
+            Ok(step) => {
+                let next_total = total_effects_executed + step.effects.len();
+                match execute_batch(step.effects) {
+                    Ok(next_receipts) => ControlFlow::Continue((next_total, next_receipts)),
+                    Err(err) => ControlFlow::Break(Err(err)),
+                }
+            }
+        },
+    );
+    match outcome {
+        ControlFlow::Break(result) => result,
+        ControlFlow::Continue(_) => Err(AtomicEffectAbiError(format!(
+            "fleet pump exceeded max_rounds ({max_rounds}) without reaching quiescence"
+        ))),
     }
-    Err(AtomicEffectAbiError(format!(
-        "fleet pump exceeded max_rounds ({max_rounds}) without reaching quiescence"
-    )))
 }
-

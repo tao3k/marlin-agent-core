@@ -141,17 +141,18 @@ impl TaskActorControlPlane {
         envelope: MarlinDispatchEnvelope,
     ) -> Result<AdmittedMarlinDispatch, TaskActorRuntimeError> {
         if let Some((gate, actor)) = &self.governance_gate {
-            let tool =
-                GovernedSubjectName::new(format!("graph_dispatch:{:?}", envelope.operation))
-                    .unwrap_or_else(|_| GovernedSubjectName::new("graph_dispatch").unwrap());
+            let tool = GovernedSubjectName::new(format!("graph_dispatch:{:?}", envelope.operation))
+                .unwrap_or_else(|_| GovernedSubjectName::new("graph_dispatch").unwrap());
             let resource = GovernedSubjectName::new(envelope.task_id.as_str())
                 .unwrap_or_else(|_| GovernedSubjectName::new("task_actor").unwrap());
             gate.authorize_side_effect_on_resource(
-                None,
-                actor,
-                &tool,
-                &resource,
-                &ToolIfcContext::clean_trusted(),
+                marlin_agent_kernel::ResourceSideEffectRequest {
+                    derivation_id: None,
+                    actor,
+                    tool: &tool,
+                    resource: &resource,
+                    ifc: &ToolIfcContext::clean_trusted(),
+                },
             )
             .map_err(|err| TaskActorRuntimeError::GovernanceDenied {
                 reason: err.to_string(),

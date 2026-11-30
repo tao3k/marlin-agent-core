@@ -123,12 +123,10 @@ impl ZkSelectiveDisclosureGate {
             .contains(&nullifier_hex.to_ascii_lowercase())
     }
 
-    /// Admit a selective-disclosure compliance proof strictly if zero secrets leak,
-    /// all required predicates are proven, the Sigma proof verifies, and the nullifier is fresh.
-    pub fn admit_disclosure(
-        &mut self,
+    fn validate_disclosure_claim(
+        &self,
         claim: &ZkDisclosureClaim,
-    ) -> Result<ZkDisclosureReceipt, ZkDisclosureRejection> {
+    ) -> Result<(String, String), ZkDisclosureRejection> {
         let root = claim.commitment_root.to_ascii_lowercase();
         if !is_valid_sha256_hex(&root) {
             return Err(ZkDisclosureRejection::InvalidCommitmentRoot {
@@ -149,20 +147,22 @@ impl ZkSelectiveDisclosureGate {
                 nonce: claim.verifier_challenge_nonce.clone(),
             });
         }
-        for field in &claim.disclosed_fields {
-            let canonical = canonical_field_key(field);
-            if self.forbidden_secret_fields.contains(&canonical) {
-                return Err(ZkDisclosureRejection::SecretFieldOverDisclosed {
-                    field: field.clone(),
-                });
-            }
+        if let Some(field) = claim.disclosed_fields.iter().find(|field| {
+            self.forbidden_secret_fields
+                .contains(&canonical_field_key(field))
+        }) {
+            return Err(ZkDisclosureRejection::SecretFieldOverDisclosed {
+                field: field.clone(),
+            });
         }
-        for req in &self.required_predicates {
-            if !claim.proven_predicates.contains(req) {
-                return Err(ZkDisclosureRejection::MissingRequiredPredicate {
-                    predicate: req.clone(),
-                });
-            }
+        if let Some(req) = self
+            .required_predicates
+            .iter()
+            .find(|req| !claim.proven_predicates.contains(*req))
+        {
+            return Err(ZkDisclosureRejection::MissingRequiredPredicate {
+                predicate: req.clone(),
+            });
         }
         if !claim.sigma_proof_verified {
             return Err(ZkDisclosureRejection::ForgedSigmaProof {
@@ -172,7 +172,15 @@ impl ZkSelectiveDisclosureGate {
         if self.spent_nullifiers.contains(&nullifier) {
             return Err(ZkDisclosureRejection::NullifierReplayDetected { nullifier });
         }
+        Ok((root, nullifier))
+    }
 
+    fn record_disclosure_receipt(
+        &mut self,
+        claim: &ZkDisclosureClaim,
+        root: String,
+        nullifier: String,
+    ) -> ZkDisclosureReceipt {
         // Consume single-use challenge and burn nullifier permanently.
         self.pending_challenges
             .remove(&claim.verifier_challenge_nonce);
@@ -191,13 +199,23 @@ impl ZkSelectiveDisclosureGate {
             )
             .as_bytes(),
         );
-        Ok(ZkDisclosureReceipt {
+        ZkDisclosureReceipt {
             proof_id: claim.proof_id.clone(),
             commitment_root: root,
             nullifier_hex: nullifier,
             proven_predicate_count: claim.proven_predicates.len(),
             receipt_digest,
-        })
+        }
+    }
+
+    /// Admit a selective-disclosure compliance proof strictly if zero secrets leak,
+    /// all required predicates are proven, the Sigma proof verifies, and the nullifier is fresh.
+    pub fn admit_disclosure(
+        &mut self,
+        claim: &ZkDisclosureClaim,
+    ) -> Result<ZkDisclosureReceipt, ZkDisclosureRejection> {
+        let (root, nullifier) = self.validate_disclosure_claim(claim)?;
+        Ok(self.record_disclosure_receipt(claim, root, nullifier))
     }
 }
 

@@ -5,11 +5,11 @@
 //! Tokio graph-loop kernel and node executor adapters.
 
 mod adapters;
-mod controller;
-mod driver;
 pub mod confidential_enclave;
 pub mod context_distillation;
+mod controller;
 pub mod defense_pillar_coordinator;
+mod driver;
 pub mod execution_breaker;
 pub mod federated_arbitration_liveness;
 pub mod federated_org_reciprocity;
@@ -18,11 +18,6 @@ pub mod governance_admission;
 pub mod governance_cedar;
 pub mod governance_plane;
 pub mod key_rotation_shredding;
-pub mod model_weight_attestation;
-pub mod post_quantum_agility;
-pub mod supply_chain_provenance;
-pub mod transparency_log;
-pub mod zk_selective_disclosure;
 mod loop_machine;
 mod loop_program_controller;
 mod loop_program_execution;
@@ -30,13 +25,30 @@ mod loop_program_handoff;
 mod loop_program_handoff_executor;
 mod loop_program_policy_matrix;
 mod loop_program_side_effects;
+pub mod model_weight_attestation;
+pub mod post_quantum_agility;
+pub mod supply_chain_provenance;
 mod task_actor_executor;
+pub mod transparency_log;
+pub mod zk_selective_disclosure;
 
 pub use adapters::{ProviderNodeAdapter, SubAgentNodeAdapter, ToolNodeAdapter};
+pub use confidential_enclave::{
+    ConfidentialEnclaveGate, ConfidentialEnclaveRejection, EnclaveAttestationQuote,
+    EnclaveKeyReleaseReceipt,
+};
+pub use context_distillation::{
+    ContextDistillationGate, ContextDistillationReceipt, ContextDistillationRejection,
+    ContextSegment, DistilledContextPacket, EpistemicIntegrity, SecrecyClass,
+};
 pub use controller::{
     GraphLoopContinuationInput, GraphLoopContinuationPlanner, GraphLoopController,
     GraphLoopHumanReviewError, GraphLoopHumanReviewHandle, TerminalGraphLoopContinuationPlanner,
     TokioGraphLoopController,
+};
+pub use defense_pillar_coordinator::{
+    UnifiedDefensePillarCoordinator, UnifiedDefenseRejection, UnifiedDefenseReleaseCertificate,
+    UnifiedDefenseReleaseClaim,
 };
 pub use driver::{
     GraphLoopKernel, GraphNodeExecutor, GraphPolicyProposalCompilation, TokioGraphLoopKernel,
@@ -48,17 +60,31 @@ pub use execution_breaker::{
     ExecutionBreakerTripReceipt, ExecutionCircuitBreaker, ToolBudgetUnits, ToolExecutionLease,
     ToolExecutionLeaseId, ToolIfcContext,
 };
+pub use federated_arbitration_liveness::{
+    ArbitrationCaseId, ArbitrationClaim, ArbitrationPhase, ArbitrationReceipt,
+    ArbitrationRejection, FederatedArbitrationLivenessGate,
+};
+pub use federated_org_reciprocity::{
+    BilateralTreaty, BilateralTreatyId, FederatedOpClaim, FederatedOpId, FederatedOpReceipt,
+    FederatedOrgReciprocityGate, FederatedOrgRejection, FederatedTimestampMs, TreatyExpiredDetail,
+};
+pub use geo_residency_sovereignty::{
+    CrossBorderPermit, CrossBorderPermitId, ExpiredCrossBorderPermitDetail, GeoPlacementClaim,
+    GeoPlacementId, GeoPlacementReceipt, GeoResidencyRejection, GeoResidencySovereigntyGate,
+    GeoTenantId, GeoTimestampMs, TransferAuthorityId,
+};
 pub use governance_admission::{
-    CedarPolicyId, DerivationId, GOVERNANCE_ADMISSION_SCHEMA_VERSION,
+    CedarPolicyId, DerivationId, DerivedEffectCommitRequest, GOVERNANCE_ADMISSION_SCHEMA_VERSION,
     GOVERNANCE_DURABLE_CHECKPOINT_VERSION, GovernanceAdmissionError, GovernanceAdmissionGate,
     GovernanceDurableCheckpoint, GovernanceGateSnapshot, GovernanceProofDigest,
     GovernanceProofEnvelope, GovernanceProofEpoch, GovernanceProofSyncReceipt, GovernedSubjectName,
-    SynthesizedCedarPolicy, governance_sha256_bytes,
+    ResourceSideEffectRequest, SynthesizedCedarPolicy, governance_sha256_bytes,
 };
 pub use governance_cedar::{
-    CedarContextValue, CedarEffect, CedarEntityRef, CedarEvaluationDecision,
-    CedarEvaluationRequest, CedarScopeMatcher, CedarWhenCondition, CompiledCedarPolicy,
-    compile_cedar_policy, evaluate_compiled_cedar_policies, infer_actor_roles,
+    CedarContextValue, CedarEffect, CedarEntityRef, CedarEntityType, CedarEvaluationDecision,
+    CedarEvaluationRequest, CedarIfcClassification, CedarScopeMatcher, CedarSideEffectRequest,
+    CedarWhenCondition, CompiledCedarPolicy, compile_cedar_policy,
+    evaluate_compiled_cedar_policies, infer_actor_roles,
 };
 pub use governance_plane::{
     AuthorityEpoch, BackendSecurityGovernanceCoordinator, ChatroomGateStatus,
@@ -66,56 +92,13 @@ pub use governance_plane::{
     DelegatedAgentTicket, DelegatedExecutionReceipt, DelegationScopeLevel, DelegationTicketId,
     DualControlSodLedger, ExternalIngressRequest, GovernanceActorId, GovernanceChannelId,
     GovernanceGateId, GovernancePlaneRejection, GovernancePrincipal, GovernanceProposalId,
-    GovernanceTenantId, MultiTenantIsolationFence, PrivilegedHumanReceipt, SodProposalRecord,
-    TenantExecutionTicket, TenantExecutionTicketId, TenantOutboxEntry, TenantOutboxEntryId,
-};
-pub use confidential_enclave::{
-    ConfidentialEnclaveGate, ConfidentialEnclaveRejection, EnclaveAttestationQuote,
-    EnclaveKeyReleaseReceipt,
-};
-pub use context_distillation::{
-    ContextDistillationGate, ContextDistillationReceipt, ContextDistillationRejection,
-    ContextSegment, DistilledContextPacket, EpistemicIntegrity, SecrecyClass,
-};
-pub use defense_pillar_coordinator::{
-    UnifiedDefensePillarCoordinator, UnifiedDefenseRejection, UnifiedDefenseReleaseCertificate,
-    UnifiedDefenseReleaseClaim,
-};
-pub use federated_arbitration_liveness::{
-    ArbitrationClaim, ArbitrationPhase, ArbitrationReceipt, ArbitrationRejection,
-    FederatedArbitrationLivenessGate,
-};
-pub use federated_org_reciprocity::{
-    BilateralTreaty, FederatedOpClaim, FederatedOpReceipt, FederatedOrgReciprocityGate,
-    FederatedOrgRejection,
-};
-pub use geo_residency_sovereignty::{
-    CrossBorderPermit, GeoPlacementClaim, GeoPlacementReceipt, GeoResidencyRejection,
-    GeoResidencySovereigntyGate,
+    GovernanceTenantId, GovernedSideEffectRequest, MultiTenantIsolationFence,
+    PrivilegedHumanReceipt, SodProposalRecord, TenantExecutionTicket, TenantExecutionTicketId,
+    TenantOutboxEntry, TenantOutboxEntryId,
 };
 pub use key_rotation_shredding::{
-    CryptoOpReceipt, CryptoRewrapClaim, CryptoShredTombstone, CryptoWriteClaim,
-    KeyRotationReceipt, KeyRotationRejection, KeyRotationShreddingGate,
-};
-pub use model_weight_attestation::{
-    ModelInferenceAdmissionReceipt, ModelInferenceClaim, ModelWeightAttestationGate,
-    ModelWeightGovernancePolicy, ModelWeightRejection, compute_shard_merkle_root,
-};
-pub use post_quantum_agility::{
-    CryptoSuite, HybridEnvelopeAdmissionReceipt, HybridSignatureEnvelope, PostQuantumAgilityGate,
-    PostQuantumRejection,
-};
-pub use supply_chain_provenance::{
-    SupplyChainAdmissionReceipt, SupplyChainBuildClaim, SupplyChainDependencySpec,
-    SupplyChainProvenanceGate, SupplyChainRejection,
-};
-pub use transparency_log::{
-    GovernanceTransparencyLog, GovernanceTreeHead, MerkleConsistencyProof, MerkleInclusionProof,
-    SplitViewEquivocationFraudProof, TransparencyLogRejection, verify_inclusion_proof,
-    verify_tree_head_progression,
-};
-pub use zk_selective_disclosure::{
-    ZkDisclosureClaim, ZkDisclosureReceipt, ZkDisclosureRejection, ZkSelectiveDisclosureGate,
+    CryptoOpReceipt, CryptoRewrapClaim, CryptoShredTombstone, CryptoWriteClaim, KeyRotationReceipt,
+    KeyRotationRejection, KeyRotationShreddingGate,
 };
 #[deprecated(
     note = "SM25: legacy LoopProgram engine superseded by GraphEngine (TaskActorKernelExecutor + CompositeAtomicEffectExecutor); do not wire new production callers or governance gates here"
@@ -204,4 +187,25 @@ pub use marlin_agent_protocol::{
     LoopQueuePolicy, LoopSelfEvolutionPolicy, LoopToolBatchPolicy, NodeId, RunId,
     RuntimePlanSnapshot,
 };
+pub use model_weight_attestation::{
+    ModelInferenceAdmissionReceipt, ModelInferenceClaim, ModelWeightAttestationGate,
+    ModelWeightGovernancePolicy, ModelWeightRejection, compute_shard_merkle_root,
+};
+pub use post_quantum_agility::{
+    CryptoSuite, HybridEnvelopeAdmissionReceipt, HybridSignatureEnvelope, PostQuantumAgilityGate,
+    PostQuantumRejection, SignatureDomainTag,
+};
+pub use supply_chain_provenance::{
+    SupplyChainAdmissionReceipt, SupplyChainBuildClaim, SupplyChainBuilderId,
+    SupplyChainDependencySpec, SupplyChainProvenanceGate, SupplyChainRejection,
+    SupplyChainReleaseId,
+};
 pub use task_actor_executor::{TaskActorKernelExecutor, TaskActorStepHandler};
+pub use transparency_log::{
+    GovernanceTransparencyLog, GovernanceTreeHead, MerkleConsistencyProof, MerkleInclusionProof,
+    SplitViewEquivocationFraudProof, TransparencyLogRejection, verify_inclusion_proof,
+    verify_tree_head_progression,
+};
+pub use zk_selective_disclosure::{
+    ZkDisclosureClaim, ZkDisclosureReceipt, ZkDisclosureRejection, ZkSelectiveDisclosureGate,
+};

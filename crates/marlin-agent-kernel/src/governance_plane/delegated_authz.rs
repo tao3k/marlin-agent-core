@@ -11,6 +11,7 @@ use super::types::{
     GovernancePlaneRejection, GovernancePrincipal,
 };
 
+/// Attenuated RFC 8693 OBO delegation ticket issued to an autonomous agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DelegatedAgentTicket {
     pub ticket_id: DelegationTicketId,
@@ -20,6 +21,7 @@ pub struct DelegatedAgentTicket {
     pub scope_level: DelegationScopeLevel,
 }
 
+/// Receipt emitted when a [`DelegatedAgentTicket`] authorizes an execution step.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DelegatedExecutionReceipt {
     pub ticket_id: DelegationTicketId,
@@ -27,12 +29,14 @@ pub struct DelegatedExecutionReceipt {
     pub auth_epoch: AuthorityEpoch,
 }
 
+/// Receipt emitted after a verified human actor performs a step-up privileged action.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PrivilegedHumanReceipt {
     pub actor_id: GovernanceActorId,
     pub auth_epoch: AuthorityEpoch,
 }
 
+/// Epoch-fenced ledger tracking human sign-in, RFC 9470 step-up, and OBO tickets.
 #[derive(Clone, Debug)]
 pub struct DelegatedAgentAuthzLedger {
     human_actor_id: GovernanceActorId,
@@ -226,4 +230,3 @@ impl DelegatedAgentAuthzLedger {
 // ===========================================================================
 // 2. Multi-Tenant Isolation & Offline Outbox Pinning Fence
 // ===========================================================================
-

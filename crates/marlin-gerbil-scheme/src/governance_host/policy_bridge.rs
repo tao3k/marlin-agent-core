@@ -12,9 +12,7 @@ use marlin_agent_kernel::{
 
 use super::fact_store::{CedarProbeResult, GovernanceFactStore};
 
-use crate::{
-    GovernancePolicyVectorProjection, GovernancePolicyVectorRequest,
-};
+use crate::{GovernancePolicyVectorProjection, GovernancePolicyVectorRequest};
 
 /// Validates that an RFC 9470 / NIST 800-63 Authentication Context Class Reference (`acr`)
 /// meets the high-assurance human MFA floor required for E-Stop circuit-breaker re-arm (SM30).
@@ -40,6 +38,43 @@ pub fn is_verified_mfa_acr(acr: &str) -> bool {
     false
 }
 
+fn unverified_fallback_actor(label: &str) -> Result<BreakerActor, String> {
+    let fallback_id =
+        BreakerActorId::new(label).map_err(|e| format!("invalid fallback actor: {e}"))?;
+    Ok(BreakerActor::UnverifiedActor(fallback_id))
+}
+
+fn parse_step_up_fields(rest: &str) -> Result<(String, String), &'static str> {
+    let mut actor: Option<String> = None;
+    let mut acr: Option<String> = None;
+    for segment in rest.split(':') {
+        if let Some(value) = segment.strip_prefix("actor=") {
+            if actor.is_some() {
+                return Err("duplicate-actor-param");
+            }
+            actor = Some(value.trim().to_owned());
+        } else if let Some(value) = segment.strip_prefix("acr=") {
+            if acr.is_some() {
+                return Err("duplicate-acr-param");
+            }
+            acr = Some(value.trim().to_owned());
+        } else if let Some(acr_buf) = acr.as_mut() {
+            if segment.contains('=') {
+                return Err("smuggled-acr-param");
+            }
+            acr_buf.push(':');
+            acr_buf.push_str(segment);
+        } else {
+            return Err("unexpected-stepup-segment");
+        }
+    }
+    let actor = actor.unwrap_or_default();
+    if actor.is_empty() {
+        return Err("missing-actor");
+    }
+    Ok((actor, acr.unwrap_or_default()))
+}
+
 /// Parses RFC 9470 Step-Up attestation from an `ApprovalGateService` human decision note:
 /// `stepup-verified:actor=<human-id>:acr=<acr-uri>`.
 ///
@@ -49,52 +84,12 @@ pub fn is_verified_mfa_acr(acr: &str) -> bool {
 pub fn parse_verified_step_up_actor(note: Option<&str>) -> Result<BreakerActor, String> {
     let raw = note.unwrap_or("").trim();
     let Some(rest) = raw.strip_prefix("stepup-verified:") else {
-        let fallback_id = BreakerActorId::new("unverified-operator")
-            .map_err(|e| format!("invalid fallback actor: {e}"))?;
-        return Ok(BreakerActor::UnverifiedActor(fallback_id));
+        return unverified_fallback_actor("unverified-operator");
     };
-
-    let mut actor: Option<String> = None;
-    let mut acr: Option<String> = None;
-    for segment in rest.split(':') {
-        if let Some(v) = segment.strip_prefix("actor=") {
-            if actor.is_some() {
-                let fallback_id = BreakerActorId::new("duplicate-actor-param")
-                    .map_err(|e| format!("invalid fallback actor: {e}"))?;
-                return Ok(BreakerActor::UnverifiedActor(fallback_id));
-            }
-            actor = Some(v.trim().to_owned());
-        } else if let Some(v) = segment.strip_prefix("acr=") {
-            if acr.is_some() {
-                let fallback_id = BreakerActorId::new("duplicate-acr-param")
-                    .map_err(|e| format!("invalid fallback actor: {e}"))?;
-                return Ok(BreakerActor::UnverifiedActor(fallback_id));
-            }
-            acr = Some(v.trim().to_owned());
-        } else if let Some(acr_buf) = acr.as_mut() {
-            // Preserve colons inside URN ACR values (e.g. `urn:ietf:params:oauth:acr:mfa`),
-            // while still rejecting embedded `key=` smuggling.
-            if segment.contains('=') {
-                let fallback_id = BreakerActorId::new("smuggled-acr-param")
-                    .map_err(|e| format!("invalid fallback actor: {e}"))?;
-                return Ok(BreakerActor::UnverifiedActor(fallback_id));
-            }
-            acr_buf.push(':');
-            acr_buf.push_str(segment);
-        } else {
-            let fallback_id = BreakerActorId::new("unexpected-stepup-segment")
-                .map_err(|e| format!("invalid fallback actor: {e}"))?;
-            return Ok(BreakerActor::UnverifiedActor(fallback_id));
-        }
-    }
-
-    let actor = actor.unwrap_or_default();
-    if actor.is_empty() {
-        let fallback_id = BreakerActorId::new("missing-actor")
-            .map_err(|e| format!("invalid missing actor id: {e}"))?;
-        return Ok(BreakerActor::UnverifiedActor(fallback_id));
-    }
-
+    let (actor, acr) = match parse_step_up_fields(rest) {
+        Ok(fields) => fields,
+        Err(reason) => return unverified_fallback_actor(reason),
+    };
     let actor_id = BreakerActorId::new(actor.clone()).map_err(|e| format!("invalid actor: {e}"))?;
     let lower = actor.to_ascii_lowercase();
     if !infer_actor_roles(&actor).is_empty()
@@ -103,7 +98,6 @@ pub fn parse_verified_step_up_actor(note: Option<&str>) -> Result<BreakerActor, 
     {
         return Ok(BreakerActor::Agent(actor_id));
     }
-    let acr = acr.unwrap_or_default();
     if !is_verified_mfa_acr(&acr) {
         return Ok(BreakerActor::UnverifiedActor(actor_id));
     }

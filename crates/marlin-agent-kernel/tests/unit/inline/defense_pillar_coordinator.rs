@@ -4,17 +4,31 @@
 
 //! Unit tests for `defense_pillar_coordinator`.
 
-use super::{ArbitrationClaim, ConfidentialEnclaveGate, ContextDistillationGate, ContextSegment, CryptoWriteClaim, DistilledContextPacket, EnclaveAttestationQuote, FederatedArbitrationLivenessGate, FederatedOpClaim, FederatedOrgReciprocityGate, GeoPlacementClaim, GeoResidencySovereigntyGate, GovernanceTransparencyLog, HybridSignatureEnvelope, KeyRotationShreddingGate, ModelInferenceClaim, ModelWeightAttestationGate, PostQuantumAgilityGate, SupplyChainBuildClaim, SupplyChainProvenanceGate, UnifiedDefensePillarCoordinator, UnifiedDefenseRejection, UnifiedDefenseReleaseClaim, ZkDisclosureClaim, ZkSelectiveDisclosureGate};
+use super::{
+    ArbitrationClaim, ConfidentialEnclaveGate, ContextDistillationGate, ContextSegment,
+    CryptoWriteClaim, DistilledContextPacket, EnclaveAttestationQuote,
+    FederatedArbitrationLivenessGate, FederatedOpClaim, FederatedOrgReciprocityGate,
+    GeoPlacementClaim, GeoResidencySovereigntyGate, GovernanceTransparencyLog,
+    HybridSignatureEnvelope, KeyRotationShreddingGate, ModelInferenceClaim,
+    ModelWeightAttestationGate, PostQuantumAgilityGate, SupplyChainBuildClaim,
+    SupplyChainProvenanceGate, UnifiedDefensePillarCoordinator, UnifiedDefenseRejection,
+    UnifiedDefenseReleaseClaim, ZkDisclosureClaim, ZkSelectiveDisclosureGate,
+};
 
 use std::collections::BTreeSet;
 
 use crate::context_distillation::{EpistemicIntegrity, SecrecyClass};
-use crate::federated_arbitration_liveness::ArbitrationPhase;
-use crate::federated_org_reciprocity::BilateralTreaty;
+use crate::federated_arbitration_liveness::{ArbitrationCaseId, ArbitrationPhase};
+use crate::federated_org_reciprocity::{
+    BilateralTreaty, BilateralTreatyId, FederatedOpId, FederatedTimestampMs,
+};
+use crate::geo_residency_sovereignty::{GeoPlacementId, GeoTenantId, GeoTimestampMs};
 use crate::governance_admission::{GovernanceProofDigest, GovernedSubjectName};
 use crate::model_weight_attestation::{ModelWeightGovernancePolicy, compute_shard_merkle_root};
-use crate::post_quantum_agility::CryptoSuite;
-use crate::supply_chain_provenance::SupplyChainDependencySpec;
+use crate::post_quantum_agility::{CryptoSuite, SignatureDomainTag};
+use crate::supply_chain_provenance::{
+    SupplyChainBuilderId, SupplyChainDependencySpec, SupplyChainReleaseId,
+};
 use crate::transparency_log::verify_inclusion_proof;
 
 fn hex64(ch: char) -> String {
@@ -120,7 +134,7 @@ fn build_clean_coordinator_and_claim()
             wait_for_edges: vec![("org-alpha".to_owned(), "org-beta".to_owned())],
         },
         b14_supply_chain: SupplyChainBuildClaim {
-            release_id: "rel-unified-001".to_owned(),
+            release_id: SupplyChainReleaseId::new("rel-unified-001"),
             artifact_digest: hex64('f'),
             dependencies: vec![SupplyChainDependencySpec {
                 package_name: "marlin-agent-kernel".to_owned(),
@@ -129,9 +143,9 @@ fn build_clean_coordinator_and_claim()
             }],
             hermetic_sandbox: true,
             network_access_during_build: false,
-            builder_a_id: "builder-eu-1".to_owned(),
+            builder_a_id: SupplyChainBuilderId::new("builder-eu-1"),
             builder_a_digest: hex64('f'),
-            builder_b_id: "builder-eu-2".to_owned(),
+            builder_b_id: SupplyChainBuilderId::new("builder-eu-2"),
             builder_b_digest: hex64('f'),
         },
         b15_enclave_quote: EnclaveAttestationQuote {
@@ -151,7 +165,7 @@ fn build_clean_coordinator_and_claim()
         b17_hybrid_envelope: HybridSignatureEnvelope {
             envelope_id: "env-unified-01".to_owned(),
             suite: CryptoSuite::HybridEd25519MlDsa65,
-            domain_tag: "marlin.unified.release.v1".to_owned(),
+            domain_tag: SignatureDomainTag::new("marlin.unified.release.v1"),
             payload_digest: hex64('f'),
             classical_leg_verified: true,
             pq_leg_verified: true,
@@ -170,22 +184,22 @@ fn build_clean_coordinator_and_claim()
             sigma_proof_verified: true,
         },
         b19_geo_placement: GeoPlacementClaim {
-            placement_id: "geo-001".to_owned(),
-            tenant_id: "tenant-eu".to_owned(),
+            placement_id: GeoPlacementId::new("geo-001"),
+            tenant_id: GeoTenantId::new("tenant-eu"),
             source_region: "EU-DE".to_owned(),
             target_storage_region: "EU-DE".to_owned(),
             inference_region: "EU-DE".to_owned(),
-            observed_unix_ms: 1_700_000_000_000,
+            observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
             cross_border_permit: None,
         },
         b20_federated_op: FederatedOpClaim {
-            op_id: "fed-001".to_owned(),
-            treaty_id: "treaty-eu-01".to_owned(),
+            op_id: FederatedOpId::new("fed-001"),
+            treaty_id: BilateralTreatyId::new("treaty-eu-01"),
             origin_org: "org-alpha".to_owned(),
             target_org: "org-beta".to_owned(),
             origin_signature_verified: true,
             target_signature_verified: true,
-            observed_unix_ms: 1_700_000_000_000,
+            observed_unix_ms: FederatedTimestampMs::new(1_700_000_000_000),
             payload_digest: hex64('f'),
         },
         b21_model_inference: ModelInferenceClaim {
@@ -208,7 +222,9 @@ fn unified_eleven_pillar_release_admits_and_anchors_verifiable_b9_inclusion_proo
     assert_eq!(cert.b9_log_leaf_index, 0);
     assert_eq!(cert.b9_tree_head.tree_size, 1);
     assert_eq!(
-        coord.b13_federated_arbitration.phase_of("arb-unified-01"),
+        coord
+            .b13_federated_arbitration
+            .phase_of(&ArbitrationCaseId::new("arb-unified-01")),
         ArbitrationPhase::Admitted
     );
     assert!(coord.b18_zk_disclosure.is_nullifier_spent(&hex64('d')));
@@ -237,7 +253,9 @@ fn unified_coordinator_fails_closed_atomically_if_any_single_pillar_fails() {
     assert_eq!(coord.b9_transparency_log.tree_head().tree_size, 0);
     assert_eq!(coord.b15_confidential_enclave.keys_released(), 0);
     assert_eq!(
-        coord.b13_federated_arbitration.phase_of("arb-unified-01"),
+        coord
+            .b13_federated_arbitration
+            .phase_of(&ArbitrationCaseId::new("arb-unified-01")),
         ArbitrationPhase::Active
     );
     assert!(!coord.b18_zk_disclosure.is_nullifier_spent(&hex64('d')));

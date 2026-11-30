@@ -138,7 +138,12 @@ async fn unified_registry_routes_queries_commands_and_swr_cache() {
     assert_eq!(out.owner_id, "marlin.demo");
 
     assert!(reg.dispatch_query("unknown:foo").await.is_none());
-    assert!(reg.dispatch_command("unknown.bar").await.expect("ok").is_none());
+    assert!(
+        reg.dispatch_command("unknown.bar")
+            .await
+            .expect("ok")
+            .is_none()
+    );
 }
 
 struct MockOrgTaskBackend;
@@ -160,14 +165,12 @@ impl SchemeBridgeBackend for MockOrgTaskBackend {
 
     fn dispatch_command(
         &self,
-        _namespace: &str,
-        action: &str,
-        arg: Option<&str>,
-        _extra: &str,
-        _payload: &str,
+        request: marlin_agent_app_server::mygo_host::bridge_framework::SchemeBridgeCommandRequest<
+            '_,
+        >,
     ) -> Pin<Box<dyn Future<Output = Result<SchemeCommandResult, String>> + Send + 'static>> {
-        let act = action.to_owned();
-        let target = arg.unwrap_or("roadmap.org").to_owned();
+        let act = request.action.to_owned();
+        let target = request.arg.unwrap_or("roadmap.org").to_owned();
         Box::pin(async move {
             let updated = if act == "dispatch-task" {
                 "#+title: Demo\n* IN_PROGRESS Ship N1\n:PROPERTIES:\n:TASK_ID: task-n1\n:WORKTREE: wt/task-n1\n:TASK_STATUS: running\n:END:\n"
@@ -187,7 +190,11 @@ impl SchemeBridgeBackend for MockOrgTaskBackend {
 #[tokio::test]
 async fn org_dispatch_and_complete_sync_live_task_actor_control_plane() {
     let dir = tempfile::tempdir().expect("tempdir");
-    fs::write(dir.path().join("roadmap.org"), "#+title: Demo\n* TODO Ship N1\n").expect("write");
+    fs::write(
+        dir.path().join("roadmap.org"),
+        "#+title: Demo\n* TODO Ship N1\n",
+    )
+    .expect("write");
 
     let cp = TaskActorControlPlane::new();
     let reg = BridgeRegistry::new();
@@ -206,7 +213,12 @@ async fn org_dispatch_and_complete_sync_live_task_actor_control_plane() {
     assert!(disp.summary.contains("[TaskActor task-n1 running"));
     let tid = TaskActorId::new("task-n1").expect("tid");
     assert_eq!(
-        cp.snapshot().actors.get(&tid).expect("registered").cursor.status,
+        cp.snapshot()
+            .actors
+            .get(&tid)
+            .expect("registered")
+            .cursor
+            .status,
         TaskActorStatus::Running
     );
 
@@ -218,7 +230,12 @@ async fn org_dispatch_and_complete_sync_live_task_actor_control_plane() {
     assert!(comp.ok);
     assert!(comp.summary.contains("[TaskActor task-n1 Settled"));
     assert_eq!(
-        cp.snapshot().actors.get(&tid).expect("settled").cursor.status,
+        cp.snapshot()
+            .actors
+            .get(&tid)
+            .expect("settled")
+            .cursor
+            .status,
         TaskActorStatus::Settled
     );
 }
@@ -245,7 +262,13 @@ async fn external_task_actor_settlement_auto_syncs_org_file_on_disk() {
     assert!(disp.ok);
 
     let tid = TaskActorId::new("task-n1").expect("tid");
-    let epoch = cp.snapshot().actors.get(&tid).expect("actor").cursor.fencing_epoch;
+    let epoch = cp
+        .snapshot()
+        .actors
+        .get(&tid)
+        .expect("actor")
+        .cursor
+        .fencing_epoch;
     cp.reconcile_receipt(&MarlinExecutionReceipt {
         request_id: DispatchRequestId::new("ext-settle-1").expect("req"),
         task_id: tid,
@@ -265,7 +288,10 @@ async fn external_task_actor_settlement_auto_syncs_org_file_on_disk() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(synced, "expected external settlement to auto-sync roadmap.org");
+    assert!(
+        synced,
+        "expected external settlement to auto-sync roadmap.org"
+    );
 }
 
 #[tokio::test]
@@ -295,12 +321,24 @@ async fn org_tasks_query_and_restart_hydration_restore_live_bindings() {
         .expect("ok");
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].kind, "org.task_actor");
-    assert_eq!(tasks[0].facets.get("task_id").map(String::as_str), Some("task-n1"));
-    assert_eq!(tasks[0].facets.get("status").map(String::as_str), Some("Running"));
+    assert_eq!(
+        tasks[0].facets.get("task_id").map(String::as_str),
+        Some("task-n1")
+    );
+    assert_eq!(
+        tasks[0].facets.get("status").map(String::as_str),
+        Some("Running")
+    );
 
     // Settling the hydrated actor externally still auto-syncs DONE back to disk.
     let tid = TaskActorId::new("task-n1").expect("tid");
-    let epoch = cp.snapshot().actors.get(&tid).expect("hydrated actor").cursor.fencing_epoch;
+    let epoch = cp
+        .snapshot()
+        .actors
+        .get(&tid)
+        .expect("hydrated actor")
+        .cursor
+        .fencing_epoch;
     cp.reconcile_receipt(&MarlinExecutionReceipt {
         request_id: DispatchRequestId::new("hydrated-settle-1").expect("req"),
         task_id: tid,
@@ -319,5 +357,8 @@ async fn org_tasks_query_and_restart_hydration_restore_live_bindings() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(synced, "expected hydrated TaskActor settlement to auto-sync roadmap.org");
+    assert!(
+        synced,
+        "expected hydrated TaskActor settlement to auto-sync roadmap.org"
+    );
 }

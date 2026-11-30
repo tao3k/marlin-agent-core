@@ -107,13 +107,20 @@ pub(super) fn publish_fleet_audit_projection(
     });
 }
 
+/// Parsed allowlisted declarative UI action and optional argument routed to Scheme.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedSchemeUiCommand {
+    pub action: &'static str,
+    pub arg: Option<String>,
+}
+
 /// Strictly allowlists declarative UI commands that may be routed to Scheme
 /// `FleetWorkbenchController.` via `DispatchUiEvent(RecordCommand)`.
 ///
 /// Security invariant: `task-human-approve` is deliberately EXCLUDED so human approval
 /// can NEVER bypass the one-shot `ApprovalGateService::submit_graph_human_decision` gate.
 #[doc(hidden)]
-pub fn parse_scheme_ui_command(raw: &str) -> Option<(&'static str, Option<String>)> {
+pub fn parse_scheme_ui_command(raw: &str) -> Option<ParsedSchemeUiCommand> {
     let body = raw.trim().strip_prefix("scheme:")?.trim();
     let (action_raw, arg) = match body.split_once(char::is_whitespace) {
         Some((head, tail)) => {
@@ -145,7 +152,7 @@ pub fn parse_scheme_ui_command(raw: &str) -> Option<(&'static str, Option<String
         "task-sandbox-verify" => "task-sandbox-verify",
         _ => return None,
     };
-    Some((action, arg))
+    Some(ParsedSchemeUiCommand { action, arg })
 }
 
 pub(super) fn parse_disclosure_depth(raw: &str) -> DisclosureDepth {
@@ -158,7 +165,7 @@ pub(super) fn parse_disclosure_depth(raw: &str) -> DisclosureDepth {
 }
 
 #[doc(hidden)]
-pub fn parse_detour_mode(raw: &str) -> DetourMode {
+pub fn parse_detour_mode_or_mainline(raw: &str) -> DetourMode {
     match raw {
         "blocker-active" => DetourMode::BlockerActive,
         "side-quest-active" => DetourMode::SideQuestActive,
@@ -178,16 +185,30 @@ pub fn is_reserved_governance_cas_key(key: &str) -> bool {
         || trimmed.ends_with(":facts")
 }
 
+/// Host capability bundle supplied to [`run_one_atomic_effect`].
+pub struct AtomicEffectExecutionContext {
+    pub cas: Option<Arc<StorageCasStore<TursoAgentStorage>>>,
+    pub sandbox: Option<Arc<AllowlistSandboxRunner>>,
+    pub governance_host: Arc<GovernanceHostController>,
+    pub http_llm: Option<Arc<OpenAiCompatibleHttpClient>>,
+    pub loopback_llm_response: Option<Arc<str>>,
+}
+
+/// Executes one Scheme-emitted atomic effect against the mounted host substrate capabilities.
 pub async fn run_one_atomic_effect(
-    cas: Option<Arc<StorageCasStore<TursoAgentStorage>>>,
-    sandbox: Option<Arc<AllowlistSandboxRunner>>,
-    governance_host: Arc<GovernanceHostController>,
-    http_llm: Option<Arc<OpenAiCompatibleHttpClient>>,
-    loopback_llm_response: Option<Arc<str>>,
+    context: AtomicEffectExecutionContext,
     effect: SchemeAtomicEffect,
 ) -> SchemeAtomicReceipt {
+    let AtomicEffectExecutionContext {
+        cas,
+        sandbox,
+        governance_host,
+        http_llm,
+        loopback_llm_response,
+    } = context;
     match effect {
-        SchemeAtomicEffect::CasGet { effect_id, key } => {
+        SchemeAtomicEffect::CasGet(payload) => {
+            let crate::SchemeCasGetEffect { effect_id, key } = payload;
             let Some(store) = cas else {
                 return SchemeAtomicReceipt::EffectError {
                     effect_id,
@@ -200,11 +221,12 @@ pub async fn run_one_atomic_effect(
                 Err(message) => SchemeAtomicReceipt::EffectError { effect_id, message },
             }
         }
-        SchemeAtomicEffect::CasPut {
-            effect_id,
-            key,
-            bytes,
-        } => {
+        SchemeAtomicEffect::CasPut(payload) => {
+            let crate::SchemeCasPutEffect {
+                effect_id,
+                key,
+                bytes,
+            } = payload;
             if is_reserved_governance_cas_key(&key) {
                 return SchemeAtomicReceipt::EffectError {
                     effect_id,
@@ -441,7 +463,7 @@ pub(super) fn sync_ui_action_fleet_to_control_plane(
     let scheme_detour = step
         .detour_modes
         .first()
-        .map(|s| parse_detour_mode(s))
+        .map(|s| parse_detour_mode_or_mainline(s))
         .unwrap_or(DetourMode::Mainline);
     let effective_detour = if has_defeater {
         DetourMode::BlockerActive
@@ -524,9 +546,6 @@ pub(super) fn sync_post_gate_fleet_to_control_plane(
     Ok(())
 }
 
-/// Runs the dynamic-VM `marlin-scheme-host` daemon loading `.o1` modules from `MARLIN_SCHEME_DIR`.
-#[cfg(not(feature = "external-program"))]
-
 pub(super) fn is_loopback_bind_addr(bind_addr: &str) -> bool {
     let trimmed = bind_addr.trim();
     if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
@@ -574,4 +593,3 @@ pub fn resolve_bridge_auth_header(
         }
     }
 }
-

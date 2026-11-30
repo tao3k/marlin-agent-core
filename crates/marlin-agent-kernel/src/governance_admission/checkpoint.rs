@@ -15,8 +15,7 @@ use super::codec::{
 };
 use super::types::{
     GOVERNANCE_DURABLE_CHECKPOINT_MAGIC, GOVERNANCE_DURABLE_CHECKPOINT_VERSION,
-    GovernanceAdmissionError, GovernanceProofDigest, GovernanceProofEpoch,
-    SynthesizedCedarPolicy,
+    GovernanceAdmissionError, GovernanceProofDigest, GovernanceProofEpoch, SynthesizedCedarPolicy,
 };
 
 /// Durable tamper-evident checkpoint snapshot of `GovernanceAdmissionGate`
@@ -45,82 +44,74 @@ pub struct GovernanceDurableCheckpoint {
 }
 
 impl GovernanceDurableCheckpoint {
-    /// Serializes into canonical `MGV1` v2 length-prefixed binary bytes followed by a
-    /// 32-byte FIPS 180-4 SHA-256 integrity digest over all preceding bytes.
-    pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(512);
+    fn encode_header(&self, buf: &mut Vec<u8>) {
         buf.extend_from_slice(GOVERNANCE_DURABLE_CHECKPOINT_MAGIC);
-        put_u32(&mut buf, self.schema_version);
+        put_u32(buf, self.schema_version);
         buf.push(u8::from(self.last_admitted));
-        put_u64(&mut buf, self.min_revocation_epoch.get());
-        put_u64(&mut buf, self.policy_revision);
+        put_u64(buf, self.min_revocation_epoch.get());
+        put_u64(buf, self.policy_revision);
         buf.push(u8::from(self.breaker_tripped));
-        put_u64(&mut buf, self.breaker_trip_epoch.get());
-        put_u32(&mut buf, self.breaker_budget_used);
+        put_u64(buf, self.breaker_trip_epoch.get());
+        put_u32(buf, self.breaker_budget_used);
         put_opt_str(
-            &mut buf,
+            buf,
             self.breaker_last_trip_reason
                 .as_ref()
                 .map(BreakerTripReason::as_str),
         );
-        put_opt_str(
-            &mut buf,
-            self.assessment_digest
-                .as_ref()
-                .map(GovernanceProofDigest::as_str),
-        );
-        put_opt_str(
-            &mut buf,
-            self.taint_proof_digest
-                .as_ref()
-                .map(GovernanceProofDigest::as_str),
-        );
-        put_opt_str(
-            &mut buf,
-            self.fixpoint_proof_digest
-                .as_ref()
-                .map(GovernanceProofDigest::as_str),
-        );
-        put_opt_str(
-            &mut buf,
-            self.temporal_proof_digest
-                .as_ref()
-                .map(GovernanceProofDigest::as_str),
-        );
-        put_opt_str(
-            &mut buf,
-            self.invalidation_digest
-                .as_ref()
-                .map(GovernanceProofDigest::as_str),
-        );
-        put_str_vec(&mut buf, &self.rejection_reasons);
+    }
+
+    fn encode_proof_digests(&self, buf: &mut Vec<u8>) {
+        let digests = [
+            &self.assessment_digest,
+            &self.taint_proof_digest,
+            &self.fixpoint_proof_digest,
+            &self.temporal_proof_digest,
+            &self.invalidation_digest,
+        ];
+        for digest in digests {
+            put_opt_str(buf, digest.as_ref().map(GovernanceProofDigest::as_str));
+        }
+    }
+
+    fn encode_collections(&self, buf: &mut Vec<u8>) {
+        put_str_vec(buf, &self.rejection_reasons);
         put_str_iter(
-            &mut buf,
+            buf,
             self.fenced_actors.len(),
             self.fenced_actors.iter().map(GovernedSubjectName::as_str),
         );
         put_str_iter(
-            &mut buf,
+            buf,
             self.blocked_tools.len(),
             self.blocked_tools.iter().map(GovernedSubjectName::as_str),
         );
         put_str_iter(
-            &mut buf,
+            buf,
             self.retracted_conclusions.len(),
             self.retracted_conclusions.iter().map(DerivationId::as_str),
         );
-        put_u32(&mut buf, self.cedar_policies.len() as u32);
+        put_u32(buf, self.cedar_policies.len() as u32);
         for p in &self.cedar_policies {
-            put_str(&mut buf, p.policy_id.as_str());
-            put_str(&mut buf, &p.source);
+            put_str(buf, p.policy_id.as_str());
+            put_str(buf, &p.source);
         }
         if self.schema_version >= 2 {
-            put_u32(&mut buf, self.resource_scopes.len() as u32);
+            put_u32(buf, self.resource_scopes.len() as u32);
             for (resource, scope) in &self.resource_scopes {
-                put_str(&mut buf, resource.as_str());
-                put_str(&mut buf, scope);
+                put_str(buf, resource.as_str());
+                put_str(buf, scope);
             }
         }
+    }
+
+    /// Serializes into canonical `MGV1` v2 length-prefixed binary bytes followed by a
+    /// 32-byte FIPS 180-4 SHA-256 integrity digest over all preceding bytes.
+    pub fn to_canonical_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(512);
+        self.encode_header(&mut buf);
+        self.encode_proof_digests(&mut buf);
+        self.encode_collections(&mut buf);
         let mac = sha256_bytes(&buf);
         buf.extend_from_slice(&mac);
         buf
@@ -280,4 +271,3 @@ impl GovernanceDurableCheckpoint {
         })
     }
 }
-

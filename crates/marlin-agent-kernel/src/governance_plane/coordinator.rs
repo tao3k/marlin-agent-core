@@ -12,8 +12,7 @@ use crate::execution_breaker::{
 };
 
 use super::chatroom_sod::{
-    ChatroomIngressGovernor, ChatroomIngressReceipt, DualControlSodLedger,
-    ExternalIngressRequest,
+    ChatroomIngressGovernor, ChatroomIngressReceipt, DualControlSodLedger, ExternalIngressRequest,
 };
 use super::delegated_authz::{DelegatedAgentAuthzLedger, DelegatedAgentTicket};
 use super::multi_tenant::{MultiTenantIsolationFence, TenantExecutionTicket};
@@ -33,6 +32,16 @@ struct CoordinatorState {
 pub struct BackendSecurityGovernanceCoordinator {
     breaker: Arc<ExecutionCircuitBreaker>,
     state: Arc<Mutex<CoordinatorState>>,
+}
+
+/// Typed request bundling tenant, delegation, tool, and IFC checks for a governed side effect.
+#[derive(Clone, Debug)]
+pub struct GovernedSideEffectRequest<'a> {
+    pub tenant_ticket: &'a TenantExecutionTicket,
+    pub target_tenant: &'a GovernanceTenantId,
+    pub delegation_ticket: Option<&'a DelegatedAgentTicket>,
+    pub tool_label: String,
+    pub ifc: &'a ToolIfcContext,
 }
 
 impl BackendSecurityGovernanceCoordinator {
@@ -70,8 +79,7 @@ impl BackendSecurityGovernanceCoordinator {
         match guard.chatroom.ingest_external(request) {
             Ok(receipt) => Ok(receipt),
             Err(err @ GovernancePlaneRejection::ForgedExternalIngressDenied) => {
-                let reason =
-                    BreakerTripReason::new("auto-trip:forged-external-chatroom-ingress")?;
+                let reason = BreakerTripReason::new("auto-trip:forged-external-chatroom-ingress")?;
                 let _ = self.breaker.trip(reason);
                 Err(err)
             }
@@ -91,9 +99,8 @@ impl BackendSecurityGovernanceCoordinator {
             .map_err(|_| GovernancePlaneRejection::LockPoisoned)?;
         // Enforce RFC 9470 step-up + non-agent actor provenance first.
         let _priv_receipt = guard.delegation.execute_privileged_human(actor)?;
-        let breaker_actor = BreakerActor::VerifiedHuman(BreakerActorId::new(
-            actor.actor_id().as_str(),
-        )?);
+        let breaker_actor =
+            BreakerActor::VerifiedHuman(BreakerActorId::new(actor.actor_id().as_str())?);
         Ok(self.breaker.rearm(&breaker_actor)?)
     }
 
@@ -102,22 +109,22 @@ impl BackendSecurityGovernanceCoordinator {
     /// a high-impact backend side effect.
     pub fn authorize_governed_side_effect(
         &self,
-        tenant_ticket: &TenantExecutionTicket,
-        target_tenant: &GovernanceTenantId,
-        delegation_ticket: Option<&DelegatedAgentTicket>,
-        tool_label: impl Into<String>,
-        ifc: &ToolIfcContext,
+        request: GovernedSideEffectRequest<'_>,
     ) -> Result<ExecutionBreakerCommitReceipt, GovernancePlaneRejection> {
         let mut guard = self
             .state
             .lock()
             .map_err(|_| GovernancePlaneRejection::LockPoisoned)?;
-        guard.tenants.enforce_ticket(tenant_ticket, target_tenant)?;
-        if let Some(ticket) = delegation_ticket {
+        guard
+            .tenants
+            .enforce_ticket(request.tenant_ticket, request.target_tenant)?;
+        if let Some(ticket) = request.delegation_ticket {
             guard.delegation.execute_delegated(ticket)?;
         }
         guard.chatroom.authorize_tool_execution()?;
-        Ok(self.breaker.authorize_side_effect(tool_label, ifc)?)
+        Ok(self
+            .breaker
+            .authorize_side_effect(request.tool_label, request.ifc)?)
     }
 
     pub fn with_ledgers<T>(

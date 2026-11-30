@@ -154,7 +154,10 @@ impl fmt::Display for TransparencyLogRejection {
             Self::LeafIndexOutOfBounds {
                 leaf_index,
                 tree_size,
-            } => write!(f, "leaf index {leaf_index} out of bounds for tree size {tree_size}"),
+            } => write!(
+                f,
+                "leaf index {leaf_index} out of bounds for tree size {tree_size}"
+            ),
             Self::InvalidInclusionProof => write!(f, "RFC 6962 Merkle inclusion proof failed"),
             Self::HistoryRollback {
                 prev_size,
@@ -171,7 +174,10 @@ impl fmt::Display for TransparencyLogRejection {
                 fp.conflicting_root.as_str()
             ),
             Self::ConsistencyProofMismatch => {
-                write!(f, "RFC 6962 append-only consistency proof failed (history rewrite)")
+                write!(
+                    f,
+                    "RFC 6962 append-only consistency proof failed (history rewrite)"
+                )
             }
         }
     }
@@ -252,6 +258,92 @@ impl GovernanceTransparencyLog {
     }
 }
 
+fn shift_trailing_zero_bits(fn_idx: &mut usize, sn: &mut usize) {
+    if *fn_idx != 0 {
+        let shift = fn_idx.trailing_zeros();
+        *fn_idx >>= shift;
+        *sn >>= shift;
+    }
+}
+
+fn verify_same_or_empty_progression(
+    prev: &GovernanceTreeHead,
+    next: &GovernanceTreeHead,
+    proof: &MerkleConsistencyProof,
+) -> Result<bool, TransparencyLogRejection> {
+    if next.tree_size == prev.tree_size {
+        if prev.root_hash != next.root_hash {
+            return Err(TransparencyLogRejection::SplitViewEquivocation(
+                SplitViewEquivocationFraudProof {
+                    tree_size: prev.tree_size,
+                    first_root: prev.root_digest(),
+                    conflicting_root: next.root_digest(),
+                },
+            ));
+        }
+        let invalid = (prev.tree_size == 0 && prev.root_hash != governance_sha256_bytes(&[]))
+            || proof.first_size != prev.tree_size
+            || proof.second_size != next.tree_size
+            || !proof.consistency_path.is_empty();
+        return if invalid {
+            Err(TransparencyLogRejection::ConsistencyProofMismatch)
+        } else {
+            Ok(true)
+        };
+    }
+    if prev.tree_size == 0 {
+        let invalid = prev.root_hash != governance_sha256_bytes(&[])
+            || proof.first_size != 0
+            || proof.second_size != next.tree_size
+            || !proof.consistency_path.is_empty();
+        return if invalid {
+            Err(TransparencyLogRejection::ConsistencyProofMismatch)
+        } else {
+            Ok(true)
+        };
+    }
+    Ok(false)
+}
+
+fn fold_consistency_path(
+    prev: &GovernanceTreeHead,
+    next: &GovernanceTreeHead,
+    proof: &MerkleConsistencyProof,
+) -> Result<(), TransparencyLogRejection> {
+    let shift = (prev.tree_size - 1).trailing_ones();
+    let mut fn_idx = (prev.tree_size - 1) >> shift;
+    let mut sn = (next.tree_size - 1) >> shift;
+    let mut path_iter = proof.consistency_path.iter();
+    let (mut fr, mut sr) = if prev.tree_size.is_power_of_two() {
+        (prev.root_hash, prev.root_hash)
+    } else {
+        let Some(&first_node) = path_iter.next() else {
+            return Err(TransparencyLogRejection::ConsistencyProofMismatch);
+        };
+        (first_node, first_node)
+    };
+
+    for &c in path_iter {
+        if sn == 0 {
+            return Err(TransparencyLogRejection::ConsistencyProofMismatch);
+        }
+        if (fn_idx & 1) == 1 || fn_idx == sn {
+            fr = hash_children(&c, &fr);
+            sr = hash_children(&c, &sr);
+            shift_trailing_zero_bits(&mut fn_idx, &mut sn);
+        } else {
+            sr = hash_children(&sr, &c);
+        }
+        fn_idx >>= 1;
+        sn >>= 1;
+    }
+
+    if sn != 0 || fr != prev.root_hash || sr != next.root_hash {
+        return Err(TransparencyLogRejection::ConsistencyProofMismatch);
+    }
+    Ok(())
+}
+
 /// Verifies an RFC 6962 §2.1.1 Merkle inclusion proof for `leaf_data` against `head`.
 pub fn verify_inclusion_proof(
     leaf_data: &[u8],
@@ -274,10 +366,7 @@ pub fn verify_inclusion_proof(
         }
         if (fn_idx & 1) == 1 || fn_idx == sn {
             r = hash_children(p, &r);
-            while (fn_idx & 1) == 0 && fn_idx != 0 {
-                fn_idx >>= 1;
-                sn >>= 1;
-            }
+            shift_trailing_zero_bits(&mut fn_idx, &mut sn);
         } else {
             r = hash_children(&r, p);
         }
@@ -304,33 +393,7 @@ pub fn verify_tree_head_progression(
             next_size: next.tree_size,
         });
     }
-    if next.tree_size == prev.tree_size {
-        if prev.root_hash != next.root_hash {
-            return Err(TransparencyLogRejection::SplitViewEquivocation(
-                SplitViewEquivocationFraudProof {
-                    tree_size: prev.tree_size,
-                    first_root: prev.root_digest(),
-                    conflicting_root: next.root_digest(),
-                },
-            ));
-        }
-        if (prev.tree_size == 0 && prev.root_hash != governance_sha256_bytes(&[]))
-            || proof.first_size != prev.tree_size
-            || proof.second_size != next.tree_size
-            || !proof.consistency_path.is_empty()
-        {
-            return Err(TransparencyLogRejection::ConsistencyProofMismatch);
-        }
-        return Ok(());
-    }
-    if prev.tree_size == 0 {
-        if prev.root_hash != governance_sha256_bytes(&[])
-            || proof.first_size != 0
-            || proof.second_size != next.tree_size
-            || !proof.consistency_path.is_empty()
-        {
-            return Err(TransparencyLogRejection::ConsistencyProofMismatch);
-        }
+    if verify_same_or_empty_progression(prev, next, proof)? {
         return Ok(());
     }
     if proof.first_size != prev.tree_size
@@ -339,46 +402,7 @@ pub fn verify_tree_head_progression(
     {
         return Err(TransparencyLogRejection::ConsistencyProofMismatch);
     }
-
-    let mut fn_idx = prev.tree_size - 1;
-    let mut sn = next.tree_size - 1;
-    while (fn_idx & 1) == 1 {
-        fn_idx >>= 1;
-        sn >>= 1;
-    }
-
-    let mut path_iter = proof.consistency_path.iter();
-    let (mut fr, mut sr) = if prev.tree_size.is_power_of_two() {
-        (prev.root_hash, prev.root_hash)
-    } else {
-        let Some(&first_node) = path_iter.next() else {
-            return Err(TransparencyLogRejection::ConsistencyProofMismatch);
-        };
-        (first_node, first_node)
-    };
-
-    for &c in path_iter {
-        if sn == 0 {
-            return Err(TransparencyLogRejection::ConsistencyProofMismatch);
-        }
-        if (fn_idx & 1) == 1 || fn_idx == sn {
-            fr = hash_children(&c, &fr);
-            sr = hash_children(&c, &sr);
-            while (fn_idx & 1) == 0 && fn_idx != 0 {
-                fn_idx >>= 1;
-                sn >>= 1;
-            }
-        } else {
-            sr = hash_children(&sr, &c);
-        }
-        fn_idx >>= 1;
-        sn >>= 1;
-    }
-
-    if sn != 0 || fr != prev.root_hash || sr != next.root_hash {
-        return Err(TransparencyLogRejection::ConsistencyProofMismatch);
-    }
-    Ok(())
+    fold_consistency_path(prev, next, proof)
 }
 
 #[cfg(test)]

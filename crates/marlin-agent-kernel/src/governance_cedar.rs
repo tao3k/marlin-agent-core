@@ -19,20 +19,50 @@ use crate::governance_admission::{
     CedarPolicyId, GovernanceAdmissionError, GovernedSubjectName, SynthesizedCedarPolicy,
 };
 
+/// Effect polarity of a compiled Cedar policy statement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CedarEffect {
     Permit,
     Forbid,
 }
 
+/// Validated Cedar entity namespace/type name (e.g. `Marlin::Actor`, `Marlin::Role`).
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct CedarEntityType(String);
+
+impl CedarEntityType {
+    /// Creates a new Cedar entity type label.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Returns the raw Cedar entity type string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for CedarEntityType {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for CedarEntityType {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// Typed Cedar entity reference pairing an entity type with its unique identifier.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CedarEntityRef {
-    pub entity_type: String,
+    pub entity_type: CedarEntityType,
     pub entity_id: String,
 }
 
 impl CedarEntityRef {
-    pub fn new(entity_type: impl Into<String>, entity_id: impl Into<String>) -> Self {
+    pub fn new(entity_type: impl Into<CedarEntityType>, entity_id: impl Into<String>) -> Self {
         Self {
             entity_type: entity_type.into(),
             entity_id: entity_id.into(),
@@ -60,6 +90,7 @@ impl CedarEntityRef {
     }
 }
 
+/// Scope predicate matching a Cedar principal, action, or resource clause.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CedarScopeMatcher {
     Any,
@@ -81,18 +112,21 @@ impl CedarScopeMatcher {
     }
 }
 
+/// Typed scalar value bound in a Cedar evaluation `context` map.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CedarContextValue {
     Bool(bool),
     Str(String),
 }
 
+/// Comparison operator inside a Cedar `when` or `unless` condition clause.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CedarConditionOp {
     Eq,
     NotEq,
 }
 
+/// Single `context.<key> <op> <expected>` predicate within a Cedar condition block.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CedarWhenCondition {
     pub key: String,
@@ -125,6 +159,7 @@ fn eval_condition_block(
     Some(all_true)
 }
 
+/// Parsed and validated Cedar policy AST ready for deterministic evaluation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompiledCedarPolicy {
     pub policy_id: CedarPolicyId,
@@ -137,14 +172,27 @@ pub struct CompiledCedarPolicy {
 }
 
 impl CompiledCedarPolicy {
+    fn unless_block_waives(
+        &self,
+        block: &[CedarWhenCondition],
+        context: &BTreeMap<String, CedarContextValue>,
+    ) -> bool {
+        match self.effect {
+            // `forbid ... unless { B }` stays active unless the exemption `B` is explicitly
+            // proven true (`Some(true)`). Missing context keys (`None`) fail closed.
+            CedarEffect::Forbid => eval_condition_block(block, context) == Some(true),
+            // `permit ... unless { B }` fails closed on missing context keys (`None`),
+            // matching only when `B` is explicitly proven false (`Some(false)`).
+            CedarEffect::Permit => eval_condition_block(block, context) != Some(false),
+        }
+    }
+
+    /// Evaluates whether this compiled policy's scope and condition blocks match `req`.
     pub fn matches(&self, req: &CedarEvaluationRequest) -> bool {
-        if !self.principal.matches(&req.principal, &req.principal_roles) {
-            return false;
-        }
-        if !self.action.matches(&req.action, &[]) {
-            return false;
-        }
-        if !self.resource.matches(&req.resource, &req.resource_groups) {
+        let scopes_match = self.principal.matches(&req.principal, &req.principal_roles)
+            && self.action.matches(&req.action, &[])
+            && self.resource.matches(&req.resource, &req.resource_groups);
+        if !scopes_match {
             return false;
         }
         if !self.when_clauses.is_empty()
@@ -152,23 +200,42 @@ impl CompiledCedarPolicy {
         {
             return false;
         }
-        for block in &self.unless_clauses {
-            let waived = match self.effect {
-                // `forbid ... unless { B }` stays active unless the exemption `B` is explicitly
-                // proven true (`Some(true)`). Missing context keys (`None`) fail closed.
-                CedarEffect::Forbid => eval_condition_block(block, &req.context) == Some(true),
-                // `permit ... unless { B }` fails closed on missing context keys (`None`),
-                // matching only when `B` is explicitly proven false (`Some(false)`).
-                CedarEffect::Permit => eval_condition_block(block, &req.context) != Some(false),
-            };
-            if waived {
-                return false;
-            }
-        }
-        true
+        self.unless_clauses
+            .iter()
+            .all(|block| !self.unless_block_waives(block, &req.context))
     }
 }
 
+/// Information-flow taint and declassification state carried by a Cedar side-effect evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CedarIfcClassification {
+    Clean,
+    CleanDeclassified,
+    Tainted,
+    TaintedDeclassified,
+}
+
+impl CedarIfcClassification {
+    fn as_flags(self) -> (bool, bool) {
+        match self {
+            Self::Clean => (false, false),
+            Self::CleanDeclassified => (false, true),
+            Self::Tainted => (true, false),
+            Self::TaintedDeclassified => (true, true),
+        }
+    }
+}
+
+/// Structured side-effect inputs used to construct a [`CedarEvaluationRequest`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CedarSideEffectRequest<'a> {
+    pub actor: &'a GovernedSubjectName,
+    pub tool: &'a GovernedSubjectName,
+    pub resource: &'a GovernedSubjectName,
+    pub ifc: CedarIfcClassification,
+}
+
+/// Structured Cedar authorization query evaluated against compiled policies.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CedarEvaluationRequest {
     pub principal: CedarEntityRef,
@@ -180,13 +247,9 @@ pub struct CedarEvaluationRequest {
 }
 
 impl CedarEvaluationRequest {
-    pub fn for_side_effect(
-        actor: &GovernedSubjectName,
-        tool: &GovernedSubjectName,
-        resource: &GovernedSubjectName,
-        tainted: bool,
-        declassified: bool,
-    ) -> Self {
+    /// Builds a side-effect authorization request with actor role inference and IFC context.
+    pub fn for_side_effect(request: CedarSideEffectRequest<'_>) -> Self {
+        let (tainted, declassified) = request.ifc.as_flags();
         let mut context = BTreeMap::new();
         context.insert("tainted".to_owned(), CedarContextValue::Bool(tainted));
         context.insert(
@@ -195,10 +258,10 @@ impl CedarEvaluationRequest {
         );
         context.insert("step_up_fresh".to_owned(), CedarContextValue::Bool(false));
         Self {
-            principal: CedarEntityRef::actor(actor.as_str()),
-            principal_roles: infer_actor_roles(actor.as_str()),
-            action: CedarEntityRef::action(tool.as_str()),
-            resource: CedarEntityRef::resource(resource.as_str()),
+            principal: CedarEntityRef::actor(request.actor.as_str()),
+            principal_roles: infer_actor_roles(request.actor.as_str()),
+            action: CedarEntityRef::action(request.tool.as_str()),
+            resource: CedarEntityRef::resource(request.resource.as_str()),
             resource_groups: Vec::new(),
             context,
         }
@@ -228,6 +291,7 @@ pub fn infer_actor_roles(actor: &str) -> Vec<CedarEntityRef> {
     }
 }
 
+/// Outcome of evaluating a [`CedarEvaluationRequest`] under forbid-overrides-permit semantics.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CedarEvaluationDecision {
     Allow {
@@ -297,14 +361,21 @@ impl<'a> CedarParser<'a> {
         }
     }
 
+    fn skip_line_comment(&mut self) {
+        let rest = &self.bytes[self.pos..];
+        let advance = rest
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .unwrap_or(rest.len());
+        self.pos += advance;
+    }
+
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len() {
             if self.bytes[self.pos].is_ascii_whitespace() {
                 self.pos += 1;
             } else if self.bytes[self.pos..].starts_with(b"//") {
-                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
-                    self.pos += 1;
-                }
+                self.skip_line_comment();
             } else {
                 break;
             }
@@ -416,7 +487,7 @@ impl<'a> CedarParser<'a> {
                     return Err("empty Cedar entity identifier".to_owned());
                 }
                 return Ok(CedarEntityRef {
-                    entity_type: segments.join("::"),
+                    entity_type: CedarEntityType::new(segments.join("::")),
                     entity_id,
                 });
             }

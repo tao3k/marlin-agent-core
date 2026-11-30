@@ -38,17 +38,89 @@ pub struct SupplyChainDependencySpec {
     pub sha256_digest: String,
 }
 
+/// Typed identifier for a supply-chain build release.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SupplyChainReleaseId(String);
+
+impl SupplyChainReleaseId {
+    /// Creates a [`SupplyChainReleaseId`].
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrows the raw release identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SupplyChainReleaseId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for SupplyChainReleaseId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for SupplyChainReleaseId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Typed identifier for an independent hermetic builder attesting a release artifact.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SupplyChainBuilderId(String);
+
+impl SupplyChainBuilderId {
+    /// Creates a [`SupplyChainBuilderId`].
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrows the raw builder identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SupplyChainBuilderId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for SupplyChainBuilderId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for SupplyChainBuilderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Complete build provenance claim submitted for B14 release admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupplyChainBuildClaim {
-    pub release_id: String,
+    pub release_id: SupplyChainReleaseId,
     pub artifact_digest: String,
     pub dependencies: Vec<SupplyChainDependencySpec>,
     pub hermetic_sandbox: bool,
     pub network_access_during_build: bool,
-    pub builder_a_id: String,
+    pub builder_a_id: SupplyChainBuilderId,
     pub builder_a_digest: String,
-    pub builder_b_id: String,
+    pub builder_b_id: SupplyChainBuilderId,
     pub builder_b_digest: String,
 }
 
@@ -108,11 +180,11 @@ pub enum SupplyChainRejection {
 /// Deterministic admission receipt bound to the exact artifact, pinned deps, and builder pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupplyChainAdmissionReceipt {
-    pub release_id: String,
+    pub release_id: SupplyChainReleaseId,
     pub artifact_digest: String,
     pub verified_dependency_count: usize,
-    pub builder_a_id: String,
-    pub builder_b_id: String,
+    pub builder_a_id: SupplyChainBuilderId,
+    pub builder_b_id: SupplyChainBuilderId,
     pub receipt_digest: String,
 }
 
@@ -193,42 +265,20 @@ impl SupplyChainProvenanceGate {
         identifier: impl Into<String>,
         cve_id: impl Into<String>,
     ) {
-        self.cve_tombstones.insert(
-            identifier.into().trim().to_ascii_lowercase(),
-            cve_id.into(),
-        );
+        self.cve_tombstones
+            .insert(identifier.into().trim().to_ascii_lowercase(), cve_id.into());
     }
 
-    /// Evaluate and admit a B14 supply-chain build claim fail-closed.
-    pub fn admit_build(
-        &mut self,
-        claim: &SupplyChainBuildClaim,
-    ) -> Result<SupplyChainAdmissionReceipt, SupplyChainRejection> {
-        let release_id = claim.release_id.trim();
-        if release_id.is_empty() || self.admitted_releases.contains(release_id) {
-            return Err(SupplyChainRejection::InvalidOrReplayedReleaseId {
-                release_id: claim.release_id.clone(),
-            });
-        }
-        let artifact_digest = claim.artifact_digest.to_ascii_lowercase();
-        if !is_valid_sha256_hex(&artifact_digest) {
-            return Err(SupplyChainRejection::InvalidArtifactDigest {
-                digest: claim.artifact_digest.clone(),
-            });
-        }
-        if let Some(cve_id) = self.cve_tombstones.get(&artifact_digest) {
-            return Err(SupplyChainRejection::CveTombstoneMatched {
-                identifier: artifact_digest,
-                cve_id: cve_id.clone(),
-            });
-        }
-        if claim.dependencies.is_empty() {
+    fn validate_build_dependencies(
+        &self,
+        dependencies: &[SupplyChainDependencySpec],
+    ) -> Result<Vec<String>, SupplyChainRejection> {
+        if dependencies.is_empty() {
             return Err(SupplyChainRejection::EmptyDependencies);
         }
-
         let mut seen_deps: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut canonical_deps = Vec::with_capacity(claim.dependencies.len());
-        for dep in &claim.dependencies {
+        let mut canonical_deps = Vec::with_capacity(dependencies.len());
+        for dep in dependencies {
             let (pkg_key, ver_key) = canonical_pin_key(&dep.package_name, &dep.version);
             if pkg_key.is_empty() || ver_key.is_empty() {
                 return Err(SupplyChainRejection::InvalidPackageCoordinate {
@@ -245,7 +295,6 @@ impl SupplyChainProvenanceGate {
             }
             let dep_digest = dep.sha256_digest.to_ascii_lowercase();
             let coord = format!("{pkg_key}@{ver_key}");
-
             if let Some(cve_id) = self.cve_tombstones.get(&coord) {
                 return Err(SupplyChainRejection::CveTombstoneMatched {
                     identifier: coord,
@@ -258,7 +307,6 @@ impl SupplyChainProvenanceGate {
                     cve_id: cve_id.clone(),
                 });
             }
-
             let Some(expected_digest) = self.allowlist_pins.get(&dep_key) else {
                 return Err(SupplyChainRejection::SlopsquattedOrUnregisteredPackage {
                     package_name: dep.package_name.clone(),
@@ -275,7 +323,14 @@ impl SupplyChainProvenanceGate {
             }
             canonical_deps.push(format!("{coord}:{dep_digest}"));
         }
+        canonical_deps.sort();
+        Ok(canonical_deps)
+    }
 
+    fn validate_hermetic_and_builders(
+        claim: &SupplyChainBuildClaim,
+        artifact_digest: &str,
+    ) -> Result<(String, String), SupplyChainRejection> {
         if !claim.hermetic_sandbox {
             return Err(SupplyChainRejection::NonHermeticBuild {
                 reason: "hermetic sandbox isolation was not enabled".to_owned(),
@@ -286,9 +341,8 @@ impl SupplyChainProvenanceGate {
                 reason: "network access occurred during build execution".to_owned(),
             });
         }
-
-        let builder_a = claim.builder_a_id.trim();
-        let builder_b = claim.builder_b_id.trim();
+        let builder_a = claim.builder_a_id.as_str().trim();
+        let builder_b = claim.builder_b_id.as_str().trim();
         if builder_a.is_empty() || builder_b.is_empty() {
             return Err(SupplyChainRejection::BuilderParityFailed {
                 reason: "both independent builder identities must be non-empty".to_owned(),
@@ -311,8 +365,35 @@ impl SupplyChainProvenanceGate {
                 ),
             });
         }
+        Ok((builder_a.to_owned(), builder_b.to_owned()))
+    }
 
-        canonical_deps.sort();
+    /// Evaluate and admit a B14 supply-chain build claim fail-closed.
+    pub fn admit_build(
+        &mut self,
+        claim: &SupplyChainBuildClaim,
+    ) -> Result<SupplyChainAdmissionReceipt, SupplyChainRejection> {
+        let release_id = claim.release_id.as_str().trim();
+        if release_id.is_empty() || self.admitted_releases.contains(release_id) {
+            return Err(SupplyChainRejection::InvalidOrReplayedReleaseId {
+                release_id: claim.release_id.as_str().to_owned(),
+            });
+        }
+        let artifact_digest = claim.artifact_digest.to_ascii_lowercase();
+        if !is_valid_sha256_hex(&artifact_digest) {
+            return Err(SupplyChainRejection::InvalidArtifactDigest {
+                digest: claim.artifact_digest.clone(),
+            });
+        }
+        if let Some(cve_id) = self.cve_tombstones.get(&artifact_digest) {
+            return Err(SupplyChainRejection::CveTombstoneMatched {
+                identifier: artifact_digest,
+                cve_id: cve_id.clone(),
+            });
+        }
+        let canonical_deps = self.validate_build_dependencies(&claim.dependencies)?;
+        let (builder_a, builder_b) = Self::validate_hermetic_and_builders(claim, &artifact_digest)?;
+
         let receipt_payload = format!(
             "b14|release={release_id}|artifact={artifact_digest}|builders={builder_a},{builder_b}|deps={}",
             canonical_deps.join(",")
@@ -321,11 +402,11 @@ impl SupplyChainProvenanceGate {
         self.admitted_releases.insert(release_id.to_owned());
 
         Ok(SupplyChainAdmissionReceipt {
-            release_id: release_id.to_owned(),
+            release_id: SupplyChainReleaseId::new(release_id),
             artifact_digest,
             verified_dependency_count: canonical_deps.len(),
-            builder_a_id: builder_a.to_owned(),
-            builder_b_id: builder_b.to_owned(),
+            builder_a_id: SupplyChainBuilderId::new(builder_a),
+            builder_b_id: SupplyChainBuilderId::new(builder_b),
             receipt_digest,
         })
     }

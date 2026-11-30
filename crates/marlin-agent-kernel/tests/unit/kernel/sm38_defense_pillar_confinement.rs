@@ -10,10 +10,11 @@
 use std::collections::BTreeSet;
 
 use marlin_agent_kernel::{
-    BilateralTreaty, CryptoRewrapClaim, FederatedOpClaim, FederatedOrgReciprocityGate,
-    FederatedOrgRejection, GovernanceProofDigest, GovernanceTransparencyLog, GovernanceTreeHead,
-    KeyRotationShreddingGate, MerkleConsistencyProof, SupplyChainBuildClaim,
-    SupplyChainDependencySpec, SupplyChainProvenanceGate, SupplyChainRejection,
+    BilateralTreaty, BilateralTreatyId, CryptoRewrapClaim, FederatedOpClaim, FederatedOpId,
+    FederatedOrgReciprocityGate, FederatedOrgRejection, FederatedTimestampMs,
+    GovernanceProofDigest, GovernanceTransparencyLog, GovernanceTreeHead, KeyRotationShreddingGate,
+    MerkleConsistencyProof, SupplyChainBuildClaim, SupplyChainBuilderId, SupplyChainDependencySpec,
+    SupplyChainProvenanceGate, SupplyChainRejection, SupplyChainReleaseId,
     TransparencyLogRejection, ZkDisclosureClaim, ZkDisclosureRejection, ZkSelectiveDisclosureGate,
     compute_shard_merkle_root, governance_sha256_bytes, verify_tree_head_progression,
 };
@@ -166,7 +167,7 @@ fn sm38_b14_refuses_case_whitespace_builder_spoofing_pin_overwrite_cve_pin_and_r
     );
 
     let clean_claim = SupplyChainBuildClaim {
-        release_id: "rel-2026.11.27".to_owned(),
+        release_id: SupplyChainReleaseId::new("rel-2026.11.27"),
         artifact_digest: hex64('f'),
         dependencies: vec![
             SupplyChainDependencySpec {
@@ -182,15 +183,15 @@ fn sm38_b14_refuses_case_whitespace_builder_spoofing_pin_overwrite_cve_pin_and_r
         ],
         hermetic_sandbox: true,
         network_access_during_build: false,
-        builder_a_id: "builder-eu-nix-01".to_owned(),
+        builder_a_id: SupplyChainBuilderId::new("builder-eu-nix-01"),
         builder_a_digest: hex64('f'),
-        builder_b_id: "builder-us-nix-02".to_owned(),
+        builder_b_id: SupplyChainBuilderId::new("builder-us-nix-02"),
         builder_b_digest: hex64('f'),
     };
 
     // Hostile exploit 3: case/whitespace-spoofed single builder bypassing 2-builder independence.
     let mut spoofed_builder = clean_claim.clone();
-    spoofed_builder.builder_b_id = " BUILDER-EU-NIX-01 ".to_owned();
+    spoofed_builder.builder_b_id = SupplyChainBuilderId::new(" BUILDER-EU-NIX-01 ");
     assert!(
         matches!(
             gate.admit_build(&spoofed_builder),
@@ -250,14 +251,15 @@ fn sm38_b20_refuses_treaty_freeze_wipeout_epoch_rollback_and_self_reciprocity_ca
         .expect("register initial treaty");
 
     // Hostile exploit 2: case/whitespace self-reciprocity op claim.
+    let treaty_id = BilateralTreatyId::new("treaty-alpha-beta");
     let self_op = FederatedOpClaim {
-        op_id: "op-self-spoof".to_owned(),
-        treaty_id: "treaty-alpha-beta".to_owned(),
+        op_id: FederatedOpId::new("op-self-spoof"),
+        treaty_id: treaty_id.clone(),
         origin_org: "org-alpha".to_owned(),
         target_org: " ORG-ALPHA ".to_owned(),
         origin_signature_verified: true,
         target_signature_verified: true,
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: FederatedTimestampMs::new(1_700_000_000_000),
         payload_digest: hex64('7'),
     };
     assert!(
@@ -269,7 +271,7 @@ fn sm38_b20_refuses_treaty_freeze_wipeout_epoch_rollback_and_self_reciprocity_ca
     );
 
     // Hostile exploit 3: re-registering treaty must NEVER wipe an active dispute freeze.
-    gate.raise_dispute_freeze("treaty-alpha-beta")
+    gate.raise_dispute_freeze(&treaty_id)
         .expect("activate dispute freeze");
     assert!(
         matches!(
@@ -285,13 +287,13 @@ fn sm38_b20_refuses_treaty_freeze_wipeout_epoch_rollback_and_self_reciprocity_ca
 
     // Treaty must still block federated ops while frozen.
     let valid_op = FederatedOpClaim {
-        op_id: "op-clean-01".to_owned(),
-        treaty_id: "treaty-alpha-beta".to_owned(),
+        op_id: FederatedOpId::new("op-clean-01"),
+        treaty_id: treaty_id.clone(),
         origin_org: "org-alpha".to_owned(),
         target_org: "org-beta".to_owned(),
         origin_signature_verified: true,
         target_signature_verified: true,
-        observed_unix_ms: 1_700_000_000_000,
+        observed_unix_ms: FederatedTimestampMs::new(1_700_000_000_000),
         payload_digest: hex64('7'),
     };
     assert!(matches!(
@@ -300,7 +302,7 @@ fn sm38_b20_refuses_treaty_freeze_wipeout_epoch_rollback_and_self_reciprocity_ca
     ));
 
     // Hostile exploit 4: rolling back treaty_epoch (2 -> 1) after resolution must fail closed.
-    gate.resolve_dispute_freeze("treaty-alpha-beta")
+    gate.resolve_dispute_freeze(&treaty_id)
         .expect("resolve freeze");
     assert!(
         gate.register_treaty(BilateralTreaty {

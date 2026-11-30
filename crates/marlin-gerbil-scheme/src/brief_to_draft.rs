@@ -269,7 +269,7 @@ fn decode_proposal(
         return Err(GerbilBriefSettingsError::Projection);
     }
     let node = |index| match nodes.element(index)?.as_ref().scalar()? {
-        SchemeScalar::Fixnum(code) => decode_brief_node(code),
+        SchemeScalar::Fixnum(code) => decode_brief_node(code as i64),
         _ => Err(GerbilBriefSettingsError::Projection),
     };
     Ok(BriefProposal {

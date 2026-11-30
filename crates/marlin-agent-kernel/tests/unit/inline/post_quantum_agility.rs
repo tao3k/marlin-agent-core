@@ -4,7 +4,10 @@
 
 //! Unit tests for `post_quantum_agility`.
 
-use super::{CryptoSuite, HybridSignatureEnvelope, PostQuantumAgilityGate, PostQuantumRejection};
+use super::{
+    CryptoSuite, HybridSignatureEnvelope, PostQuantumAgilityGate, PostQuantumRejection,
+    SignatureDomainTag,
+};
 
 fn hex64(ch: char) -> String {
     std::iter::repeat_n(ch, 64).collect()
@@ -14,7 +17,7 @@ fn clean_env(ots_leaf_index: u64) -> HybridSignatureEnvelope {
     HybridSignatureEnvelope {
         envelope_id: format!("env-{ots_leaf_index}"),
         suite: CryptoSuite::HybridEd25519MlDsa65,
-        domain_tag: "marlin.governance.release.v1".to_owned(),
+        domain_tag: SignatureDomainTag::new("marlin.governance.release.v1"),
         payload_digest: hex64('a'),
         classical_leg_verified: true,
         pq_leg_verified: true,

@@ -103,18 +103,19 @@ impl<H: TaskActorStepHandler> TaskActorKernelExecutor<H> {
         &self,
         envelope: &MarlinDispatchEnvelope,
     ) -> Result<(), TaskActorRuntimeError> {
-        let tool_name = GovernedSubjectName::new(format!("graph_dispatch:{:?}", envelope.operation))
-            .unwrap_or_else(|_| GovernedSubjectName::new("graph_dispatch").unwrap());
+        let tool_name =
+            GovernedSubjectName::new(format!("graph_dispatch:{:?}", envelope.operation))
+                .unwrap_or_else(|_| GovernedSubjectName::new("graph_dispatch").unwrap());
         let resource_name = GovernedSubjectName::new(envelope.task_id.as_str())
             .unwrap_or_else(|_| GovernedSubjectName::new("task_actor").unwrap());
         self.governance_gate
-            .authorize_side_effect_on_resource(
-                self.derivation_id.as_ref(),
-                &self.governance_actor,
-                &tool_name,
-                &resource_name,
-                &self.ifc_context,
-            )
+            .authorize_side_effect_on_resource(crate::ResourceSideEffectRequest {
+                derivation_id: self.derivation_id.as_ref(),
+                actor: &self.governance_actor,
+                tool: &tool_name,
+                resource: &resource_name,
+                ifc: &self.ifc_context,
+            })
             .map(|_| ())
             .map_err(|err| TaskActorRuntimeError::GovernanceDenied {
                 reason: err.to_string(),

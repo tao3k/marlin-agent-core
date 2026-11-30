@@ -6,7 +6,8 @@
 
 #[cfg(not(feature = "external-program"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    marlin_gerbil_scheme::scheme_host_runtime::run_dynamic_scheme_host()
+    marlin_gerbil_scheme::scheme_host_runtime::run_dynamic_scheme_host()?;
+    Ok(())
 }
 
 #[cfg(feature = "external-program")]

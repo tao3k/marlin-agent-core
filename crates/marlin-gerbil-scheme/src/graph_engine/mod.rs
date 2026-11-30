@@ -7,19 +7,23 @@
 
 mod bridge;
 mod decoders;
+mod oracle;
 mod types;
 
 pub use bridge::{
-    GraphEngineLinkedBridge, GraphEngineOracleHandle, GraphEngineOracleServer,
-    GraphEngineRootedOracle, encode_graph_engine_dispatch_request,
+    GraphEngineLinkedBridge, GraphEngineWorkbenchTabsRequest, encode_graph_engine_dispatch_request,
     encode_graph_engine_governed_context_request, encode_graph_engine_reconcile_request,
-    encode_graph_engine_workbench_tabs_request, graph_engine_oracle_channel,
-    invoke_linked_graph_engine_dispatch, invoke_linked_graph_engine_governed_context,
-    invoke_linked_graph_engine_reconcile, invoke_linked_graph_engine_workbench_tabs,
+    encode_graph_engine_workbench_tabs_request, invoke_linked_graph_engine_dispatch,
+    invoke_linked_graph_engine_governed_context, invoke_linked_graph_engine_reconcile,
+    invoke_linked_graph_engine_workbench_tabs,
 };
 pub use decoders::{
     decode_graph_engine_dispatch_vector, decode_graph_engine_governed_context_vector,
     decode_graph_engine_reconcile_vector, decode_graph_engine_workbench_tabs_vector,
+};
+pub use oracle::{
+    GraphEngineOracleHandle, GraphEngineOracleServer, GraphEngineRootedOracle,
+    GraphEngineRootedProcedures, graph_engine_oracle_channel,
 };
 pub use types::{
     GraphEngineDispatchProjection, GraphEngineGovernedContextProjection, GraphEngineLinkedExports,

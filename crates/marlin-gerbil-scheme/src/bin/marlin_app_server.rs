@@ -6,7 +6,8 @@
 
 #[cfg(not(feature = "external-program"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    marlin_gerbil_scheme::app_server_launcher::run_dynamic_app_server()
+    marlin_gerbil_scheme::app_server_launcher::run_dynamic_app_server()?;
+    Ok(())
 }
 
 #[cfg(feature = "external-program")]

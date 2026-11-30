@@ -101,6 +101,42 @@ pub struct FederatedArbitrationLivenessGate {
     cases: BTreeMap<String, ArbitrationCaseState>,
 }
 
+/// Validated identifier for a federated arbitration liveness case.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ArbitrationCaseId(String);
+
+impl ArbitrationCaseId {
+    /// Creates an [`ArbitrationCaseId`] from a case identifier string.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrows the raw case identifier string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for ArbitrationCaseId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for ArbitrationCaseId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for ArbitrationCaseId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl FederatedArbitrationLivenessGate {
     pub fn new(max_attempts: u32) -> Result<Self, ArbitrationRejection> {
         if max_attempts == 0 {
@@ -113,15 +149,15 @@ impl FederatedArbitrationLivenessGate {
     }
 
     #[must_use]
-    pub fn phase_of(&self, case_id: &str) -> ArbitrationPhase {
+    pub fn phase_of(&self, case_id: &ArbitrationCaseId) -> ArbitrationPhase {
         self.cases
-            .get(case_id)
+            .get(case_id.as_str())
             .map_or(ArbitrationPhase::Active, |c| c.phase)
     }
 
     #[must_use]
-    pub fn attempts_of(&self, case_id: &str) -> u32 {
-        self.cases.get(case_id).map_or(0, |c| c.attempts)
+    pub fn attempts_of(&self, case_id: &ArbitrationCaseId) -> u32 {
+        self.cases.get(case_id.as_str()).map_or(0, |c| c.attempts)
     }
 
     fn detect_cycle(edges: &[(String, String)]) -> Option<String> {
@@ -205,18 +241,19 @@ impl FederatedArbitrationLivenessGate {
     /// Escalate/abort an active case once a deadlock cycle is detected or retry budget is exhausted.
     pub fn escalate_or_abort(
         &mut self,
-        case_id: &str,
+        case_id: &ArbitrationCaseId,
     ) -> Result<ArbitrationReceipt, ArbitrationRejection> {
-        let entry = self.cases.entry(case_id.to_owned()).or_default();
+        let case_str = case_id.as_str();
+        let entry = self.cases.entry(case_str.to_owned()).or_default();
         if entry.phase != ArbitrationPhase::Active {
             return Err(ArbitrationRejection::TerminalReentryRefused {
-                case_id: case_id.to_owned(),
+                case_id: case_str.to_owned(),
                 phase: entry.phase,
             });
         }
         if !entry.deadlock_detected && entry.attempts < self.max_attempts {
             return Err(ArbitrationRejection::EscalationNotJustified {
-                case_id: case_id.to_owned(),
+                case_id: case_str.to_owned(),
                 attempts: entry.attempts,
                 max_attempts: self.max_attempts,
             });
@@ -224,13 +261,13 @@ impl FederatedArbitrationLivenessGate {
         entry.phase = ArbitrationPhase::Escalated;
         let receipt_digest = sha256_hex(
             format!(
-                "b13|case={case_id}|phase=escalated|attempts={}|deadlock={}",
+                "b13|case={case_str}|phase=escalated|attempts={}|deadlock={}",
                 entry.attempts, entry.deadlock_detected
             )
             .as_bytes(),
         );
         Ok(ArbitrationReceipt {
-            case_id: case_id.to_owned(),
+            case_id: case_str.to_owned(),
             phase: ArbitrationPhase::Escalated,
             attempts: entry.attempts,
             deadlock_detected: entry.deadlock_detected,

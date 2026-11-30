@@ -21,9 +21,7 @@ use marlin_agent_runtime::{
     AtomicEffect, AtomicEffectExecutor, AtomicEffectReceipt, CasGetEffectPayload,
     CasPutEffectPayload, LlmCompleteEffectPayload, SandboxRunEffectPayload,
 };
-use marlin_gerbil_scheme::{
-    SchemeAtomicEffect, SchemeAtomicReceipt, SchemeFleetSessionDriver,
-};
+use marlin_gerbil_scheme::{SchemeAtomicEffect, SchemeAtomicReceipt, SchemeFleetSessionDriver};
 
 use super::helpers::{
     decode_effect, encode_receipt, flag, make_prod_turso_executor, read_sym, sym, txt, vec_obj,
@@ -318,15 +316,23 @@ pub(super) fn run_phase_7<'vm>(
     // Drive Boot #5 via the production thin `SchemeFleetSessionDriver` handle!
     let mut driver5 = SchemeFleetSessionDriver::open(
         runtime,
-        &scheme_ctrl_open,
-        scheme_ctrl_dispatch,
-        scheme_ctrl_audit,
-        restored_fleet5,
-        "L3",
+        marlin_gerbil_scheme::FleetSessionOpenRequest {
+            open_proc: &scheme_ctrl_open,
+            dispatch_proc: scheme_ctrl_dispatch,
+            audit_proc: scheme_ctrl_audit,
+            fleet: restored_fleet5,
+            disclosure_level: "L3",
+        },
     )
     .expect("open SchemeFleetSessionDriver on Boot #5");
     let step5 = driver5
-        .dispatch("task-drill-l3", None, None, &[], false)
+        .dispatch(marlin_gerbil_scheme::FleetDispatchRequest {
+            action_sym: "task-drill-l3",
+            task_id: None,
+            arg: None,
+            receipts: &[],
+            auto_archive: marlin_gerbil_scheme::FleetAutoArchiveMode::Disabled,
+        })
         .expect("dispatch L3 via SchemeFleetSessionDriver");
     assert_eq!(step5.disclosure_level, "L3");
     assert_eq!(step5.visible_tab_ids.len(), 4);
@@ -334,67 +340,78 @@ pub(super) fn run_phase_7<'vm>(
 
     // Pump Boot #5 to quiescence via production `pump_until_quiescent` + live `bridge5`!
     let pump5 = driver5
-        .pump_until_quiescent(&[], false, 8, |scheme_effs| {
-            let runtime_effs: Vec<AtomicEffect> = scheme_effs
-                .into_iter()
-                .map(|eff| match eff {
-                    SchemeAtomicEffect::CasGet { effect_id, key } => {
-                        AtomicEffect::CasGet(CasGetEffectPayload { effect_id, key })
-                    }
-                    SchemeAtomicEffect::CasPut {
-                        effect_id,
-                        key,
-                        bytes,
-                    } => AtomicEffect::CasPut(CasPutEffectPayload {
-                        effect_id,
-                        key,
-                        bytes,
-                    }),
-                    SchemeAtomicEffect::LlmComplete { effect_id, request } => {
-                        AtomicEffect::LlmComplete(LlmCompleteEffectPayload { effect_id, request })
-                    }
-                    SchemeAtomicEffect::SandboxRun {
-                        effect_id,
-                        program,
-                        args,
-                        cwd,
-                    } => AtomicEffect::SandboxRun(SandboxRunEffectPayload {
-                        effect_id,
-                        program,
-                        args,
-                        cwd,
-                    }),
-                })
-                .collect();
-            let raw_rcpts = rt_tokio
-                .block_on(bridge5.run_atomic_effects(runtime_effs))
-                .map_err(|s| marlin_gerbil_scheme::AtomicEffectAbiError(s.to_string()))?;
-            Ok(raw_rcpts
-                .into_iter()
-                .map(|r| match r {
-                    AtomicEffectReceipt::CasHit(p) => SchemeAtomicReceipt::CasHit {
-                        effect_id: p.effect_id,
-                        bytes: p.bytes,
-                    },
-                    AtomicEffectReceipt::CasMiss(id) => SchemeAtomicReceipt::CasMiss(id),
-                    AtomicEffectReceipt::CasStored(id) => SchemeAtomicReceipt::CasStored(id),
-                    AtomicEffectReceipt::LlmCompleted(p) => SchemeAtomicReceipt::LlmCompleted {
-                        effect_id: p.effect_id,
-                        content: p.content,
-                    },
-                    AtomicEffectReceipt::SandboxExited(p) => SchemeAtomicReceipt::SandboxExited {
-                        effect_id: p.effect_id,
-                        exit_code: p.exit_code,
-                        stdout: p.stdout,
-                        stderr: p.stderr,
-                    },
-                    AtomicEffectReceipt::EffectError(p) => SchemeAtomicReceipt::EffectError {
-                        effect_id: p.effect_id,
-                        message: p.message,
-                    },
-                })
-                .collect())
-        })
+        .pump_until_quiescent(
+            &[],
+            marlin_gerbil_scheme::FleetAutoArchiveMode::Disabled,
+            8,
+            |scheme_effs| {
+                let runtime_effs: Vec<AtomicEffect> = scheme_effs
+                    .into_iter()
+                    .map(|eff| match eff {
+                        SchemeAtomicEffect::CasGet(payload) => {
+                            AtomicEffect::CasGet(CasGetEffectPayload {
+                                effect_id: payload.effect_id,
+                                key: payload.key,
+                            })
+                        }
+                        SchemeAtomicEffect::CasPut(payload) => {
+                            AtomicEffect::CasPut(CasPutEffectPayload {
+                                effect_id: payload.effect_id,
+                                key: payload.key,
+                                bytes: payload.bytes,
+                            })
+                        }
+                        SchemeAtomicEffect::LlmComplete { effect_id, request } => {
+                            AtomicEffect::LlmComplete(LlmCompleteEffectPayload {
+                                effect_id,
+                                request,
+                            })
+                        }
+                        SchemeAtomicEffect::SandboxRun {
+                            effect_id,
+                            program,
+                            args,
+                            cwd,
+                        } => AtomicEffect::SandboxRun(SandboxRunEffectPayload {
+                            effect_id,
+                            program,
+                            args,
+                            cwd,
+                        }),
+                    })
+                    .collect();
+                let raw_rcpts = rt_tokio
+                    .block_on(bridge5.run_atomic_effects(runtime_effs))
+                    .map_err(|s| marlin_gerbil_scheme::AtomicEffectAbiError(s.to_string()))?;
+                Ok(raw_rcpts
+                    .into_iter()
+                    .map(|r| match r {
+                        AtomicEffectReceipt::CasHit(p) => SchemeAtomicReceipt::CasHit {
+                            effect_id: p.effect_id,
+                            bytes: p.bytes,
+                        },
+                        AtomicEffectReceipt::CasMiss(id) => SchemeAtomicReceipt::CasMiss(id),
+                        AtomicEffectReceipt::CasStored(id) => SchemeAtomicReceipt::CasStored(id),
+                        AtomicEffectReceipt::LlmCompleted(p) => SchemeAtomicReceipt::LlmCompleted {
+                            effect_id: p.effect_id,
+                            content: p.content,
+                        },
+                        AtomicEffectReceipt::SandboxExited(p) => {
+                            SchemeAtomicReceipt::SandboxExited {
+                                effect_id: p.effect_id,
+                                exit_code: p.exit_code,
+                                stdout: p.stdout,
+                                stderr: p.stderr,
+                            }
+                        }
+                        AtomicEffectReceipt::EffectError(p) => SchemeAtomicReceipt::EffectError {
+                            effect_id: p.effect_id,
+                            message: p.message,
+                        },
+                    })
+                    .collect())
+            },
+        )
         .expect("Boot #5 pump_until_quiescent");
     assert!(pump5.rounds >= 1);
     assert!(pump5.final_step.effects.is_empty());
@@ -403,20 +420,15 @@ pub(super) fn run_phase_7<'vm>(
     let cp5_eff = driver5
         .checkpoint("fleet:turso:boot5-driver-quiescent")
         .expect("emit Boot #5 CasPut via driver.checkpoint");
-    let SchemeAtomicEffect::CasPut {
-        effect_id,
-        key,
-        bytes,
-    } = cp5_eff
-    else {
+    let SchemeAtomicEffect::CasPut(payload) = cp5_eff else {
         panic!("expected CasPut from driver.checkpoint");
     };
     let cp5_put = rt_tokio
         .block_on(
             bridge5.run_atomic_effects(vec![AtomicEffect::CasPut(CasPutEffectPayload {
-                effect_id,
-                key: key.clone(),
-                bytes: bytes.clone(),
+                effect_id: payload.effect_id,
+                key: payload.key.clone(),
+                bytes: payload.bytes.clone(),
             })]),
         )
         .expect("store Boot #5 checkpoint");
@@ -428,13 +440,13 @@ pub(super) fn run_phase_7<'vm>(
         .block_on(
             bridge5.run_atomic_effects(vec![AtomicEffect::CasGet(CasGetEffectPayload {
                 effect_id: "verify-boot5-cp".to_owned(),
-                key,
+                key: payload.key,
             })]),
         )
         .expect("read back Boot #5 checkpoint");
     assert!(matches!(
         cp5_get.as_slice(),
-        [AtomicEffectReceipt::CasHit(p)] if p.bytes == bytes
+        [AtomicEffectReceipt::CasHit(p)] if p.bytes == payload.bytes
     ));
 
     let audit5 = driver5.audit_capsule().expect("decode audit5 via driver");
@@ -444,7 +456,6 @@ pub(super) fn run_phase_7<'vm>(
     assert!(!audit5.favored_path_collapsed);
     assert!(!audit5.authenticates_evidence);
     assert!(!audit5.authorizes_effect);
-
 
     tmp_dir
 }

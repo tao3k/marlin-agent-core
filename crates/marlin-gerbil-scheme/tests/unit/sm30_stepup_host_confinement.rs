@@ -13,14 +13,13 @@
 use std::sync::Arc;
 
 use marlin_agent_app_server::{
-    StorageCasStore,
-    ui_grpc::MyGoBridgeHost,
-    wire::marlin::gate::v1::GraphHumanDecision,
+    StorageCasStore, ui_grpc::MyGoBridgeHost, wire::marlin::gate::v1::GraphHumanDecision,
 };
 use marlin_agent_kernel::BreakerActor;
 use marlin_agent_storage::{AgentId, InMemoryAgentStorage, ProjectId, SessionId};
 use marlin_gerbil_scheme::governance_host::{
-    GovernanceFactStore, GovernanceHostController, GovernanceUiCommand, SharedProjectionRecords,
+    ClaimedGateDecision, DurableCheckpointTarget, GovernanceFactStore, GovernanceGateId,
+    GovernanceHostController, GovernanceUiCommand, SharedProjectionRecords,
     parse_verified_step_up_actor,
 };
 
@@ -95,9 +94,11 @@ fn sm30_adv_l4_host_rearm_rejects_spoofed_worker_and_weak_acr_end_to_end() {
     // Hostile attack: `worker-autonomous` with `acr=none` attempts to re-arm E-Stop!
     assert!(ctrl.handle_claimed_gate_decision(
         &host,
-        "gov-rearm-epoch-1",
-        GraphHumanDecision::Approve as i32,
-        Some("stepup-verified:actor=worker-autonomous:acr=none"),
+        ClaimedGateDecision {
+            gate_id: GovernanceGateId::new("gov-rearm-epoch-1"),
+            decision: GraphHumanDecision::Approve as i32,
+            note: Some("stepup-verified:actor=worker-autonomous:acr=none"),
+        },
     ));
     assert!(
         ctrl.gate().snapshot().unwrap().breaker.tripped,
@@ -125,12 +126,13 @@ fn sm30_adv_l4_fact_store_mutation_enforces_mgf1_deserialization_cap_parity() {
     );
 
     // Verify exported MGF1 blob at exact cap=4096 still round-trips cleanly!
-    let (req, _, _) = ctrl
+    let req = ctrl
         .mutate_facts_and_build_request(&GovernanceUiCommand::RevokeActor {
             actor: "revoked-actor-0".to_owned(),
         })
         .expect("idempotent re-insertion of existing fact at cap must succeed")
-        .unwrap();
+        .unwrap()
+        .request;
     let mut store = GovernanceFactStore::default();
     store.reset_from_request(&req);
     let blob = store.to_canonical_bytes();
@@ -184,10 +186,8 @@ impl marlin_agent_storage::SessionEventStore for FailingPutArtifactStorage {
     fn append_session_events_atomically<'a>(
         &'a self,
         records: Vec<marlin_agent_storage::SessionEventRecord>,
-    ) -> marlin_agent_storage::StorageFuture<
-        'a,
-        marlin_agent_storage::SessionEventBatchWriteReceipt,
-    > {
+    ) -> marlin_agent_storage::StorageFuture<'a, marlin_agent_storage::SessionEventBatchWriteReceipt>
+    {
         self.0.append_session_events_atomically(records)
     }
 
@@ -321,11 +321,17 @@ async fn sm30_adv_l4_durable_rearm_fails_closed_when_cas_persistence_errors() {
     assert!(
         ctrl.handle_claimed_gate_decision_durable(
             &host,
-            Some(&cas),
-            Some(marlin_gerbil_scheme::governance_host::DEFAULT_GOVERNANCE_CHECKPOINT_KEY),
-            "gov-rearm-epoch-1",
-            GraphHumanDecision::Approve as i32,
-            Some("stepup-verified:actor=ops-alice:acr=urn:ietf:params:oauth:acr:mfa"),
+            DurableCheckpointTarget {
+                cas: Some(&cas),
+                checkpoint_key: Some(
+                    marlin_gerbil_scheme::governance_host::DEFAULT_GOVERNANCE_CHECKPOINT_KEY,
+                ),
+            },
+            ClaimedGateDecision {
+                gate_id: GovernanceGateId::new("gov-rearm-epoch-1"),
+                decision: GraphHumanDecision::Approve as i32,
+                note: Some("stepup-verified:actor=ops-alice:acr=urn:ietf:params:oauth:acr:mfa"),
+            },
         )
         .await
     );
@@ -339,9 +345,11 @@ async fn sm30_adv_l4_durable_rearm_fails_closed_when_cas_persistence_errors() {
 async fn sm30_adv_l4_scheme_atomic_effect_blocks_estop_llm_and_reserved_governance_cas_put() {
     use marlin_agent_protocol::{ModelEndpoint, ModelGatewayRequest};
     use marlin_gerbil_scheme::{
-        SchemeAtomicEffect, SchemeAtomicReceipt,
+        SchemeAtomicEffect, SchemeAtomicReceipt, SchemeCasPutEffect,
         governance_host::DEFAULT_GOVERNANCE_CHECKPOINT_KEY,
-        scheme_host_runtime::{is_reserved_governance_cas_key, run_one_atomic_effect},
+        scheme_host_runtime::{
+            AtomicEffectExecutionContext, is_reserved_governance_cas_key, run_one_atomic_effect,
+        },
     };
 
     let host = MyGoBridgeHost::new_default_trust(|_| Ok(()));
@@ -350,17 +358,17 @@ async fn sm30_adv_l4_scheme_atomic_effect_blocks_estop_llm_and_reserved_governan
         Arc::new(SharedProjectionRecords::new()),
     ));
     let loopback: Option<Arc<str>> = Some(Arc::from("loopback-llm-answer"));
-    let req = || {
-        ModelGatewayRequest::new(ModelEndpoint::new("openai", "gpt-4o-mini"), Vec::new())
-    };
+    let req = || ModelGatewayRequest::new(ModelEndpoint::new("openai", "gpt-4o-mini"), Vec::new());
 
     // 1. Armed: LlmComplete succeeds via loopback.
     let armed_rcpt = run_one_atomic_effect(
-        None,
-        None,
-        Arc::clone(&ctrl),
-        None,
-        loopback.clone(),
+        AtomicEffectExecutionContext {
+            cas: None,
+            sandbox: None,
+            governance_host: Arc::clone(&ctrl),
+            http_llm: None,
+            loopback_llm_response: loopback.clone(),
+        },
         SchemeAtomicEffect::LlmComplete {
             effect_id: "eff-llm-armed".to_owned(),
             request: req(),
@@ -376,11 +384,13 @@ async fn sm30_adv_l4_scheme_atomic_effect_blocks_estop_llm_and_reserved_governan
     ctrl.apply_operator_estop(&host, "ops-alice", "sm30-llm-estop")
         .unwrap();
     let estop_rcpt = run_one_atomic_effect(
-        None,
-        None,
-        Arc::clone(&ctrl),
-        None,
-        loopback,
+        AtomicEffectExecutionContext {
+            cas: None,
+            sandbox: None,
+            governance_host: Arc::clone(&ctrl),
+            http_llm: None,
+            loopback_llm_response: loopback,
+        },
         SchemeAtomicEffect::LlmComplete {
             effect_id: "eff-llm-estop".to_owned(),
             request: req(),
@@ -401,16 +411,18 @@ async fn sm30_adv_l4_scheme_atomic_effect_blocks_estop_llm_and_reserved_governan
     ] {
         assert!(is_reserved_governance_cas_key(reserved));
         let cas_rcpt = run_one_atomic_effect(
-            None,
-            None,
-            Arc::clone(&ctrl),
-            None,
-            None,
-            SchemeAtomicEffect::CasPut {
+            AtomicEffectExecutionContext {
+                cas: None,
+                sandbox: None,
+                governance_host: Arc::clone(&ctrl),
+                http_llm: None,
+                loopback_llm_response: None,
+            },
+            SchemeAtomicEffect::CasPut(SchemeCasPutEffect {
                 effect_id: "eff-cas-hijack".to_owned(),
                 key: reserved.to_owned(),
                 bytes: b"forged-clean-mgv1".to_vec(),
-            },
+            }),
         )
         .await;
         assert!(
@@ -418,5 +430,7 @@ async fn sm30_adv_l4_scheme_atomic_effect_blocks_estop_llm_and_reserved_governan
             "SM30 ADV-L4 RESERVED CAS OVERWRITE: key {reserved} was not denied: {cas_rcpt:?}"
         );
     }
-    assert!(!is_reserved_governance_cas_key("checkpoint:scheme-fleet:v1"));
+    assert!(!is_reserved_governance_cas_key(
+        "checkpoint:scheme-fleet:v1"
+    ));
 }

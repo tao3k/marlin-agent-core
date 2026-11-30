@@ -28,13 +28,54 @@ use super::controller::GovernanceHostController;
 use super::fact_store::{
     CedarProbeResult, GOVERNANCE_AUTHORITY_NODE_KIND, GOVERNANCE_AUTHORITY_RECORD_ID,
     GOVERNANCE_AUTHORITY_RECORD_KIND, GOVERNANCE_AUTHORITY_RUN_ID, GOVERNANCE_REARM_GATE_PREFIX,
-    GovernanceFactStore, fact_store_checkpoint_key,
+    GovernanceFactStore, GovernanceGateId, GovernanceNodeId, fact_store_checkpoint_key,
 };
 
 static GOVERNANCE_TRAJECTORY_SEQ: AtomicU64 = AtomicU64::new(1);
-use super::policy_bridge::{
-    parse_verified_step_up_actor, projection_to_kernel_envelope,
-};
+use super::policy_bridge::{parse_verified_step_up_actor, projection_to_kernel_envelope};
+
+/// Optional durable Turso CAS checkpoint destination for crash-consistent governance transitions.
+pub struct DurableCheckpointTarget<'a, S> {
+    pub cas: Option<&'a StorageCasStore<S>>,
+    pub checkpoint_key: Option<&'a str>,
+}
+
+impl<S> Clone for DurableCheckpointTarget<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for DurableCheckpointTarget<'_, S> {}
+
+/// Typed input for applying a live Scheme governance projection onto [`GovernanceHostController`].
+#[derive(Clone, Debug)]
+pub struct SchemeProjectionApplyRequest<'a> {
+    pub projection: &'a GovernancePolicyVectorProjection,
+    pub node_id: GovernanceNodeId,
+    pub note: &'a str,
+}
+
+/// Typed input for tripping an operator emergency stop on [`GovernanceHostController`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperatorEStopRequest<'a> {
+    pub actor: &'a str,
+    pub reason: &'a str,
+}
+
+/// Typed claimed approval-gate decision submitted to [`GovernanceHostController`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimedGateDecision<'a> {
+    pub gate_id: GovernanceGateId,
+    pub decision: i32,
+    pub note: Option<&'a str>,
+}
+
+enum ClaimedGateRearmCheck {
+    NotGovernanceGate,
+    Handled,
+    ReadyToRearm(marlin_agent_kernel::BreakerActor),
+}
 
 impl GovernanceHostController {
     pub async fn persist_to_cas<S: AgentStorage + Clone + 'static>(
@@ -112,7 +153,7 @@ impl GovernanceHostController {
                             );
                             let published = self.publish_snapshot(
                                 host,
-                                "governance_boot_corrupt_fail_closed",
+                                &GovernanceNodeId::new("governance_boot_corrupt_fail_closed"),
                                 &note,
                             )?;
                             return Ok(Some((published, "corrupt_fail_closed")));
@@ -134,7 +175,11 @@ impl GovernanceHostController {
                 if snap.breaker.tripped {
                     self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), &note);
                 }
-                let published = self.publish_snapshot(host, "governance_boot_restored", &note)?;
+                let published = self.publish_snapshot(
+                    host,
+                    &GovernanceNodeId::new("governance_boot_restored"),
+                    &note,
+                )?;
                 Ok(Some((published, "restored")))
             }
             Err(GovernanceAdmissionError::CorruptDurableCheckpoint(detail)) => {
@@ -144,8 +189,11 @@ impl GovernanceHostController {
                     .map_err(|e| format!("snapshot fail-closed corrupt recovery: {e}"))?;
                 let note = format!("corrupt durable governance checkpoint (fail-closed): {detail}");
                 self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), &note);
-                let published =
-                    self.publish_snapshot(host, "governance_boot_corrupt_fail_closed", &note)?;
+                let published = self.publish_snapshot(
+                    host,
+                    &GovernanceNodeId::new("governance_boot_corrupt_fail_closed"),
+                    &note,
+                )?;
                 Ok(Some((published, "corrupt_fail_closed")))
             }
             Err(other) => Err(format!("restore durable governance checkpoint: {other}")),
@@ -157,34 +205,20 @@ impl GovernanceHostController {
     pub async fn apply_scheme_projection_durable<S: AgentStorage + Clone + 'static>(
         &self,
         host: &MyGoBridgeHost,
-        cas: Option<&StorageCasStore<S>>,
-        checkpoint_key: Option<&str>,
-        proj: &GovernancePolicyVectorProjection,
-        node_id: &str,
-        note: &str,
+        target: DurableCheckpointTarget<'_, S>,
+        request: SchemeProjectionApplyRequest<'_>,
     ) -> Result<GovernanceGateSnapshot, String> {
-        let envelope = projection_to_kernel_envelope(proj)
+        let envelope = projection_to_kernel_envelope(request.projection)
             .map_err(|e| format!("validate scheme proof envelope: {e}"))?;
         let _receipt = self
             .gate
             .synchronize_proof_envelope(&envelope)
             .map_err(|e| format!("synchronize scheme proof envelope: {e}"))?;
         self.sync_gate_resource_scopes();
-        if let (Some(store), Some(key)) = (cas, checkpoint_key) {
+        if let (Some(store), Some(key)) = (target.cas, target.checkpoint_key) {
             self.persist_to_cas(store, key).await?;
         }
-        let snap = self
-            .gate
-            .snapshot()
-            .map_err(|e| format!("snapshot governance gate: {e}"))?;
-        if snap.breaker.tripped {
-            self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), note);
-        } else {
-            let mut meta = self.meta.lock().expect("host governance meta poisoned");
-            meta.active_rearm_gate_id = None;
-            meta.last_event_note = note.to_owned();
-        }
-        self.publish_snapshot(host, node_id, note)
+        self.finalize_projection_publish(host, &request.node_id, request.note)
     }
 
     /// Crash-consistent durable variant of `apply_operator_estop`: flushes E-Stop latch
@@ -192,21 +226,26 @@ impl GovernanceHostController {
     pub async fn apply_operator_estop_durable<S: AgentStorage + Clone + 'static>(
         &self,
         host: &MyGoBridgeHost,
-        cas: Option<&StorageCasStore<S>>,
-        checkpoint_key: Option<&str>,
-        actor: &str,
-        reason: &str,
+        target: DurableCheckpointTarget<'_, S>,
+        request: OperatorEStopRequest<'_>,
     ) -> Result<GovernanceGateSnapshot, String> {
         let snap = self
             .gate
-            .trip_operator_estop(actor, reason)
+            .trip_operator_estop(request.actor, request.reason)
             .map_err(|e| format!("trip operator e-stop: {e}"))?;
-        if let (Some(store), Some(key)) = (cas, checkpoint_key) {
+        if let (Some(store), Some(key)) = (target.cas, target.checkpoint_key) {
             self.persist_to_cas(store, key).await?;
         }
-        let note = format!("operator e-stop tripped by {actor}: {reason}");
+        let note = format!(
+            "operator e-stop tripped by {}: {}",
+            request.actor, request.reason
+        );
         self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), &note);
-        self.publish_snapshot(host, "governance_operator_estop", &note)
+        self.publish_snapshot(
+            host,
+            &GovernanceNodeId::new("governance_operator_estop"),
+            &note,
+        )
     }
 
     /// Crash-consistent durable variant of `handle_claimed_gate_decision`: flushes updated
@@ -214,56 +253,17 @@ impl GovernanceHostController {
     pub async fn handle_claimed_gate_decision_durable<S: AgentStorage + Clone + 'static>(
         &self,
         host: &MyGoBridgeHost,
-        cas: Option<&StorageCasStore<S>>,
-        checkpoint_key: Option<&str>,
-        gate_id: &str,
-        decision: i32,
-        note: Option<&str>,
+        target: DurableCheckpointTarget<'_, S>,
+        claimed: ClaimedGateDecision<'_>,
     ) -> bool {
-        if !gate_id.starts_with(GOVERNANCE_REARM_GATE_PREFIX) {
-            return false;
-        }
-        let expected_match = {
-            let meta = self.meta.lock().expect("host governance meta poisoned");
-            meta.active_rearm_gate_id.as_deref() == Some(gate_id)
+        let actor = match self.prepare_claimed_gate_rearm(host, &claimed) {
+            ClaimedGateRearmCheck::NotGovernanceGate => return false,
+            ClaimedGateRearmCheck::Handled => return true,
+            ClaimedGateRearmCheck::ReadyToRearm(actor) => actor,
         };
-        if !expected_match {
-            let _ = self.publish_snapshot(
-                host,
-                "governance_rearm_stale_gate",
-                &format!("ignored stale re-arm gate {gate_id}"),
-            );
-            return true;
-        }
-
-        if decision != GraphHumanDecision::Approve as i32 {
-            let msg = format!("step-up re-arm rejected on {gate_id}");
-            if let Ok(snap) = self.gate.snapshot()
-                && snap.breaker.tripped
-            {
-                self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-            }
-            let _ = self.publish_snapshot(host, "governance_rearm_rejected", &msg);
-            return true;
-        }
-
-        let actor = match parse_verified_step_up_actor(note) {
-            Ok(a) => a,
-            Err(err) => {
-                let msg = format!("step-up attestation invalid on {gate_id}: {err}");
-                if let Ok(snap) = self.gate.snapshot()
-                    && snap.breaker.tripped
-                {
-                    self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-                }
-                let _ = self.publish_snapshot(host, "governance_rearm_denied", &msg);
-                return true;
-            }
-        };
-
         match self.gate.rearm_by_verified_human(actor) {
             Ok((receipt, _snap)) => {
-                if let (Some(store), Some(key)) = (cas, checkpoint_key)
+                if let (Some(store), Some(key)) = (target.cas, target.checkpoint_key)
                     && let Err(persist_err) = self.persist_to_cas(store, key).await
                 {
                     let msg = format!(
@@ -273,34 +273,18 @@ impl GovernanceHostController {
                         "governance-host",
                         &format!("rearm-cas-persist-failed:{persist_err}"),
                     );
-                    if let Ok(snap) = self.gate.snapshot()
-                        && snap.breaker.tripped
-                    {
-                        self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-                    }
-                    let _ = self.publish_snapshot(host, "governance_rearm_persist_failed", &msg);
+                    self.rotate_and_publish_gate_outcome(
+                        host,
+                        "governance_rearm_persist_failed",
+                        &msg,
+                    );
                     return true;
                 }
-                {
-                    let mut meta = self.meta.lock().expect("host governance meta poisoned");
-                    meta.active_rearm_gate_id = None;
-                }
-                let msg = format!(
-                    "step-up re-arm approved by {} (epoch {} -> {})",
-                    receipt.approved_by,
-                    receipt.previous_epoch.get(),
-                    receipt.new_epoch.get()
-                );
-                let _ = self.publish_snapshot(host, "governance_rearm_approved", &msg);
+                self.complete_rearm_approval(host, &receipt);
             }
             Err(err) => {
                 let msg = format!("step-up re-arm denied fail-closed: {err}");
-                if let Ok(snap) = self.gate.snapshot()
-                    && snap.breaker.tripped
-                {
-                    self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-                }
-                let _ = self.publish_snapshot(host, "governance_rearm_denied", &msg);
+                self.rotate_and_publish_gate_outcome(host, "governance_rearm_denied", &msg);
             }
         }
         true
@@ -312,29 +296,16 @@ impl GovernanceHostController {
     pub fn apply_scheme_projection(
         &self,
         host: &MyGoBridgeHost,
-        proj: &GovernancePolicyVectorProjection,
-        node_id: &str,
-        note: &str,
+        request: SchemeProjectionApplyRequest<'_>,
     ) -> Result<GovernanceGateSnapshot, String> {
-        let envelope = projection_to_kernel_envelope(proj)
+        let envelope = projection_to_kernel_envelope(request.projection)
             .map_err(|e| format!("validate scheme proof envelope: {e}"))?;
         let _receipt = self
             .gate
             .synchronize_proof_envelope(&envelope)
             .map_err(|e| format!("synchronize scheme proof envelope: {e}"))?;
         self.sync_gate_resource_scopes();
-        let snap = self
-            .gate
-            .snapshot()
-            .map_err(|e| format!("snapshot governance gate: {e}"))?;
-        if snap.breaker.tripped {
-            self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), note);
-        } else {
-            let mut meta = self.meta.lock().expect("host governance meta poisoned");
-            meta.active_rearm_gate_id = None;
-            meta.last_event_note = note.to_owned();
-        }
-        self.publish_snapshot(host, node_id, note)
+        self.finalize_projection_publish(host, &request.node_id, request.note)
     }
 
     /// Trips the authoritative `ExecutionCircuitBreaker` fail-closed on operator E-Stop,
@@ -351,20 +322,63 @@ impl GovernanceHostController {
             .map_err(|e| format!("trip operator e-stop: {e}"))?;
         let note = format!("operator e-stop tripped by {actor}: {reason}");
         self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), &note);
-        self.publish_snapshot(host, "governance_operator_estop", &note)
+        self.publish_snapshot(
+            host,
+            &GovernanceNodeId::new("governance_operator_estop"),
+            &note,
+        )
     }
 
     /// Processes a claimed one-shot `ApprovalGateService::submit_graph_human_decision` event.
-    /// Returns `true` if `gate_id` belonged to this controller's Step-Up Re-Arm workflow.
+    /// Returns `true` if `claimed.gate_id` belonged to this controller's Step-Up Re-Arm workflow.
     pub fn handle_claimed_gate_decision(
         &self,
         host: &MyGoBridgeHost,
-        gate_id: &str,
-        decision: i32,
-        note: Option<&str>,
+        claimed: ClaimedGateDecision<'_>,
     ) -> bool {
+        let actor = match self.prepare_claimed_gate_rearm(host, &claimed) {
+            ClaimedGateRearmCheck::NotGovernanceGate => return false,
+            ClaimedGateRearmCheck::Handled => return true,
+            ClaimedGateRearmCheck::ReadyToRearm(actor) => actor,
+        };
+        match self.gate.rearm_by_verified_human(actor) {
+            Ok((receipt, _snap)) => self.complete_rearm_approval(host, &receipt),
+            Err(err) => {
+                let msg = format!("step-up re-arm denied fail-closed: {err}");
+                self.rotate_and_publish_gate_outcome(host, "governance_rearm_denied", &msg);
+            }
+        }
+        true
+    }
+
+    fn finalize_projection_publish(
+        &self,
+        host: &MyGoBridgeHost,
+        node_id: &GovernanceNodeId,
+        note: &str,
+    ) -> Result<GovernanceGateSnapshot, String> {
+        let snap = self
+            .gate
+            .snapshot()
+            .map_err(|e| format!("snapshot governance gate: {e}"))?;
+        if snap.breaker.tripped {
+            self.ensure_rearm_gate_enqueued(host, snap.breaker.trip_epoch.get(), note);
+        } else {
+            let mut meta = self.meta.lock().expect("host governance meta poisoned");
+            meta.active_rearm_gate_id = None;
+            meta.last_event_note = note.to_owned();
+        }
+        self.publish_snapshot(host, node_id, note)
+    }
+
+    fn prepare_claimed_gate_rearm(
+        &self,
+        host: &MyGoBridgeHost,
+        claimed: &ClaimedGateDecision<'_>,
+    ) -> ClaimedGateRearmCheck {
+        let gate_id = claimed.gate_id.as_str();
         if !gate_id.starts_with(GOVERNANCE_REARM_GATE_PREFIX) {
-            return false;
+            return ClaimedGateRearmCheck::NotGovernanceGate;
         }
         let expected_match = {
             let meta = self.meta.lock().expect("host governance meta poisoned");
@@ -373,62 +387,55 @@ impl GovernanceHostController {
         if !expected_match {
             let _ = self.publish_snapshot(
                 host,
-                "governance_rearm_stale_gate",
+                &GovernanceNodeId::new("governance_rearm_stale_gate"),
                 &format!("ignored stale re-arm gate {gate_id}"),
             );
-            return true;
+            return ClaimedGateRearmCheck::Handled;
         }
-
-        if decision != GraphHumanDecision::Approve as i32 {
+        if claimed.decision != GraphHumanDecision::Approve as i32 {
             let msg = format!("step-up re-arm rejected on {gate_id}");
-            if let Ok(snap) = self.gate.snapshot()
-                && snap.breaker.tripped
-            {
-                self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-            }
-            let _ = self.publish_snapshot(host, "governance_rearm_rejected", &msg);
-            return true;
+            self.rotate_and_publish_gate_outcome(host, "governance_rearm_rejected", &msg);
+            return ClaimedGateRearmCheck::Handled;
         }
-
-        let actor = match parse_verified_step_up_actor(note) {
-            Ok(a) => a,
+        match parse_verified_step_up_actor(claimed.note) {
+            Ok(actor) => ClaimedGateRearmCheck::ReadyToRearm(actor),
             Err(err) => {
                 let msg = format!("step-up attestation invalid on {gate_id}: {err}");
-                if let Ok(snap) = self.gate.snapshot()
-                    && snap.breaker.tripped
-                {
-                    self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-                }
-                let _ = self.publish_snapshot(host, "governance_rearm_denied", &msg);
-                return true;
-            }
-        };
-
-        match self.gate.rearm_by_verified_human(actor) {
-            Ok((receipt, _snap)) => {
-                {
-                    let mut meta = self.meta.lock().expect("host governance meta poisoned");
-                    meta.active_rearm_gate_id = None;
-                }
-                let msg = format!(
-                    "step-up re-arm approved by {} (epoch {} -> {})",
-                    receipt.approved_by,
-                    receipt.previous_epoch.get(),
-                    receipt.new_epoch.get()
-                );
-                let _ = self.publish_snapshot(host, "governance_rearm_approved", &msg);
-            }
-            Err(err) => {
-                let msg = format!("step-up re-arm denied fail-closed: {err}");
-                if let Ok(snap) = self.gate.snapshot()
-                    && snap.breaker.tripped
-                {
-                    self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), &msg);
-                }
-                let _ = self.publish_snapshot(host, "governance_rearm_denied", &msg);
+                self.rotate_and_publish_gate_outcome(host, "governance_rearm_denied", &msg);
+                ClaimedGateRearmCheck::Handled
             }
         }
-        true
+    }
+
+    fn rotate_and_publish_gate_outcome(&self, host: &MyGoBridgeHost, node_id: &str, msg: &str) {
+        if let Ok(snap) = self.gate.snapshot()
+            && snap.breaker.tripped
+        {
+            self.rotate_rearm_gate(host, snap.breaker.trip_epoch.get(), msg);
+        }
+        let _ = self.publish_snapshot(host, &GovernanceNodeId::new(node_id), msg);
+    }
+
+    fn complete_rearm_approval(
+        &self,
+        host: &MyGoBridgeHost,
+        receipt: &marlin_agent_kernel::ExecutionBreakerRearmReceipt,
+    ) {
+        {
+            let mut meta = self.meta.lock().expect("host governance meta poisoned");
+            meta.active_rearm_gate_id = None;
+        }
+        let msg = format!(
+            "step-up re-arm approved by {} (epoch {} -> {})",
+            receipt.approved_by,
+            receipt.previous_epoch.get(),
+            receipt.new_epoch.get()
+        );
+        let _ = self.publish_snapshot(
+            host,
+            &GovernanceNodeId::new("governance_rearm_approved"),
+            &msg,
+        );
     }
 
     fn ensure_rearm_gate_enqueued(
@@ -484,7 +491,7 @@ impl GovernanceHostController {
     pub fn publish_snapshot(
         &self,
         host: &MyGoBridgeHost,
-        node_id: &str,
+        node_id: &GovernanceNodeId,
         note: &str,
     ) -> Result<GovernanceGateSnapshot, String> {
         let snap = self
@@ -534,7 +541,7 @@ impl GovernanceHostController {
         host.publish_graph_trajectory_event(GraphTrajectoryEvent {
             event_id: format!("scheme-gov-ev-{seq}"),
             run_id: GOVERNANCE_AUTHORITY_RUN_ID.to_owned(),
-            node_id: node_id.to_owned(),
+            node_id: node_id.as_str().to_owned(),
             node_kind: GOVERNANCE_AUTHORITY_NODE_KIND.to_owned(),
             status: if snap.breaker.tripped {
                 "tripped".to_owned()
@@ -805,4 +812,3 @@ fn encode_snapshot_facets(
     facets.insert("last_event_note".to_owned(), note.to_owned());
     facets
 }
-

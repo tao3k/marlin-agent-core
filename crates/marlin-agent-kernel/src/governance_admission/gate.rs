@@ -268,37 +268,11 @@ impl GovernanceAdmissionGate {
         Ok(())
     }
 
-    /// Synchronizes a proof envelope produced by Scheme's Governance Authority engine.
-    ///
-    /// Fail-closed invariants:
-    /// 1. Rejects unsupported schema versions and stale `revocation_epoch` replays.
-    /// 2. Immediately fences every active derivation listed in `retracted_conclusions`
-    ///    (exact Bi-Temporal Truth Maintenance reverse-dependency blast radius).
-    /// 3. Automatically trips `ExecutionCircuitBreaker` if `!envelope.admitted` OR if any
-    ///    in-flight active derivation was invalidated by a causal retraction.
-    /// 4. Installs ASCENT-derived `fenced_actors`, `blocked_tools`, and synthesized Cedar policies.
-    pub fn synchronize_proof_envelope(
+    fn validate_envelope_monotonicity(
         &self,
+        guard: &GateInner,
         envelope: &GovernanceProofEnvelope,
-    ) -> Result<GovernanceProofSyncReceipt, GovernanceAdmissionError> {
-        if envelope.schema_version != GOVERNANCE_ADMISSION_SCHEMA_VERSION {
-            return Err(GovernanceAdmissionError::UnsupportedSchemaVersion(
-                envelope.schema_version,
-            ));
-        }
-
-        // Compile every Scheme-synthesized Cedar policy BEFORE mutating live gate state
-        // so malformed policy syntax fails closed atomically.
-        let mut compiled_cedar = Vec::with_capacity(envelope.cedar_policies.len());
-        for policy in &envelope.cedar_policies {
-            compiled_cedar.push(compile_cedar_policy(policy)?);
-        }
-
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| GovernanceAdmissionError::LockPoisoned)?;
-
+    ) -> Result<(), GovernanceAdmissionError> {
         if envelope.revocation_epoch < guard.min_revocation_epoch {
             return Err(GovernanceAdmissionError::StaleProofEpoch {
                 supplied: envelope.revocation_epoch,
@@ -324,6 +298,15 @@ impl GovernanceAdmissionGate {
                 "same-epoch-undeny-while-tripped".to_owned(),
             ]));
         }
+        Ok(())
+    }
+
+    fn apply_synced_envelope(
+        &self,
+        guard: &mut GateInner,
+        envelope: &GovernanceProofEnvelope,
+        compiled_cedar: Vec<CompiledCedarPolicy>,
+    ) -> Vec<DerivationId> {
         guard.min_revocation_epoch = envelope.revocation_epoch;
         guard.policy_revision = envelope.policy_revision;
         guard.last_admitted = envelope.admitted;
@@ -333,41 +316,84 @@ impl GovernanceAdmissionGate {
         guard.temporal_proof_digest = Some(envelope.temporal_proof_digest.clone());
         guard.invalidation_digest = Some(envelope.invalidation_digest.clone());
         guard.rejection_reasons = envelope.rejection_reasons.clone();
-
         guard.fenced_actors = envelope.fenced_actors.iter().cloned().collect();
         guard.blocked_tools = envelope.blocked_tools.iter().cloned().collect();
         guard.cedar_policies = envelope.cedar_policies.clone();
         guard.compiled_cedar_policies = compiled_cedar;
 
-        let mut invalidated_active = Vec::new();
-        for deriv_id in &envelope.retracted_conclusions {
-            guard.retracted_derivations.insert(deriv_id.clone());
-            if let Some(lease) = guard.active_derivations.remove(deriv_id) {
+        envelope
+            .retracted_conclusions
+            .iter()
+            .filter_map(|deriv_id| {
+                guard.retracted_derivations.insert(deriv_id.clone());
+                let lease = guard.active_derivations.remove(deriv_id)?;
                 let _ = self.breaker.cancel_stale_lease(&lease.lease_id);
-                invalidated_active.push(deriv_id.clone());
-            }
+                Some(deriv_id.clone())
+            })
+            .collect()
+    }
+
+    fn maybe_auto_trip_on_sync(
+        &self,
+        envelope: &GovernanceProofEnvelope,
+        invalidated_active: &[DerivationId],
+    ) -> Result<bool, GovernanceAdmissionError> {
+        if envelope.admitted && invalidated_active.is_empty() {
+            return Ok(false);
+        }
+        let reason_text = if !invalidated_active.is_empty() {
+            format!(
+                "causal-retraction:{}",
+                invalidated_active
+                    .iter()
+                    .map(DerivationId::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        } else if !envelope.rejection_reasons.is_empty() {
+            format!("governance-denied:{}", envelope.rejection_reasons.join(","))
+        } else {
+            "governance-proof-not-admitted".to_owned()
+        };
+        let reason = BreakerTripReason::new(reason_text)?;
+        self.breaker.trip(reason)?;
+        Ok(true)
+    }
+
+    /// Synchronizes a proof envelope produced by Scheme's Governance Authority engine.
+    ///
+    /// Fail-closed invariants:
+    /// 1. Rejects unsupported schema versions and stale `revocation_epoch` replays.
+    /// 2. Immediately fences every active derivation listed in `retracted_conclusions`
+    ///    (exact Bi-Temporal Truth Maintenance reverse-dependency blast radius).
+    /// 3. Automatically trips `ExecutionCircuitBreaker` if `!envelope.admitted` OR if any
+    ///    in-flight active derivation was invalidated by a causal retraction.
+    /// 4. Installs ASCENT-derived `fenced_actors`, `blocked_tools`, and synthesized Cedar policies.
+    pub fn synchronize_proof_envelope(
+        &self,
+        envelope: &GovernanceProofEnvelope,
+    ) -> Result<GovernanceProofSyncReceipt, GovernanceAdmissionError> {
+        if envelope.schema_version != GOVERNANCE_ADMISSION_SCHEMA_VERSION {
+            return Err(GovernanceAdmissionError::UnsupportedSchemaVersion(
+                envelope.schema_version,
+            ));
         }
 
-        let mut auto_tripped = false;
-        if !envelope.admitted || !invalidated_active.is_empty() {
-            let reason_text = if !invalidated_active.is_empty() {
-                format!(
-                    "causal-retraction:{}",
-                    invalidated_active
-                        .iter()
-                        .map(DerivationId::as_str)
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            } else if !envelope.rejection_reasons.is_empty() {
-                format!("governance-denied:{}", envelope.rejection_reasons.join(","))
-            } else {
-                "governance-proof-not-admitted".to_owned()
-            };
-            let reason = BreakerTripReason::new(reason_text)?;
-            self.breaker.trip(reason)?;
-            auto_tripped = true;
-        }
+        // Compile every Scheme-synthesized Cedar policy BEFORE mutating live gate state
+        // so malformed policy syntax fails closed atomically.
+        let compiled_cedar: Vec<_> = envelope
+            .cedar_policies
+            .iter()
+            .map(compile_cedar_policy)
+            .collect::<Result<_, _>>()?;
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| GovernanceAdmissionError::LockPoisoned)?;
+        self.validate_envelope_monotonicity(&guard, envelope)?;
+        let invalidated_active = self.apply_synced_envelope(&mut guard, envelope, compiled_cedar);
+        let auto_tripped = self.maybe_auto_trip_on_sync(envelope, &invalidated_active)?;
 
         Ok(GovernanceProofSyncReceipt {
             admitted: envelope.admitted,

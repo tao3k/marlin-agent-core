@@ -79,17 +79,14 @@ pub(super) fn read_fx(obj: RootedSchemeObject<'_>) -> isize {
 
 pub(super) fn decode_effect(obj: RootedSchemeObject<'_>) -> AtomicEffect {
     match decode_scheme_atomic_effect_vector(obj).expect("decode Scheme atomic effect vector") {
-        SchemeAtomicEffect::CasGet { effect_id, key } => {
-            AtomicEffect::CasGet(CasGetEffectPayload { effect_id, key })
-        }
-        SchemeAtomicEffect::CasPut {
-            effect_id,
-            key,
-            bytes,
-        } => AtomicEffect::CasPut(CasPutEffectPayload {
-            effect_id,
-            key,
-            bytes,
+        SchemeAtomicEffect::CasGet(payload) => AtomicEffect::CasGet(CasGetEffectPayload {
+            effect_id: payload.effect_id,
+            key: payload.key,
+        }),
+        SchemeAtomicEffect::CasPut(payload) => AtomicEffect::CasPut(CasPutEffectPayload {
+            effect_id: payload.effect_id,
+            key: payload.key,
+            bytes: payload.bytes,
         }),
         SchemeAtomicEffect::LlmComplete { effect_id, request } => {
             AtomicEffect::LlmComplete(LlmCompleteEffectPayload { effect_id, request })

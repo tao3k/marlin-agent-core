@@ -6,7 +6,8 @@ use std::ffi::OsString;
 
 use marlin_agent_graph::DetourMode;
 use marlin_gerbil_scheme::scheme_host_runtime::{
-    parse_detour_mode, parse_scheme_ui_command, resolve_bridge_auth_header,
+    ParsedSchemeUiCommand, parse_detour_mode_or_mainline, parse_scheme_ui_command,
+    resolve_bridge_auth_header,
 };
 
 #[test]
@@ -20,12 +21,9 @@ fn resolve_bridge_auth_header_fails_closed_on_non_loopback_and_invalid_utf8() {
         Ok(None)
     );
     assert!(
-        resolve_bridge_auth_header("0.0.0.0:8080", Err(std::env::VarError::NotPresent))
-            .is_err()
+        resolve_bridge_auth_header("0.0.0.0:8080", Err(std::env::VarError::NotPresent)).is_err()
     );
-    assert!(
-        resolve_bridge_auth_header("0.0.0.0:8080", Ok("   ".to_owned())).is_err()
-    );
+    assert!(resolve_bridge_auth_header("0.0.0.0:8080", Ok("   ".to_owned())).is_err());
     assert!(
         resolve_bridge_auth_header(
             "127.0.0.1:0",
@@ -44,15 +42,21 @@ fn resolve_bridge_auth_header_fails_closed_on_non_loopback_and_invalid_utf8() {
 #[test]
 fn parse_detour_mode_maps_scheme_symbols() {
     assert_eq!(
-        parse_detour_mode("blocker-active"),
+        parse_detour_mode_or_mainline("blocker-active"),
         DetourMode::BlockerActive
     );
     assert_eq!(
-        parse_detour_mode("side-quest-active"),
+        parse_detour_mode_or_mainline("side-quest-active"),
         DetourMode::SideQuestActive
     );
-    assert_eq!(parse_detour_mode("mainline"), DetourMode::Mainline);
-    assert_eq!(parse_detour_mode("unexpected"), DetourMode::Mainline);
+    assert_eq!(
+        parse_detour_mode_or_mainline("mainline"),
+        DetourMode::Mainline
+    );
+    assert_eq!(
+        parse_detour_mode_or_mainline("unexpected"),
+        DetourMode::Mainline
+    );
 }
 
 #[test]
@@ -81,18 +85,30 @@ fn parse_scheme_ui_command_denies_human_approval_and_privileged_bypasses() {
 fn parse_scheme_ui_command_allows_declarative_ui_actions() {
     assert_eq!(
         parse_scheme_ui_command("scheme:task-reopen sib-1"),
-        Some(("task-reopen", Some("sib-1".to_owned())))
+        Some(ParsedSchemeUiCommand {
+            action: "task-reopen",
+            arg: Some("sib-1".to_owned()),
+        })
     );
     assert_eq!(
         parse_scheme_ui_command("scheme:task-sandbox-verify sib:/bin/echo:ok"),
-        Some(("task-sandbox-verify", Some("sib:/bin/echo:ok".to_owned())))
+        Some(ParsedSchemeUiCommand {
+            action: "task-sandbox-verify",
+            arg: Some("sib:/bin/echo:ok".to_owned()),
+        })
     );
     assert_eq!(
         parse_scheme_ui_command("  scheme:task-drill-l3  "),
-        Some(("task-drill-l3", None))
+        Some(ParsedSchemeUiCommand {
+            action: "task-drill-l3",
+            arg: None,
+        })
     );
     assert_eq!(
         parse_scheme_ui_command("scheme:task-fleet-step"),
-        Some(("task-fleet-step", None))
+        Some(ParsedSchemeUiCommand {
+            action: "task-fleet-step",
+            arg: None,
+        })
     );
 }

@@ -124,99 +124,81 @@ pub struct UnifiedDefensePillarCoordinator {
     pub b21_model_weight: ModelWeightAttestationGate,
 }
 
+struct StagedDefenseAdmission {
+    next_b13: FederatedArbitrationLivenessGate,
+    next_b14: SupplyChainProvenanceGate,
+    next_b15: ConfidentialEnclaveGate,
+    next_b16: KeyRotationShreddingGate,
+    next_b17: PostQuantumAgilityGate,
+    next_b18: ZkSelectiveDisclosureGate,
+    next_b19: GeoResidencySovereigntyGate,
+    next_b20: FederatedOrgReciprocityGate,
+    b12_receipt: ContextDistillationReceipt,
+    b13_receipt: ArbitrationReceipt,
+    b14_receipt: SupplyChainAdmissionReceipt,
+    b15_receipt: EnclaveKeyReleaseReceipt,
+    b16_receipt: CryptoOpReceipt,
+    b17_receipt: HybridEnvelopeAdmissionReceipt,
+    b18_receipt: ZkDisclosureReceipt,
+    b19_receipt: GeoPlacementReceipt,
+    b20_receipt: FederatedOpReceipt,
+    b21_receipt: ModelInferenceAdmissionReceipt,
+}
+
 impl UnifiedDefensePillarCoordinator {
-    /// Atomically evaluate all 10 admission pillars (`B12`..`B21`) and commit the composite
-    /// certificate to the `B9` RFC 6962 transparency log ONLY if every single pillar succeeds.
-    ///
-    /// Evaluates against cloned gate state first so any failure leaves all stateful gates
-    /// and the B9 transparency log untouched (strict transactional rollback semantics).
-    pub fn admit_release(
-        &mut self,
+    fn evaluate_staged_pillars(
+        &self,
         claim: &UnifiedDefenseReleaseClaim,
-    ) -> Result<UnifiedDefenseReleaseCertificate, UnifiedDefenseRejection> {
+    ) -> Result<StagedDefenseAdmission, UnifiedDefenseRejection> {
         let b12_receipt = self
             .b12_context_distillation
             .admit_distillation(&claim.b12_source_segments, &claim.b12_distilled_packet)
             .map_err(UnifiedDefenseRejection::B12ContextDistillation)?;
-
         let mut next_b13 = self.b13_federated_arbitration.clone();
         let b13_receipt = next_b13
             .admit_clean(&claim.b13_arbitration)
             .map_err(UnifiedDefenseRejection::B13FederatedArbitration)?;
-
         let mut next_b14 = self.b14_supply_chain.clone();
         let b14_receipt = next_b14
             .admit_build(&claim.b14_supply_chain)
             .map_err(UnifiedDefenseRejection::B14SupplyChain)?;
-
         let mut next_b15 = self.b15_confidential_enclave.clone();
         let b15_receipt = next_b15
             .release_sealed_key(&claim.b15_enclave_quote)
             .map_err(UnifiedDefenseRejection::B15ConfidentialEnclave)?;
-
         let mut next_b16 = self.b16_key_rotation.clone();
         let b16_receipt = next_b16
             .admit_write(&claim.b16_crypto_write)
             .map_err(UnifiedDefenseRejection::B16KeyRotation)?;
-
         let mut next_b17 = self.b17_post_quantum.clone();
         let b17_receipt = next_b17
             .admit_envelope(&claim.b17_hybrid_envelope)
             .map_err(UnifiedDefenseRejection::B17PostQuantum)?;
-
         let mut next_b18 = self.b18_zk_disclosure.clone();
         let b18_receipt = next_b18
             .admit_disclosure(&claim.b18_zk_disclosure)
             .map_err(UnifiedDefenseRejection::B18ZkSelectiveDisclosure)?;
-
         let mut next_b19 = self.b19_geo_residency.clone();
         let b19_receipt = next_b19
             .admit_placement(&claim.b19_geo_placement)
             .map_err(UnifiedDefenseRejection::B19GeoResidency)?;
-
         let mut next_b20 = self.b20_federated_org.clone();
         let b20_receipt = next_b20
             .admit_federated_op(&claim.b20_federated_op)
             .map_err(UnifiedDefenseRejection::B20FederatedOrg)?;
-
         let b21_receipt = self
             .b21_model_weight
             .admit_inference(&claim.b21_model_inference)
             .map_err(UnifiedDefenseRejection::B21ModelWeight)?;
-
-        let composite_payload = format!(
-            "marlin-unified-v2|rel={}|b12={}|b13={}|b14={}|b15={}|b16={}|b17={}|b18={}|b19={}|b20={}|b21={}",
-            claim.release_id,
-            b12_receipt.provenance_digest.as_str(),
-            b13_receipt.receipt_digest,
-            b14_receipt.receipt_digest,
-            b15_receipt.receipt_digest,
-            b16_receipt.receipt_digest,
-            b17_receipt.receipt_digest,
-            b18_receipt.receipt_digest,
-            b19_receipt.receipt_digest,
-            b20_receipt.receipt_digest,
-            b21_receipt.attestation_digest.as_str(),
-        );
-        let composite_digest = sha256_hex(composite_payload.as_bytes());
-
-        // All 10 admission pillars succeeded: atomically commit gate states & append B9 leaf.
-        self.b13_federated_arbitration = next_b13;
-        self.b14_supply_chain = next_b14;
-        self.b15_confidential_enclave = next_b15;
-        self.b16_key_rotation = next_b16;
-        self.b17_post_quantum = next_b17;
-        self.b18_zk_disclosure = next_b18;
-        self.b19_geo_residency = next_b19;
-        self.b20_federated_org = next_b20;
-
-        let b9_log_leaf_index = self
-            .b9_transparency_log
-            .append(composite_digest.as_bytes().to_vec());
-        let b9_tree_head = self.b9_transparency_log.tree_head();
-
-        Ok(UnifiedDefenseReleaseCertificate {
-            release_id: claim.release_id.clone(),
+        Ok(StagedDefenseAdmission {
+            next_b13,
+            next_b14,
+            next_b15,
+            next_b16,
+            next_b17,
+            next_b18,
+            next_b19,
+            next_b20,
             b12_receipt,
             b13_receipt,
             b14_receipt,
@@ -227,10 +209,70 @@ impl UnifiedDefensePillarCoordinator {
             b19_receipt,
             b20_receipt,
             b21_receipt,
+        })
+    }
+
+    fn commit_staged_release(
+        &mut self,
+        release_id: String,
+        staged: StagedDefenseAdmission,
+    ) -> UnifiedDefenseReleaseCertificate {
+        let composite_payload = format!(
+            "marlin-unified-v2|rel={}|b12={}|b13={}|b14={}|b15={}|b16={}|b17={}|b18={}|b19={}|b20={}|b21={}",
+            release_id,
+            staged.b12_receipt.provenance_digest.as_str(),
+            staged.b13_receipt.receipt_digest,
+            staged.b14_receipt.receipt_digest,
+            staged.b15_receipt.receipt_digest,
+            staged.b16_receipt.receipt_digest,
+            staged.b17_receipt.receipt_digest,
+            staged.b18_receipt.receipt_digest,
+            staged.b19_receipt.receipt_digest,
+            staged.b20_receipt.receipt_digest,
+            staged.b21_receipt.attestation_digest.as_str(),
+        );
+        let composite_digest = sha256_hex(composite_payload.as_bytes());
+        self.b13_federated_arbitration = staged.next_b13;
+        self.b14_supply_chain = staged.next_b14;
+        self.b15_confidential_enclave = staged.next_b15;
+        self.b16_key_rotation = staged.next_b16;
+        self.b17_post_quantum = staged.next_b17;
+        self.b18_zk_disclosure = staged.next_b18;
+        self.b19_geo_residency = staged.next_b19;
+        self.b20_federated_org = staged.next_b20;
+        let b9_log_leaf_index = self
+            .b9_transparency_log
+            .append(composite_digest.as_bytes().to_vec());
+        let b9_tree_head = self.b9_transparency_log.tree_head();
+        UnifiedDefenseReleaseCertificate {
+            release_id,
+            b12_receipt: staged.b12_receipt,
+            b13_receipt: staged.b13_receipt,
+            b14_receipt: staged.b14_receipt,
+            b15_receipt: staged.b15_receipt,
+            b16_receipt: staged.b16_receipt,
+            b17_receipt: staged.b17_receipt,
+            b18_receipt: staged.b18_receipt,
+            b19_receipt: staged.b19_receipt,
+            b20_receipt: staged.b20_receipt,
+            b21_receipt: staged.b21_receipt,
             composite_digest,
             b9_log_leaf_index,
             b9_tree_head,
-        })
+        }
+    }
+
+    /// Atomically evaluate all 10 admission pillars (`B12`..`B21`) and commit the composite
+    /// certificate to the `B9` RFC 6962 transparency log ONLY if every single pillar succeeds.
+    ///
+    /// Evaluates against cloned gate state first so any failure leaves all stateful gates
+    /// and the B9 transparency log untouched (strict transactional rollback semantics).
+    pub fn admit_release(
+        &mut self,
+        claim: &UnifiedDefenseReleaseClaim,
+    ) -> Result<UnifiedDefenseReleaseCertificate, UnifiedDefenseRejection> {
+        let staged = self.evaluate_staged_pillars(claim)?;
+        Ok(self.commit_staged_release(claim.release_id.clone(), staged))
     }
 }
 

@@ -10,23 +10,107 @@ use std::{
 };
 
 use marlin_agent_app_server::{
-    ui_grpc::MyGoBridgeHost,
-    wire::marlin::projection::v1::GraphRecordView,
+    ui_grpc::MyGoBridgeHost, wire::marlin::projection::v1::GraphRecordView,
 };
 use marlin_agent_kernel::governance_sha256_bytes;
 
 use crate::{GovernanceDerivationSpec, GovernancePolicyVectorRequest};
 
+/// Projection record identifier published for the authoritative governance snapshot.
 pub const GOVERNANCE_AUTHORITY_RECORD_ID: &str = "scheme:governance:authority-snapshot";
+/// Projection record kind for the authoritative governance snapshot.
 pub const GOVERNANCE_AUTHORITY_RECORD_KIND: &str = "scheme.governance.authority_snapshot";
+/// Graph trajectory run identifier for governance authority events.
 pub const GOVERNANCE_AUTHORITY_RUN_ID: &str = "scheme-governance-authority";
+/// Graph trajectory node kind for governance authority events.
 pub const GOVERNANCE_AUTHORITY_NODE_KIND: &str = "scheme_governance_authority";
+/// Prefix identifying one-shot step-up re-arm approval gates owned by the governance host.
 pub const GOVERNANCE_REARM_GATE_PREFIX: &str = "gov-rearm-epoch-";
+/// Default durable Turso CAS key for the tamper-evident `MGV1` governance checkpoint.
 pub const DEFAULT_GOVERNANCE_CHECKPOINT_KEY: &str = "checkpoint:governance-authority:v1";
+/// Binary magic header for canonical `MGF1` runtime fact-graph checkpoints.
 pub const GOVERNANCE_FACT_STORE_MAGIC: &[u8; 4] = b"MGF1";
+/// Current schema version for canonical `MGF1` runtime fact-graph checkpoints.
 pub const GOVERNANCE_FACT_STORE_VERSION: u32 = 2;
 /// Maximum entries per `GovernanceFactStore` collection matching `MGF1` deserialization cap (SM30).
 pub const MAX_FACT_STORE_ENTRIES: usize = 4096;
+
+/// Typed governance trajectory node identifier published in snapshot events.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GovernanceNodeId(String);
+
+impl GovernanceNodeId {
+    /// Creates a new [`GovernanceNodeId`].
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Returns the underlying node identifier string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for GovernanceNodeId {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for GovernanceNodeId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for GovernanceNodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Typed identifier for a governance step-up approval gate.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GovernanceGateId(String);
+
+impl GovernanceGateId {
+    /// Creates a new [`GovernanceGateId`].
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Returns the underlying gate identifier string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for GovernanceGateId {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for GovernanceGateId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for GovernanceGateId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Typed payload for registering a bi-temporal derivation via [`GovernanceUiCommand::RegisterDerivation`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegisterDerivationPayload {
+    pub derivation_id: String,
+    pub policy_id: String,
+    pub subject_premises: Vec<String>,
+    pub parent_derivations: Vec<String>,
+}
 
 pub(super) fn constant_time_eq_32(lhs: &[u8], rhs: &[u8; 32]) -> bool {
     if lhs.len() != 32 {
@@ -57,7 +141,6 @@ pub(super) fn ensure_fact_capacity(
 pub fn fact_store_checkpoint_key(checkpoint_key: &str) -> String {
     format!("{checkpoint_key}:facts")
 }
-
 
 /// Shared registry merging multiple non-authorizing `GraphRecordView` records
 /// (e.g. `scheme:fleet:audit-capsule` + `scheme:governance:authority-snapshot`)
@@ -125,12 +208,7 @@ pub enum GovernanceUiCommand {
     AddTaintSanitizer {
         node: String,
     },
-    RegisterDerivation {
-        derivation_id: String,
-        policy_id: String,
-        subject_premises: Vec<String>,
-        parent_derivations: Vec<String>,
-    },
+    RegisterDerivation(RegisterDerivationPayload),
     CheckCedar {
         actor: String,
         action: String,
@@ -228,12 +306,14 @@ pub fn parse_governance_ui_command(raw: &str) -> Option<GovernanceUiCommand> {
                 .get(3)
                 .map(|p| parse_csv_tokens(p))
                 .unwrap_or_default();
-            Some(GovernanceUiCommand::RegisterDerivation {
-                derivation_id: parts[0].to_owned(),
-                policy_id: parts[1].to_owned(),
-                subject_premises,
-                parent_derivations,
-            })
+            Some(GovernanceUiCommand::RegisterDerivation(
+                RegisterDerivationPayload {
+                    derivation_id: parts[0].to_owned(),
+                    policy_id: parts[1].to_owned(),
+                    subject_premises,
+                    parent_derivations,
+                },
+            ))
         }
         "governance-check-cedar" if parts.len() >= 3 && parts.len() <= 4 => {
             let step_up_fresh = parts
@@ -273,12 +353,20 @@ pub struct GovernanceFactStore {
 
 impl GovernanceFactStore {
     pub fn reset_from_request(&mut self, req: &GovernancePolicyVectorRequest) {
+        self.reset_identity_and_taint_facts(req);
+        self.reset_context_and_derivation_facts(req);
+    }
+
+    fn reset_identity_and_taint_facts(&mut self, req: &GovernancePolicyVectorRequest) {
         self.delegation_edges = req.delegation_edges.iter().cloned().collect();
         self.revoked_actors = req.revoked_actors.iter().cloned().collect();
         self.taint_edges = req.taint_edges.iter().cloned().collect();
         self.taint_sources = req.taint_sources.iter().cloned().collect();
         self.taint_sinks = req.taint_sinks.iter().cloned().collect();
         self.taint_sanitizers = req.taint_sanitizers.iter().cloned().collect();
+    }
+
+    fn reset_context_and_derivation_facts(&mut self, req: &GovernancePolicyVectorRequest) {
         self.context_entries = req.context_entries.iter().cloned().collect();
         self.context_flows = req.context_flows.iter().cloned().collect();
         self.target_scopes = req.target_scopes.iter().cloned().collect();
@@ -332,111 +420,137 @@ impl GovernanceFactStore {
         let mut buf = Vec::with_capacity(512);
         buf.extend_from_slice(GOVERNANCE_FACT_STORE_MAGIC);
         put_u32(&mut buf, GOVERNANCE_FACT_STORE_VERSION);
-        put_pair_set(&mut buf, &self.delegation_edges);
-        put_str_set(&mut buf, &self.revoked_actors);
-        put_pair_set(&mut buf, &self.taint_edges);
-        put_str_set(&mut buf, &self.taint_sources);
-        put_str_set(&mut buf, &self.taint_sinks);
-        put_str_set(&mut buf, &self.taint_sanitizers);
-        put_str_map(&mut buf, &self.context_entries);
-        put_pair_set(&mut buf, &self.context_flows);
-        put_str_map(&mut buf, &self.target_scopes);
-        put_str_set(&mut buf, &self.declassified_entries);
-        put_str_set(&mut buf, &self.tripped_breakers);
-        put_pair_set(&mut buf, &self.breaker_tools);
-        put_str_set(&mut buf, &self.retracted_subjects);
-        put_u32(&mut buf, self.derivations.len() as u32);
-        for spec in self.derivations.values() {
-            put_str(&mut buf, &spec.derivation_id);
-            put_str(&mut buf, &spec.policy_id);
-            put_str_vec(&mut buf, &spec.subject_premises);
-            put_str_vec(&mut buf, &spec.parent_derivations);
-        }
+        self.encode_fact_sets(&mut buf);
+        self.encode_derivations(&mut buf);
         let mac = governance_sha256_bytes(&buf);
         buf.extend_from_slice(&mac);
         buf
     }
 
+    fn encode_fact_sets(&self, buf: &mut Vec<u8>) {
+        put_pair_set(buf, &self.delegation_edges);
+        put_str_set(buf, &self.revoked_actors);
+        put_pair_set(buf, &self.taint_edges);
+        put_str_set(buf, &self.taint_sources);
+        put_str_set(buf, &self.taint_sinks);
+        put_str_set(buf, &self.taint_sanitizers);
+        put_str_map(buf, &self.context_entries);
+        put_pair_set(buf, &self.context_flows);
+        put_str_map(buf, &self.target_scopes);
+        put_str_set(buf, &self.declassified_entries);
+        put_str_set(buf, &self.tripped_breakers);
+        put_pair_set(buf, &self.breaker_tools);
+        put_str_set(buf, &self.retracted_subjects);
+    }
+
+    fn encode_derivations(&self, buf: &mut Vec<u8>) {
+        put_u32(buf, self.derivations.len() as u32);
+        for spec in self.derivations.values() {
+            put_str(buf, &spec.derivation_id);
+            put_str(buf, &spec.policy_id);
+            put_str_vec(buf, &spec.subject_premises);
+            put_str_vec(buf, &spec.parent_derivations);
+        }
+    }
+
     /// Validates magic `MGF1`, schema version (`1` or `2`), exact SHA-256 digest, bounds, and exact EOF.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 4 + 4 + 32 {
-            return Err("fact-graph checkpoint truncated below minimum size".to_owned());
-        }
-        let (body, tag) = bytes.split_at(bytes.len() - 32);
-        let expected = governance_sha256_bytes(body);
-        if !constant_time_eq_32(tag, &expected) {
-            return Err("fact-graph SHA-256 integrity verification mismatch".to_owned());
-        }
-        let mut cur = FactCursor::new(body);
-        let magic = cur.read_exact(4)?;
-        if magic != GOVERNANCE_FACT_STORE_MAGIC {
-            return Err("invalid fact-graph checkpoint magic header".to_owned());
-        }
-        let version = cur.read_u32()?;
-        if version != 1 && version != GOVERNANCE_FACT_STORE_VERSION {
-            return Err(format!(
-                "unsupported fact-graph checkpoint version {version}"
-            ));
-        }
-        let delegation_edges = cur.read_pair_set(4096)?;
-        let revoked_actors = cur.read_str_set(4096)?;
-        let taint_edges = cur.read_pair_set(4096)?;
-        let taint_sources = cur.read_str_set(4096)?;
-        let taint_sinks = cur.read_str_set(4096)?;
-        let taint_sanitizers = cur.read_str_set(4096)?;
-        let context_entries = cur.read_str_map(4096)?;
-        let context_flows = cur.read_pair_set(4096)?;
-        let target_scopes = cur.read_str_map(4096)?;
-        let declassified_entries = cur.read_str_set(4096)?;
-        let tripped_breakers = cur.read_str_set(1024)?;
-        let breaker_tools = cur.read_pair_set(4096)?;
-        let retracted_subjects = cur.read_str_set(4096)?;
-        let derivations = if version >= 2 {
-            let count = cur.read_u32()? as usize;
-            if count > 4096 {
-                return Err(format!("excessive fact-graph derivation count {count}"));
-            }
-            let mut map = BTreeMap::new();
-            for _ in 0..count {
-                let derivation_id = cur.read_str()?;
-                let policy_id = cur.read_str()?;
-                let subject_premises = cur.read_str_vec(256)?;
-                let parent_derivations = cur.read_str_vec(256)?;
-                map.insert(
-                    derivation_id.clone(),
-                    GovernanceDerivationSpec {
-                        derivation_id,
-                        policy_id,
-                        subject_premises,
-                        parent_derivations,
-                    },
-                );
-            }
-            map
-        } else {
-            BTreeMap::new()
-        };
-        let store = Self {
-            delegation_edges,
-            revoked_actors,
-            taint_edges,
-            taint_sources,
-            taint_sinks,
-            taint_sanitizers,
-            context_entries,
-            context_flows,
-            target_scopes,
-            declassified_entries,
-            tripped_breakers,
-            breaker_tools,
-            retracted_subjects,
-            derivations,
-        };
+        let (mut cur, version) = validate_fact_checkpoint_envelope(bytes)?;
+        let store = decode_fact_store_body(&mut cur, version)?;
         if !cur.is_eof() {
             return Err("unexpected trailing bytes in fact-graph checkpoint".to_owned());
         }
         Ok(store)
     }
+}
+
+fn validate_fact_checkpoint_envelope(bytes: &[u8]) -> Result<(FactCursor<'_>, u32), String> {
+    if bytes.len() < 4 + 4 + 32 {
+        return Err("fact-graph checkpoint truncated below minimum size".to_owned());
+    }
+    let (body, tag) = bytes.split_at(bytes.len() - 32);
+    let expected = governance_sha256_bytes(body);
+    if !constant_time_eq_32(tag, &expected) {
+        return Err("fact-graph SHA-256 integrity verification mismatch".to_owned());
+    }
+    let mut cur = FactCursor::new(body);
+    let magic = cur.read_exact(4)?;
+    if magic != GOVERNANCE_FACT_STORE_MAGIC {
+        return Err("invalid fact-graph checkpoint magic header".to_owned());
+    }
+    let version = cur.read_u32()?;
+    if version != 1 && version != GOVERNANCE_FACT_STORE_VERSION {
+        return Err(format!(
+            "unsupported fact-graph checkpoint version {version}"
+        ));
+    }
+    Ok((cur, version))
+}
+
+fn decode_fact_store_body(
+    cur: &mut FactCursor<'_>,
+    version: u32,
+) -> Result<GovernanceFactStore, String> {
+    let delegation_edges = cur.read_pair_set(4096)?;
+    let revoked_actors = cur.read_str_set(4096)?;
+    let taint_edges = cur.read_pair_set(4096)?;
+    let taint_sources = cur.read_str_set(4096)?;
+    let taint_sinks = cur.read_str_set(4096)?;
+    let taint_sanitizers = cur.read_str_set(4096)?;
+    let context_entries = cur.read_str_map(4096)?;
+    let context_flows = cur.read_pair_set(4096)?;
+    let target_scopes = cur.read_str_map(4096)?;
+    let declassified_entries = cur.read_str_set(4096)?;
+    let tripped_breakers = cur.read_str_set(1024)?;
+    let breaker_tools = cur.read_pair_set(4096)?;
+    let retracted_subjects = cur.read_str_set(4096)?;
+    let derivations = if version >= 2 {
+        decode_fact_derivations(cur)?
+    } else {
+        BTreeMap::new()
+    };
+    Ok(GovernanceFactStore {
+        delegation_edges,
+        revoked_actors,
+        taint_edges,
+        taint_sources,
+        taint_sinks,
+        taint_sanitizers,
+        context_entries,
+        context_flows,
+        target_scopes,
+        declassified_entries,
+        tripped_breakers,
+        breaker_tools,
+        retracted_subjects,
+        derivations,
+    })
+}
+
+fn decode_fact_derivations(
+    cur: &mut FactCursor<'_>,
+) -> Result<BTreeMap<String, GovernanceDerivationSpec>, String> {
+    let count = cur.read_u32()? as usize;
+    if count > 4096 {
+        return Err(format!("excessive fact-graph derivation count {count}"));
+    }
+    let mut map = BTreeMap::new();
+    for _ in 0..count {
+        let derivation_id = cur.read_str()?;
+        let policy_id = cur.read_str()?;
+        let subject_premises = cur.read_str_vec(256)?;
+        let parent_derivations = cur.read_str_vec(256)?;
+        map.insert(
+            derivation_id.clone(),
+            GovernanceDerivationSpec {
+                derivation_id,
+                policy_id,
+                subject_premises,
+                parent_derivations,
+            },
+        );
+    }
+    Ok(map)
 }
 
 fn put_str_vec(buf: &mut Vec<u8>, items: &[String]) {

@@ -32,7 +32,9 @@ use marlin_agent_graph::{
     MarlinDispatchEnvelope, MarlinExecutionReceipt, ReceiptReconciliationReason, TaskActorId,
     TaskActorScopeMode, TaskActorStatus, WorkbenchTabKind,
 };
-use marlin_gerbil_scheme::{GraphEngineRootedOracle, graph_engine_oracle_channel};
+use marlin_gerbil_scheme::{
+    GraphEngineRootedOracle, GraphEngineRootedProcedures, graph_engine_oracle_channel,
+};
 
 use super::phase_core::CorePhaseContext;
 
@@ -55,10 +57,12 @@ pub(super) fn run_phases_8_and_9<'vm>(
     // -------------------------------------------------------------------------
     let live_oracle = GraphEngineRootedOracle::new(
         runtime,
-        scheme_dispatch,
-        scheme_reconcile,
-        scheme_tabs,
-        scheme_governed,
+        GraphEngineRootedProcedures {
+            dispatch_proc: scheme_dispatch,
+            reconcile_proc: scheme_reconcile,
+            workbench_tabs_proc: scheme_tabs,
+            governed_context_proc: scheme_governed,
+        },
     );
     let oracle_project = marlin_agent_storage::ProjectId::new("proj-oracle-s18").unwrap();
     let oracle_pointer =
@@ -546,5 +550,4 @@ pub(super) fn run_phases_8_and_9<'vm>(
     )
     .expect_err("closed oracle channel must fail closed");
     assert!(closed_err.contains("closed"));
-
 }

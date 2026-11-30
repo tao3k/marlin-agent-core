@@ -6,11 +6,11 @@
 
 use std::fmt;
 
-#[cfg(feature = "external-program")]
-use gerbil_scheme::{IdentifierBuffer, ObjectKind};
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedSchemeObject, SchemeScalar,
 };
+#[cfg(feature = "external-program")]
+use gerbil_scheme::{IdentifierBuffer, ObjectKind};
 use marlin_agent_protocol::ModelGatewayRequest;
 
 use crate::scheme_types::{
@@ -86,6 +86,64 @@ impl fmt::Display for AtomicEffectAbiError {
 
 impl std::error::Error for AtomicEffectAbiError {}
 
+/// Typed payload for a Scheme-emitted `cas-get` atomic effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemeCasGetEffect {
+    pub effect_id: String,
+    pub key: String,
+}
+
+/// Typed payload for a Scheme-emitted `cas-put` atomic effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemeCasPutEffect {
+    pub effect_id: String,
+    pub key: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Typed task identifier passed to a Scheme fleet controller dispatch call.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct FleetTaskId(String);
+
+impl FleetTaskId {
+    /// Creates a new [`FleetTaskId`].
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Returns the underlying task identifier string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for FleetTaskId {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for FleetTaskId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// Controls whether Scheme automatically archives settled tasks after a fleet step.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FleetAutoArchiveMode {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+impl FleetAutoArchiveMode {
+    /// Returns `true` when auto-archiving is enabled.
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 /// Wire-decoded 4-primitive atomic effect emitted by Scheme.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SchemeAtomicEffect {
@@ -93,15 +151,8 @@ pub enum SchemeAtomicEffect {
         effect_id: String,
         request: ModelGatewayRequest,
     },
-    CasGet {
-        effect_id: String,
-        key: String,
-    },
-    CasPut {
-        effect_id: String,
-        key: String,
-        bytes: Vec<u8>,
-    },
+    CasGet(SchemeCasGetEffect),
+    CasPut(SchemeCasPutEffect),
     SandboxRun {
         effect_id: String,
         program: String,
@@ -181,7 +232,9 @@ pub(super) fn read_str(obj: RootedSchemeObject<'_>) -> Result<String, AtomicEffe
 }
 
 #[cfg(feature = "external-program")]
-pub(super) fn read_opt_str(obj: RootedSchemeObject<'_>) -> Result<Option<String>, AtomicEffectAbiError> {
+pub(super) fn read_opt_str(
+    obj: RootedSchemeObject<'_>,
+) -> Result<Option<String>, AtomicEffectAbiError> {
     match obj
         .as_ref()
         .kind()
@@ -193,7 +246,9 @@ pub(super) fn read_opt_str(obj: RootedSchemeObject<'_>) -> Result<Option<String>
 }
 
 #[cfg(feature = "external-program")]
-pub(super) fn read_nonneg_usize(obj: RootedSchemeObject<'_>) -> Result<usize, AtomicEffectAbiError> {
+pub(super) fn read_nonneg_usize(
+    obj: RootedSchemeObject<'_>,
+) -> Result<usize, AtomicEffectAbiError> {
     match obj
         .as_ref()
         .scalar()

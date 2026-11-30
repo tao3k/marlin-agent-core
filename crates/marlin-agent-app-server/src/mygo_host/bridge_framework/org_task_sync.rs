@@ -34,9 +34,9 @@ impl UnifiedSchemeBridge {
             return;
         };
         let files = self.collect_workspace_org_file_paths(&ws_canon);
-        let hydrated_any = files
-            .into_iter()
-            .fold(false, |any, (rel, path)| self.rehydrate_org_file_tasks(cp, &rel, &path) || any);
+        let hydrated_any = files.into_iter().fold(false, |any, (rel, path)| {
+            self.rehydrate_org_file_tasks(cp, &rel, &path) || any
+        });
         if hydrated_any {
             self.ensure_org_task_reverse_sync_watcher();
         }
@@ -309,8 +309,12 @@ impl UnifiedSchemeBridge {
         handle.spawn(async move {
             while tabs_rx.changed().await.is_ok() {
                 let snap = cp.snapshot();
-                let mut completed: Vec<(marlin_agent_runtime::TaskActorId, String, usize, &'static str)> =
-                    Vec::new();
+                let mut completed: Vec<(
+                    marlin_agent_runtime::TaskActorId,
+                    String,
+                    usize,
+                    &'static str,
+                )> = Vec::new();
                 if let Ok(mut guard) = bridge.org_task_bindings.lock() {
                     let terminal_keys: Vec<_> = guard
                         .iter()
@@ -334,7 +338,8 @@ impl UnifiedSchemeBridge {
                     let Ok(confined) = bridge.confine_scheme_workspace_path(&org_path) else {
                         continue;
                     };
-                    let Ok(bytes) = read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)
+                    let Ok(bytes) =
+                        read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)
                     else {
                         continue;
                     };
@@ -342,7 +347,13 @@ impl UnifiedSchemeBridge {
                     let extra = format!("{line_num}\t{status_str}");
                     if let Ok(res) = bridge
                         .backend
-                        .dispatch_command("org", "complete-task", Some(&org_path), &extra, &payload)
+                        .dispatch_command(super::SchemeBridgeCommandRequest {
+                            namespace: "org",
+                            action: "complete-task",
+                            arg: Some(&org_path),
+                            extra: &extra,
+                            payload: &payload,
+                        })
                         .await
                         && res.ok
                         && let Some(updated) =
@@ -404,8 +415,6 @@ fn extract_org_headline_and_task_id(org_text: &str, target_line: usize) -> (Stri
     }
     (title, task_id)
 }
-
-
 
 /// Scans an Org file for all `IN_PROGRESS` headlines that carry a `:TASK_ID:` property.
 fn scan_in_progress_org_task_ids(org_text: &str) -> Vec<(usize, String, String)> {

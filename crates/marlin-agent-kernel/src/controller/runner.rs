@@ -4,29 +4,32 @@
 
 //! Kernel-side graph-loop controller runner.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 use tokio::sync::{mpsc, oneshot};
 
 use marlin_agent_protocol::{
-    AgentExecutionTrace, FailureClassificationReceipt, GraphId, GraphLoopContinuationAction,
-    GraphLoopContinuationDecision, GraphLoopContinuationReceipt, GraphLoopEventId,
-    GraphLoopEvidencePolicy, GraphLoopExecutionResult, GraphLoopExecutionStatus,
-    GraphLoopFailureKind, GraphLoopIterationId, GraphLoopIterationReport, GraphLoopNextAction,
-    GraphLoopRunRequest, GraphLoopStopPolicy, GraphNodeExecutionStatus, HumanDecision,
-    HumanDecisionReceipt, HumanGateReceipt, HumanReviewKind, LoopContinuationPolicy,
-    LoopEvidenceCapturePolicy, LoopFailurePolicy, LoopGraph, LoopPolicyProfile, RunId,
+    GraphId, GraphLoopContinuationAction, GraphLoopContinuationDecision,
+    GraphLoopContinuationReceipt, GraphLoopEventId, GraphLoopExecutionResult,
+    GraphLoopExecutionStatus, GraphLoopIterationId, GraphLoopIterationReport, GraphLoopNextAction,
+    GraphLoopRunRequest, GraphLoopStopPolicy, HumanDecision, HumanDecisionReceipt,
+    HumanGateReceipt, HumanReviewKind, LoopGraph, RunId,
 };
 use marlin_agent_runtime::{
     GraphLoopRunProgressUpdate, GraphLoopRunRegistryError, GraphLoopRunStatus, RuntimeFuture,
     RuntimeTask, TokioAgentRuntime,
 };
 
+use super::policy_projection::{
+    EffectiveGraphLoopPolicy, NextIterationDecision, allows_another_iteration,
+    continuation_execution_request, continued_graph, drain_captured_events,
+    enforce_continuation_policy, failure_classification_receipt, iteration_report,
+    next_action_for_continuation_decision, next_action_for_execution_result,
+    policy_profile_defer_receipt, requires_unverified_root_cause_gate,
+    terminal_continuation_action_for_execution_result, terminal_continuation_decision,
+};
 use crate::{
-    driver::{GraphLoopKernel, TokioGraphLoopKernel},
+    GraphLoopKernel, TokioGraphLoopKernel,
     loop_program_handoff_executor::{
         LoopProgramRuntimeHandoffExecutor, LoopProgramRuntimeHandoffRouter,
     },
@@ -114,48 +117,6 @@ impl GraphLoopContinuationPlanner for TerminalGraphLoopContinuationPlanner {
     }
 }
 
-struct NextIterationDecision {
-    next_action: GraphLoopNextAction,
-    continuation_receipt: GraphLoopContinuationReceipt,
-    human_gate_receipt: Option<HumanGateReceipt>,
-}
-
-#[derive(Clone, Debug)]
-struct EffectiveGraphLoopPolicy {
-    profile_id: Option<String>,
-    evidence_policy: GraphLoopEvidencePolicy,
-    continuation_policy: LoopContinuationPolicy,
-    failure_policy: LoopFailurePolicy,
-    require_human_gate_for_unverified_root_cause: bool,
-}
-
-impl EffectiveGraphLoopPolicy {
-    fn from_request(
-        evidence_policy: GraphLoopEvidencePolicy,
-        policy_profile: Option<&LoopPolicyProfile>,
-    ) -> Self {
-        let Some(policy_profile) = policy_profile else {
-            return Self {
-                profile_id: None,
-                evidence_policy,
-                continuation_policy: LoopContinuationPolicy::default(),
-                failure_policy: LoopFailurePolicy::default(),
-                require_human_gate_for_unverified_root_cause: false,
-            };
-        };
-
-        Self {
-            profile_id: Some(policy_profile.profile_id.as_str().to_owned()),
-            evidence_policy: evidence_policy_from_profile(&policy_profile.evidence_policy),
-            continuation_policy: policy_profile.continuation_policy.clone(),
-            failure_policy: policy_profile.failure_policy.clone(),
-            require_human_gate_for_unverified_root_cause: policy_profile
-                .human_gate_policy
-                .require_for_unverified_root_cause,
-        }
-    }
-}
-
 /// Tokio-backed controller for the kernel graph-loop substrate.
 #[derive(Clone)]
 pub struct TokioGraphLoopController {
@@ -212,10 +173,7 @@ impl TokioGraphLoopController {
     /// Attaches an authoritative `ExecutionCircuitBreaker` ("脱扣" / E-Stop) directly
     /// to the controller's side-effect executor so all projected tool spawns and file writes
     /// are fenced fail-closed.
-    pub fn with_execution_breaker(
-        mut self,
-        breaker: Arc<crate::ExecutionCircuitBreaker>,
-    ) -> Self {
+    pub fn with_execution_breaker(mut self, breaker: Arc<crate::ExecutionCircuitBreaker>) -> Self {
         self.loop_program_side_effect_executor = self
             .loop_program_side_effect_executor
             .with_execution_breaker(breaker);
@@ -224,9 +182,8 @@ impl TokioGraphLoopController {
 
     /// Configures the CaMeL/FIDES `ToolIfcContext` evaluated by the controller's side-effect executor.
     pub fn with_tool_ifc_context(mut self, ifc: crate::ToolIfcContext) -> Self {
-        self.loop_program_side_effect_executor = self
-            .loop_program_side_effect_executor
-            .with_ifc_context(ifc);
+        self.loop_program_side_effect_executor =
+            self.loop_program_side_effect_executor.with_ifc_context(ifc);
         self
     }
 
@@ -296,6 +253,75 @@ impl TokioGraphLoopController {
         })
     }
 
+    async fn execute_iteration_with_capture(
+        &self,
+        execution_request: marlin_agent_protocol::GraphLoopExecutionRequest,
+        iteration_budget: Option<marlin_agent_protocol::GraphLoopExecutionBudget>,
+        runtime: &TokioAgentRuntime,
+        captured_events: Option<&mut marlin_agent_runtime::RuntimeEventStream>,
+    ) -> (
+        GraphLoopExecutionResult,
+        Vec<marlin_agent_runtime::RuntimeEvent>,
+    ) {
+        let execution = self.execute_iteration(execution_request, iteration_budget, runtime);
+        tokio::pin!(execution);
+        let mut iteration_events = Vec::new();
+        let execution_result = if let Some(capture) = captured_events {
+            loop {
+                tokio::select! {
+                    result = &mut execution => break result,
+                    event = capture.recv() => match event {
+                        Some(event) => iteration_events.push(event),
+                        None => break execution.await,
+                    },
+                }
+            }
+        } else {
+            execution.await
+        };
+        (execution_result, iteration_events)
+    }
+
+    async fn await_human_gate_decision(
+        runtime: &TokioAgentRuntime,
+        base_run_id: &str,
+        iteration: u64,
+        started_at: Instant,
+        receiver: &mut mpsc::Receiver<HumanReviewRequest>,
+        terminal_report: &mut GraphLoopIterationReport,
+    ) -> Option<LoopGraph> {
+        loop {
+            let Some(request) = receiver.recv().await else {
+                runtime.graph_loop_runs().with_registry(|registry| {
+                    registry.cancel_run(&RunId::new(base_run_id), elapsed_loop_ms(started_at));
+                });
+                return None;
+            };
+            let decision = request.decision;
+            let admitted = runtime.graph_loop_runs().with_registry(|registry| {
+                registry.decide_human_gate(
+                    &RunId::new(base_run_id),
+                    &decision,
+                    elapsed_loop_ms(started_at),
+                    loop_event_id(iteration, "human-decision"),
+                )
+            });
+            let _ = request
+                .response
+                .send(admitted.as_ref().map(|_| ()).map_err(Clone::clone));
+            if let Ok(next_graph) = admitted {
+                terminal_report.human_decision_receipt = Some(decision.clone());
+                match decision.decision {
+                    HumanDecision::Approved => {
+                        return Some(next_graph.expect("approved gate admits a graph"));
+                    }
+                    HumanDecision::Rejected => return None,
+                    HumanDecision::NeedsQuestion | HumanDecision::PatchRequested => {}
+                }
+            }
+        }
+    }
+
     async fn run_loop(
         &self,
         request: GraphLoopRunRequest,
@@ -345,23 +371,14 @@ impl TokioGraphLoopController {
                 break;
             }
             let iteration = reports.len() as u64;
-            let execution =
-                self.execute_iteration(execution_request, iteration_budget.clone(), runtime);
-            tokio::pin!(execution);
-            let mut iteration_events = Vec::new();
-            let execution_result = if let Some(capture) = captured_events.as_mut() {
-                loop {
-                    tokio::select! {
-                        result = &mut execution => break result,
-                        event = capture.recv() => match event {
-                            Some(event) => iteration_events.push(event),
-                            None => break execution.await,
-                        },
-                    }
-                }
-            } else {
-                execution.await
-            };
+            let (execution_result, mut iteration_events) = self
+                .execute_iteration_with_capture(
+                    execution_request,
+                    iteration_budget.clone(),
+                    runtime,
+                    captured_events.as_mut(),
+                )
+                .await;
             iteration_events.extend(drain_captured_events(captured_events.as_mut()));
             let decision = self
                 .next_iteration_decision(
@@ -395,53 +412,27 @@ impl TokioGraphLoopController {
 
             let Some(next_graph) = next_graph else {
                 let terminal_report = reports
-                    .last()
+                    .last_mut()
                     .expect("terminal report should exist before loop stop");
-                if let Some(gate) = terminal_report.human_gate_receipt.as_ref() {
-                    record_loop_deferred(runtime, gate.clone(), elapsed_loop_ms(started_at));
-                    if let Some(receiver) = review_requests.as_mut() {
-                        loop {
-                            let Some(request) = receiver.recv().await else {
-                                runtime.graph_loop_runs().with_registry(|registry| {
-                                    registry.cancel_run(
-                                        &RunId::new(&base_run_id),
-                                        elapsed_loop_ms(started_at),
-                                    );
-                                });
-                                break 'run;
-                            };
-                            let decision = request.decision;
-                            let admitted = runtime.graph_loop_runs().with_registry(|registry| {
-                                registry.decide_human_gate(
-                                    &RunId::new(&base_run_id),
-                                    &decision,
-                                    elapsed_loop_ms(started_at),
-                                    loop_event_id(iteration, "human-decision"),
-                                )
-                            });
-                            let _ = request
-                                .response
-                                .send(admitted.as_ref().map(|_| ()).map_err(Clone::clone));
-                            if let Ok(next_graph) = admitted {
-                                reports
-                                    .last_mut()
-                                    .expect("gate report exists")
-                                    .human_decision_receipt = Some(decision.clone());
-                                match decision.decision {
-                                    HumanDecision::Approved => {
-                                        execution_request = continuation_execution_request(
-                                            &base_run_id,
-                                            iteration + 1,
-                                            next_graph.expect("approved gate admits a graph"),
-                                        );
-                                        continue 'run;
-                                    }
-                                    HumanDecision::Rejected => break 'run,
-                                    HumanDecision::NeedsQuestion
-                                    | HumanDecision::PatchRequested => {}
-                                }
-                            }
-                        }
+                if let Some(gate) = terminal_report.human_gate_receipt.clone() {
+                    record_loop_deferred(runtime, gate, elapsed_loop_ms(started_at));
+                    if let Some(receiver) = review_requests.as_mut()
+                        && let Some(approved_graph) = Self::await_human_gate_decision(
+                            runtime,
+                            &base_run_id,
+                            iteration,
+                            started_at,
+                            receiver,
+                            terminal_report,
+                        )
+                        .await
+                    {
+                        execution_request = continuation_execution_request(
+                            &base_run_id,
+                            iteration + 1,
+                            approved_graph,
+                        );
+                        continue 'run;
                     }
                 } else {
                     record_loop_completed(
@@ -655,344 +646,4 @@ impl GraphLoopController for TokioGraphLoopController {
     ) -> RuntimeTask<Vec<GraphLoopIterationReport>> {
         self.spawn_loop_with_review(request, runtime, None)
     }
-}
-
-fn evidence_policy_from_profile(
-    evidence_policy: &LoopEvidenceCapturePolicy,
-) -> GraphLoopEvidencePolicy {
-    GraphLoopEvidencePolicy {
-        capture_runtime_events: evidence_policy.capture_events,
-        capture_node_receipts: evidence_policy.capture_node_receipts,
-        capture_trace: evidence_policy.capture_trace,
-        replayable: evidence_policy.replayable,
-    }
-}
-
-fn next_action_for_execution_result(
-    execution_result: &GraphLoopExecutionResult,
-) -> GraphLoopNextAction {
-    match &execution_result.status {
-        GraphLoopExecutionStatus::Completed => GraphLoopNextAction::StopCompleted,
-        GraphLoopExecutionStatus::Cancelled | GraphLoopExecutionStatus::Failed => {
-            GraphLoopNextAction::StopFailed
-        }
-    }
-}
-
-fn iteration_report(
-    iteration: u64,
-    execution_result: GraphLoopExecutionResult,
-    evidence_policy: &GraphLoopEvidencePolicy,
-    captured_events: Vec<marlin_agent_runtime::RuntimeEvent>,
-    decision: NextIterationDecision,
-    failure_classification_receipt: Option<FailureClassificationReceipt>,
-) -> GraphLoopIterationReport {
-    let trace = (evidence_policy.capture_trace || evidence_policy.capture_runtime_events)
-        .then(|| trace_from_execution_result(&execution_result, captured_events));
-    let mut report_result = execution_result;
-    if !evidence_policy.capture_node_receipts {
-        report_result.node_receipts.clear();
-    }
-
-    let mut report = GraphLoopIterationReport::new(iteration, report_result, decision.next_action)
-        .with_continuation_receipt(decision.continuation_receipt);
-    if let Some(receipt) = decision.human_gate_receipt {
-        report = report.with_human_gate_receipt(receipt);
-    }
-    if let Some(receipt) = failure_classification_receipt {
-        report = report.with_failure_classification_receipt(receipt);
-    }
-    match trace {
-        Some(trace) => report.with_trace(trace),
-        None => report,
-    }
-}
-
-fn drain_captured_events(
-    captured_events: Option<&mut marlin_agent_runtime::RuntimeEventStream>,
-) -> Vec<marlin_agent_runtime::RuntimeEvent> {
-    let Some(captured_events) = captured_events else {
-        return Vec::new();
-    };
-
-    let mut events = Vec::new();
-    while let Some(event) = captured_events.try_next() {
-        events.push(event);
-    }
-    events
-}
-
-fn allows_another_iteration(
-    stop_policy: &GraphLoopStopPolicy,
-    iteration: u64,
-    started_at: Instant,
-) -> bool {
-    let has_iteration_budget = stop_policy
-        .max_iterations
-        .is_none_or(|max_iterations| iteration + 1 < max_iterations);
-    let has_duration_budget = stop_policy.max_duration_ms.is_none_or(|max_duration_ms| {
-        started_at.elapsed() < Duration::from_millis(max_duration_ms)
-    });
-    has_iteration_budget && has_duration_budget
-}
-
-fn terminal_continuation_decision(
-    base_run_id: &str,
-    iteration: u64,
-    execution_result: &GraphLoopExecutionResult,
-) -> GraphLoopContinuationDecision {
-    GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
-        base_run_id,
-        iteration,
-        terminal_continuation_action_for_execution_result(execution_result),
-    ))
-}
-
-fn terminal_continuation_action_for_execution_result(
-    execution_result: &GraphLoopExecutionResult,
-) -> GraphLoopContinuationAction {
-    match execution_result.status {
-        GraphLoopExecutionStatus::Completed => GraphLoopContinuationAction::Accept,
-        GraphLoopExecutionStatus::Cancelled => GraphLoopContinuationAction::Deny {
-            reason: "graph_loop.execution_cancelled".to_owned(),
-        },
-        GraphLoopExecutionStatus::Failed => GraphLoopContinuationAction::Deny {
-            reason: "graph_loop.execution_failed".to_owned(),
-        },
-    }
-}
-
-fn next_action_for_continuation_decision(
-    decision: &GraphLoopContinuationDecision,
-    execution_result: &GraphLoopExecutionResult,
-) -> GraphLoopNextAction {
-    match &decision.receipt.action {
-        GraphLoopContinuationAction::Accept => next_action_for_execution_result(execution_result),
-        GraphLoopContinuationAction::Deny { .. } => GraphLoopNextAction::StopFailed,
-        GraphLoopContinuationAction::Defer { reason } => GraphLoopNextAction::EscalateToHuman {
-            reason: reason.clone(),
-        },
-        GraphLoopContinuationAction::Rewrite { graph, .. } => {
-            GraphLoopNextAction::ContinueWithGraph(graph.clone())
-        }
-    }
-}
-
-fn enforce_continuation_policy(
-    decision: GraphLoopContinuationDecision,
-    runtime_policy: &EffectiveGraphLoopPolicy,
-    base_run_id: &str,
-    iteration: u64,
-) -> GraphLoopContinuationDecision {
-    if runtime_policy.profile_id.is_none()
-        || continuation_action_allowed(
-            &decision.receipt.action,
-            &runtime_policy.continuation_policy,
-        )
-    {
-        return decision;
-    }
-
-    let disabled_action = continuation_action_kind(&decision.receipt.action);
-    let reason = "graph_loop.policy_profile.continuation_action_disabled";
-    let action = fallback_disabled_continuation_action(&runtime_policy.continuation_policy, reason);
-    let mut receipt = GraphLoopContinuationReceipt::new(base_run_id, iteration, action)
-        .with_diagnostic(format!("disabled_continuation_action={disabled_action}"));
-    if let Some(profile_id) = runtime_policy.profile_id.as_deref() {
-        receipt = receipt.with_diagnostic(format!("policy_profile={profile_id}"));
-    }
-
-    GraphLoopContinuationDecision::new(receipt)
-}
-
-fn continuation_action_allowed(
-    action: &GraphLoopContinuationAction,
-    continuation_policy: &LoopContinuationPolicy,
-) -> bool {
-    match action {
-        GraphLoopContinuationAction::Accept => continuation_policy.allow_accept.as_bool(),
-        GraphLoopContinuationAction::Deny { .. } => continuation_policy.allow_deny.as_bool(),
-        GraphLoopContinuationAction::Defer { .. } => continuation_policy.allow_defer.as_bool(),
-        GraphLoopContinuationAction::Rewrite { .. } => continuation_policy.allow_rewrite.as_bool(),
-    }
-}
-
-fn continuation_action_kind(action: &GraphLoopContinuationAction) -> &'static str {
-    match action {
-        GraphLoopContinuationAction::Accept => "accept",
-        GraphLoopContinuationAction::Deny { .. } => "deny",
-        GraphLoopContinuationAction::Defer { .. } => "defer",
-        GraphLoopContinuationAction::Rewrite { .. } => "rewrite",
-    }
-}
-
-fn fallback_disabled_continuation_action(
-    continuation_policy: &LoopContinuationPolicy,
-    reason: &str,
-) -> GraphLoopContinuationAction {
-    if continuation_policy.allow_defer.as_bool() {
-        GraphLoopContinuationAction::Defer {
-            reason: reason.to_owned(),
-        }
-    } else if continuation_policy.allow_deny.as_bool() {
-        GraphLoopContinuationAction::Deny {
-            reason: reason.to_owned(),
-        }
-    } else {
-        GraphLoopContinuationAction::Defer {
-            reason: "graph_loop.policy_profile.no_allowed_terminal_action".to_owned(),
-        }
-    }
-}
-
-fn requires_unverified_root_cause_gate(
-    runtime_policy: &EffectiveGraphLoopPolicy,
-    execution_result: &GraphLoopExecutionResult,
-    planned: &GraphLoopNextAction,
-) -> bool {
-    runtime_policy.profile_id.is_some()
-        && runtime_policy.require_human_gate_for_unverified_root_cause
-        && execution_result.status != GraphLoopExecutionStatus::Completed
-        && matches!(planned, GraphLoopNextAction::ContinueWithGraph(_))
-}
-
-fn policy_profile_defer_receipt(
-    base_run_id: &str,
-    iteration: u64,
-    reason: &str,
-    profile_id: Option<&str>,
-) -> GraphLoopContinuationReceipt {
-    let mut receipt = GraphLoopContinuationReceipt::new(
-        base_run_id,
-        iteration,
-        GraphLoopContinuationAction::Defer {
-            reason: reason.to_owned(),
-        },
-    );
-    if let Some(profile_id) = profile_id {
-        receipt = receipt.with_diagnostic(format!("policy_profile={profile_id}"));
-    }
-    receipt
-}
-
-fn failure_classification_receipt(
-    base_run_id: &str,
-    iteration: u64,
-    execution_result: &GraphLoopExecutionResult,
-    next_action: &GraphLoopNextAction,
-    failure_policy: &LoopFailurePolicy,
-) -> Option<FailureClassificationReceipt> {
-    if !failure_policy.classify_failure {
-        return None;
-    }
-    if execution_result.status == GraphLoopExecutionStatus::Completed {
-        return None;
-    }
-
-    let mut diagnostics = execution_result.diagnostics.clone();
-    diagnostics.extend(
-        execution_result
-            .node_receipts
-            .iter()
-            .flat_map(|receipt| receipt.diagnostics.iter().cloned()),
-    );
-    let failure_kind = classify_failure(&diagnostics);
-    let mut receipt = FailureClassificationReceipt::new(
-        format!("failure:{base_run_id}:{iteration}"),
-        base_run_id,
-        iteration,
-        failure_kind.clone(),
-    )
-    .with_retryable(matches!(
-        failure_kind,
-        GraphLoopFailureKind::TransientFailure
-            | GraphLoopFailureKind::ToolUsageFailure
-            | GraphLoopFailureKind::ContextFailure
-    ))
-    .with_requires_human(matches!(failure_kind, GraphLoopFailureKind::PolicyFailure));
-
-    for node_receipt in execution_result
-        .node_receipts
-        .iter()
-        .filter(|node_receipt| node_receipt.status == GraphNodeExecutionStatus::Failed)
-    {
-        receipt = receipt.with_source_node(node_receipt.node_id.clone());
-    }
-    for diagnostic in diagnostics {
-        receipt = receipt.with_diagnostic(diagnostic);
-    }
-    if let GraphLoopNextAction::ContinueWithGraph(graph) = next_action {
-        receipt = receipt.with_suggested_recovery_graph(graph.clone());
-    }
-
-    Some(receipt)
-}
-
-fn classify_failure(diagnostics: &[String]) -> GraphLoopFailureKind {
-    let normalized = diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    if normalized
-        .iter()
-        .any(|diagnostic| diagnostic.contains("sandbox") || diagnostic.contains("denied"))
-    {
-        GraphLoopFailureKind::PolicyFailure
-    } else if normalized.iter().any(|diagnostic| {
-        diagnostic.contains("process-command")
-            || diagnostic.contains("tool")
-            || diagnostic.contains("executor")
-    }) {
-        GraphLoopFailureKind::ToolUsageFailure
-    } else if normalized
-        .iter()
-        .any(|diagnostic| diagnostic.contains("verify") || diagnostic.contains("assert"))
-    {
-        GraphLoopFailureKind::VerificationFailure
-    } else if normalized
-        .iter()
-        .any(|diagnostic| diagnostic.contains("content") || diagnostic.contains("context"))
-    {
-        GraphLoopFailureKind::ContextFailure
-    } else if normalized
-        .iter()
-        .any(|diagnostic| diagnostic.contains("join_failed") || diagnostic.contains("timeout"))
-    {
-        GraphLoopFailureKind::TransientFailure
-    } else {
-        GraphLoopFailureKind::Unknown
-    }
-}
-
-fn continued_graph(next_action: &GraphLoopNextAction) -> Option<LoopGraph> {
-    match next_action {
-        GraphLoopNextAction::ContinueWithGraph(graph) => Some(graph.clone()),
-        GraphLoopNextAction::StopCompleted
-        | GraphLoopNextAction::StopFailed
-        | GraphLoopNextAction::EscalateToHuman { .. } => None,
-    }
-}
-
-fn continuation_execution_request(
-    base_run_id: &str,
-    iteration: u64,
-    graph: LoopGraph,
-) -> marlin_agent_protocol::GraphLoopExecutionRequest {
-    marlin_agent_protocol::GraphLoopExecutionRequest::new(
-        format!("{base_run_id}:iteration-{iteration}"),
-        graph,
-    )
-}
-
-fn trace_from_execution_result(
-    execution_result: &GraphLoopExecutionResult,
-    captured_events: Vec<marlin_agent_runtime::RuntimeEvent>,
-) -> AgentExecutionTrace {
-    AgentExecutionTrace::new(
-        RunId::new(execution_result.snapshot.run_id.clone()),
-        GraphId::new(execution_result.snapshot.graph_id.clone()),
-        execution_result.status.clone(),
-    )
-    .with_events(captured_events)
-    .with_diagnostics(execution_result.diagnostics.clone())
 }

@@ -34,7 +34,7 @@ use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedObjectBatch, RootedSchemeObject,
 };
 use marlin_agent_app_server::{
-    mygo_host::{SchemeBridgeBackend, SchemeCommandResult},
+    mygo_host::{SchemeBridgeBackend, SchemeBridgeCommandRequest, SchemeCommandResult},
     wire::marlin::projection::v1::{GraphRecordView, GraphVisibleSurface},
 };
 use serde::Deserialize;
@@ -72,10 +72,7 @@ pub fn validate_non_symlink_scheme_dir(dir: &Path) -> Result<PathBuf, String> {
         ));
     }
     if !dir_meta.is_dir() {
-        return Err(format!(
-            "Scheme path is not a directory: {}",
-            dir.display()
-        ));
+        return Err(format!("Scheme path is not a directory: {}", dir.display()));
     }
     let pkg = dir.join("gerbil.pkg");
     let pkg_meta = fs::symlink_metadata(&pkg)
@@ -321,17 +318,15 @@ impl SchemeBridgeBackend for SchemeBridgeActorHandle {
 
     fn dispatch_command(
         &self,
-        namespace: &str,
-        action: &str,
-        arg: Option<&str>,
-        extra: &str,
-        payload: &str,
+        request: SchemeBridgeCommandRequest<'_>,
     ) -> Pin<Box<dyn Future<Output = Result<SchemeCommandResult, String>> + Send + 'static>> {
-        if let Err(err) = validate_actor_dispatch_inputs(namespace, action, payload) {
+        if let Err(err) =
+            validate_actor_dispatch_inputs(request.namespace, request.action, request.payload)
+        {
             return Box::pin(async move { Err(err) });
         }
-        if extra.len() > MAX_SCHEME_ACTOR_PAYLOAD_BYTES {
-            let len = extra.len();
+        if request.extra.len() > MAX_SCHEME_ACTOR_PAYLOAD_BYTES {
+            let len = request.extra.len();
             return Box::pin(async move {
                 Err(format!(
                     "Scheme bridge actor command extra exceeds ceiling ({len} > {MAX_SCHEME_ACTOR_PAYLOAD_BYTES} bytes)"
@@ -340,11 +335,11 @@ impl SchemeBridgeBackend for SchemeBridgeActorHandle {
         }
         let (reply_tx, reply_rx) = oneshot::channel();
         let send_res = self.tx.try_send(BridgeActorReq::Command {
-            namespace: namespace.to_owned(),
-            action: action.to_owned(),
-            arg: arg.unwrap_or("").to_owned(),
-            extra: extra.to_owned(),
-            payload: payload.to_owned(),
+            namespace: request.namespace.to_owned(),
+            action: request.action.to_owned(),
+            arg: request.arg.unwrap_or("").to_owned(),
+            extra: request.extra.to_owned(),
+            payload: request.payload.to_owned(),
             reply: reply_tx,
         });
         Box::pin(async move {
@@ -371,6 +366,67 @@ pub struct SchemeBridgeActor<'rt> {
     rx: mpsc::Receiver<BridgeActorReq>,
 }
 
+fn invoke_bridge_bootstrap_batch<'rt>(
+    runtime: &'rt GerbilRuntime,
+    scheme_package_dir: &str,
+) -> Result<RootedObjectBatch<'rt>, String> {
+    let verified_dir = validate_non_symlink_scheme_dir(Path::new(scheme_package_dir))?;
+    let verified_dir_str = verified_dir
+        .to_str()
+        .ok_or_else(|| "Scheme package directory is not valid UTF-8".to_owned())?;
+    let module = runtime
+        .intern_identifier(IdentifierKind::Symbol, ":marlin-agent-core/ui-bridge/funcs")
+        .map_err(|e| format!("intern ui-bridge module: {e}"))?;
+    let boot_sym = runtime
+        .intern_identifier(IdentifierKind::Symbol, "marlin-scheme-bridge-bootstrap")
+        .map_err(|e| format!("intern bootstrap export: {e}"))?;
+    let boot_proc = runtime
+        .resolve_package_export(verified_dir_str, &module, &boot_sym)
+        .map_err(|e| format!("resolve marlin-scheme-bridge-bootstrap: {e}"))?;
+    let dummy = GerbilSchemeValue::boolean(false)
+        .to_rooted_object(runtime)
+        .map_err(|e| format!("project bootstrap input: {e}"))?;
+    let boot_vec = runtime
+        .call_rooted(&boot_proc, &dummy)
+        .map_err(|e| format!("call marlin-scheme-bridge-bootstrap: {e}"))?
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| format!("bootstrap result not vector: {e}"))?;
+    if boot_vec.len() != 6 {
+        return Err(format!(
+            "marlin-scheme-bridge-bootstrap: expected 6 elements, got {}",
+            boot_vec.len()
+        ));
+    }
+    let mut boot_batch = RootedObjectBatch::default();
+    boot_vec
+        .copy_into(&mut boot_batch)
+        .map_err(|e| format!("copy bootstrap vector into batch: {e}"))?;
+    Ok(boot_batch)
+}
+
+fn decode_bridge_bootstrap_surface(
+    boot_batch: &RootedObjectBatch<'_>,
+) -> Result<ProjectedSchemeUiSurface, String> {
+    let mut surface = decode_projected_surface_vector(
+        boot_batch
+            .root_element(0)
+            .map_err(|e| format!("boot[0]: {e}"))?,
+    )?;
+    let mut mode_records = decode_modes_registry_vector(
+        boot_batch
+            .root_element(1)
+            .map_err(|e| format!("boot[1]: {e}"))?,
+    )?;
+    let consult_records = decode_consult_sources_vector(
+        boot_batch
+            .root_element(2)
+            .map_err(|e| format!("boot[2]: {e}"))?,
+    )?;
+    mode_records.extend(consult_records);
+    surface.mode_records = mode_records;
+    Ok(surface)
+}
+
 impl<'rt> SchemeBridgeActor<'rt> {
     /// Single-shot bootstrap resolving `:marlin-agent-core/ui-bridge/funcs#marlin-scheme-bridge-bootstrap`
     /// ONCE (collapsing 5 separate `resolve_package_export` calls into 1 for ~5x faster VM boot).
@@ -379,54 +435,12 @@ impl<'rt> SchemeBridgeActor<'rt> {
         runtime: &'rt GerbilRuntime,
         scheme_package_dir: &str,
     ) -> Result<(Self, SchemeBridgeActorHandle, ProjectedSchemeUiSurface), String> {
-        let verified_dir = validate_non_symlink_scheme_dir(Path::new(scheme_package_dir))?;
-        let verified_dir_str = verified_dir
-            .to_str()
-            .ok_or_else(|| "Scheme package directory is not valid UTF-8".to_owned())?;
-        let module = runtime
-            .intern_identifier(IdentifierKind::Symbol, ":marlin-agent-core/ui-bridge/funcs")
-            .map_err(|e| format!("intern ui-bridge module: {e}"))?;
-        let boot_sym = runtime
-            .intern_identifier(IdentifierKind::Symbol, "marlin-scheme-bridge-bootstrap")
-            .map_err(|e| format!("intern bootstrap export: {e}"))?;
-        let boot_proc = runtime
-            .resolve_package_export(verified_dir_str, &module, &boot_sym)
-            .map_err(|e| format!("resolve marlin-scheme-bridge-bootstrap: {e}"))?;
-        let dummy = GerbilSchemeValue::boolean(false)
-            .to_rooted_object(runtime)
-            .map_err(|e| format!("project bootstrap input: {e}"))?;
-        let raw_boot = runtime
-            .call_rooted(&boot_proc, &dummy)
-            .map_err(|e| format!("call marlin-scheme-bridge-bootstrap: {e}"))?;
-        let boot_vec = raw_boot
-            .into_collection(CollectionKind::Vector)
-            .map_err(|e| format!("bootstrap result not vector: {e}"))?;
-        if boot_vec.len() != 6 {
-            return Err(format!(
-                "marlin-scheme-bridge-bootstrap: expected 6 elements, got {}",
-                boot_vec.len()
-            ));
-        }
-
-        let mut boot_batch = RootedObjectBatch::default();
-        boot_vec
-            .copy_into(&mut boot_batch)
-            .map_err(|e| format!("copy bootstrap vector into batch: {e}"))?;
-
-        let mut surface = decode_projected_surface_vector(
-            boot_batch.root_element(0).map_err(|e| format!("boot[0]: {e}"))?,
-        )?;
-        let mut mode_records = decode_modes_registry_vector(
-            boot_batch.root_element(1).map_err(|e| format!("boot[1]: {e}"))?,
-        )?;
-        let consult_records = decode_consult_sources_vector(
-            boot_batch.root_element(2).map_err(|e| format!("boot[2]: {e}"))?,
-        )?;
-        mode_records.extend(consult_records);
-        surface.mode_records = mode_records;
-
+        let boot_batch = invoke_bridge_bootstrap_batch(runtime, scheme_package_dir)?;
+        let surface = decode_bridge_bootstrap_surface(&boot_batch)?;
         let mut namespaces: Vec<String> = project_rooted_scheme_object(
-            boot_batch.root_element(3).map_err(|e| format!("boot[3]: {e}"))?,
+            boot_batch
+                .root_element(3)
+                .map_err(|e| format!("boot[3]: {e}"))?,
         )
         .map_err(|e| format!("project bridge namespaces: {e}"))?;
         namespaces.retain(|ns| !ns.is_empty());
@@ -483,7 +497,9 @@ impl<'rt> SchemeBridgeActor<'rt> {
             .map_err(|e| format!("copy phase2 vector into batch: {e}"))?;
 
         let mut namespaces: Vec<String> = project_rooted_scheme_object(
-            boot_batch.root_element(0).map_err(|e| format!("phase2[0]: {e}"))?,
+            boot_batch
+                .root_element(0)
+                .map_err(|e| format!("phase2[0]: {e}"))?,
         )
         .map_err(|e| format!("project phase2 namespaces: {e}"))?;
         namespaces.retain(|ns| !ns.is_empty());
@@ -535,7 +551,13 @@ impl<'rt> SchemeBridgeActor<'rt> {
                     payload,
                     reply,
                 } => {
-                    let res = self.command_once(&namespace, &action, &arg, &extra, &payload);
+                    let res = self.command_once(SchemeBridgeCommandRequest {
+                        namespace: &namespace,
+                        action: &action,
+                        arg: Some(&arg),
+                        extra: &extra,
+                        payload: &payload,
+                    });
                     let _ = reply.send(res);
                 }
             }
@@ -571,18 +593,14 @@ impl<'rt> SchemeBridgeActor<'rt> {
     /// Synchronously invokes `marlin-scheme-bridge-command` on the owning VM thread.
     pub fn command_once(
         &self,
-        namespace: &str,
-        action: &str,
-        arg: &str,
-        extra: &str,
-        payload: &str,
+        request: SchemeBridgeCommandRequest<'_>,
     ) -> Result<SchemeCommandResult, String> {
         let req_vec = GerbilSchemeValue::vector([
-            GerbilSchemeValue::text(namespace),
-            GerbilSchemeValue::text(action),
-            GerbilSchemeValue::text(arg),
-            GerbilSchemeValue::text(extra),
-            GerbilSchemeValue::text(payload),
+            GerbilSchemeValue::text(request.namespace),
+            GerbilSchemeValue::text(request.action),
+            GerbilSchemeValue::text(request.arg.unwrap_or("")),
+            GerbilSchemeValue::text(request.extra),
+            GerbilSchemeValue::text(request.payload),
         ])
         .to_rooted_object(self.runtime)
         .map_err(|e| format!("project command request: {e}"))?;
@@ -590,7 +608,12 @@ impl<'rt> SchemeBridgeActor<'rt> {
         let raw = self
             .runtime
             .call_rooted(&self.command_proc, &req_vec)
-            .map_err(|e| format!("scheme bridge command({namespace}.{action}): {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "scheme bridge command({}.{}): {e}",
+                    request.namespace, request.action
+                )
+            })?;
         let row: SchemeCommandResultRow = project_rooted_scheme_object(raw)
             .map_err(|e| format!("project scheme command result: {e}"))?;
         Ok(SchemeCommandResult::from(row))

@@ -182,39 +182,46 @@ async fn direnv_output(
             .ok()
             .and_then(rustix::process::Pid::from_raw)
     }));
-    let mut stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| RuntimeEnvironmentActivationError::CommandOutput {
-            message: "direnv stdout pipe unavailable".to_owned(),
-        })?;
+    let mut stdout_pipe =
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| RuntimeEnvironmentActivationError::CommandOutput {
+                message: "direnv stdout pipe unavailable".to_owned(),
+            })?;
+    let mut stdout = Vec::new();
     let bounded_run = tokio::time::timeout(DIRENV_COMMAND_TIMEOUT, async {
-        let mut stdout = Vec::new();
-        let mut limited = (&mut stdout_pipe).take((MAX_DIRENV_JSON_BYTES + 1) as u64);
-        limited
-            .read_to_end(&mut stdout)
-            .await
-            .map_err(direnv_io_error)?;
-        if stdout.len() > MAX_DIRENV_JSON_BYTES {
-            let _ = child.kill().await;
-            return Err(RuntimeEnvironmentActivationError::OutputTooLarge {
-                limit: MAX_DIRENV_JSON_BYTES,
-            });
+        let mut scratch = [0u8; 4096];
+        loop {
+            let n = stdout_pipe
+                .read(&mut scratch)
+                .await
+                .map_err(direnv_io_error)?;
+            if n == 0 {
+                break;
+            }
+            if stdout.len().saturating_add(n) > MAX_DIRENV_JSON_BYTES {
+                let _ = child.kill().await;
+                return Err(RuntimeEnvironmentActivationError::OutputTooLarge {
+                    limit: MAX_DIRENV_JSON_BYTES,
+                });
+            }
+            stdout.extend_from_slice(&scratch[..n]);
         }
-        let status = child.wait().await.map_err(direnv_io_error)?;
-        Ok(std::process::Output {
-            status,
-            stdout,
-            stderr: Vec::new(),
-        })
+        child.wait().await.map_err(direnv_io_error)
     })
     .await;
-    let output = match bounded_run {
+    let status = match bounded_run {
         Ok(result) => result?,
         Err(_) => {
             let _ = child.kill().await;
             return Err(RuntimeEnvironmentActivationError::CommandTimedOut);
         }
+    };
+    let output = std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
     };
     #[cfg(unix)]
     {
@@ -599,13 +606,8 @@ fn apply_direnv_json(
     let mut environment = base.clone();
 
     for (name, value) in object {
-        if name.is_empty()
-            || name.contains('=')
-            || name.chars().any(char::is_control)
-        {
-            return Err(RuntimeEnvironmentActivationError::DisallowedEnvKey {
-                name: name.clone(),
-            });
+        if name.is_empty() || name.contains('=') || name.chars().any(char::is_control) {
+            return Err(RuntimeEnvironmentActivationError::DisallowedEnvKey { name: name.clone() });
         }
         match value {
             Value::Null => {

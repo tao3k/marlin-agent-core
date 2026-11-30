@@ -8,14 +8,16 @@
 use std::collections::BTreeSet;
 
 use marlin_agent_kernel::{
-    ArbitrationClaim, ArbitrationPhase, BilateralTreaty, ConfidentialEnclaveGate,
-    ContextDistillationGate, ContextSegment, CryptoSuite, CryptoWriteClaim, DistilledContextPacket,
-    EnclaveAttestationQuote, EpistemicIntegrity, FederatedArbitrationLivenessGate,
-    FederatedOpClaim, FederatedOrgReciprocityGate, GeoPlacementClaim, GeoResidencySovereigntyGate,
-    GovernanceProofDigest, GovernanceTransparencyLog, GovernedSubjectName, HybridSignatureEnvelope,
-    KeyRotationShreddingGate, ModelInferenceClaim, ModelWeightAttestationGate,
-    ModelWeightGovernancePolicy, PostQuantumAgilityGate, SecrecyClass, SupplyChainBuildClaim,
-    SupplyChainDependencySpec, SupplyChainProvenanceGate, UnifiedDefensePillarCoordinator,
+    ArbitrationCaseId, ArbitrationClaim, ArbitrationPhase, BilateralTreaty, BilateralTreatyId,
+    ConfidentialEnclaveGate, ContextDistillationGate, ContextSegment, CryptoSuite,
+    CryptoWriteClaim, DistilledContextPacket, EnclaveAttestationQuote, EpistemicIntegrity,
+    FederatedArbitrationLivenessGate, FederatedOpClaim, FederatedOpId, FederatedOrgReciprocityGate,
+    FederatedTimestampMs, GeoPlacementClaim, GeoPlacementId, GeoResidencySovereigntyGate,
+    GeoTenantId, GeoTimestampMs, GovernanceProofDigest, GovernanceTransparencyLog,
+    GovernedSubjectName, HybridSignatureEnvelope, KeyRotationShreddingGate, ModelInferenceClaim,
+    ModelWeightAttestationGate, ModelWeightGovernancePolicy, PostQuantumAgilityGate, SecrecyClass,
+    SignatureDomainTag, SupplyChainBuildClaim, SupplyChainBuilderId, SupplyChainDependencySpec,
+    SupplyChainProvenanceGate, SupplyChainReleaseId, UnifiedDefensePillarCoordinator,
     UnifiedDefenseRejection, UnifiedDefenseReleaseClaim, ZkDisclosureClaim,
     ZkSelectiveDisclosureGate, compute_shard_merkle_root, verify_inclusion_proof,
     verify_tree_head_progression,
@@ -141,7 +143,7 @@ fn build_clean_fixture() -> (UnifiedDefensePillarCoordinator, UnifiedDefenseRele
             wait_for_edges: vec![("org-alpha".to_owned(), "org-beta".to_owned())],
         },
         b14_supply_chain: SupplyChainBuildClaim {
-            release_id: "rel-adv-00".to_owned(),
+            release_id: SupplyChainReleaseId::new("rel-adv-00"),
             artifact_digest: hex64('f'),
             dependencies: vec![SupplyChainDependencySpec {
                 package_name: "marlin-agent-kernel".to_owned(),
@@ -150,9 +152,9 @@ fn build_clean_fixture() -> (UnifiedDefensePillarCoordinator, UnifiedDefenseRele
             }],
             hermetic_sandbox: true,
             network_access_during_build: false,
-            builder_a_id: "builder-eu-1".to_owned(),
+            builder_a_id: SupplyChainBuilderId::new("builder-eu-1"),
             builder_a_digest: hex64('f'),
-            builder_b_id: "builder-eu-2".to_owned(),
+            builder_b_id: SupplyChainBuilderId::new("builder-eu-2"),
             builder_b_digest: hex64('f'),
         },
         b15_enclave_quote: EnclaveAttestationQuote {
@@ -172,7 +174,7 @@ fn build_clean_fixture() -> (UnifiedDefensePillarCoordinator, UnifiedDefenseRele
         b17_hybrid_envelope: HybridSignatureEnvelope {
             envelope_id: "env-adv-00".to_owned(),
             suite: CryptoSuite::HybridEd25519MlDsa65,
-            domain_tag: "marlin.unified.release.v2".to_owned(),
+            domain_tag: SignatureDomainTag::new("marlin.unified.release.v2"),
             payload_digest: hex64('f'),
             classical_leg_verified: true,
             pq_leg_verified: true,
@@ -191,22 +193,22 @@ fn build_clean_fixture() -> (UnifiedDefensePillarCoordinator, UnifiedDefenseRele
             sigma_proof_verified: true,
         },
         b19_geo_placement: GeoPlacementClaim {
-            placement_id: "geo-adv-00".to_owned(),
-            tenant_id: "tenant-eu".to_owned(),
+            placement_id: GeoPlacementId::new("geo-adv-00"),
+            tenant_id: GeoTenantId::new("tenant-eu"),
             source_region: "EU-DE".to_owned(),
             target_storage_region: "EU-DE".to_owned(),
             inference_region: "EU-DE".to_owned(),
-            observed_unix_ms: 1_700_000_000_000,
+            observed_unix_ms: GeoTimestampMs::new(1_700_000_000_000),
             cross_border_permit: None,
         },
         b20_federated_op: FederatedOpClaim {
-            op_id: "fed-adv-00".to_owned(),
-            treaty_id: "treaty-eu-adv".to_owned(),
+            op_id: FederatedOpId::new("fed-adv-00"),
+            treaty_id: BilateralTreatyId::new("treaty-eu-adv"),
             origin_org: "org-alpha".to_owned(),
             target_org: "org-beta".to_owned(),
             origin_signature_verified: true,
             target_signature_verified: true,
-            observed_unix_ms: 1_700_000_000_000,
+            observed_unix_ms: FederatedTimestampMs::new(1_700_000_000_000),
             payload_digest: hex64('f'),
         },
         b21_model_inference: ModelInferenceClaim {
@@ -295,7 +297,9 @@ fn adv_l4_all_10_single_pillar_sabotages_rollback_atomically() {
         // Strict transactional rollback invariant across EVERY stateful gate & B9 log.
         assert_eq!(coord.b9_transparency_log.tree_head().tree_size, 0);
         assert_eq!(
-            coord.b13_federated_arbitration.phase_of("arb-adv-00"),
+            coord
+                .b13_federated_arbitration
+                .phase_of(&ArbitrationCaseId::new("arb-adv-00")),
             ArbitrationPhase::Active
         );
         assert_eq!(coord.b15_confidential_enclave.keys_released(), 0);
@@ -326,7 +330,7 @@ fn adv_l4_multi_release_b9_consistency_and_replay_resistance() {
         let mut claim = base_claim.clone();
         claim.release_id = format!("rel-seq-{i}");
         claim.b13_arbitration.case_id = format!("arb-seq-{i}");
-        claim.b14_supply_chain.release_id = format!("rel-seq-{i}");
+        claim.b14_supply_chain.release_id = SupplyChainReleaseId::new(format!("rel-seq-{i}"));
         let enclave_nonce = format!("nonce-seq-{i}");
         coord
             .b15_confidential_enclave
@@ -355,7 +359,7 @@ fn adv_l4_multi_release_b9_consistency_and_replay_resistance() {
         claim.b18_zk_disclosure.proof_id = format!("zk-proof-seq-{i}");
         claim.b18_zk_disclosure.verifier_challenge_nonce = zk_nonce;
         claim.b18_zk_disclosure.nullifier_hex = hex64_from_seed(9000 + i);
-        claim.b20_federated_op.op_id = format!("fed-seq-{i}");
+        claim.b20_federated_op.op_id = FederatedOpId::new(format!("fed-seq-{i}"));
 
         let cert = coord.admit_release(&claim).expect("sequential release");
         assert_eq!(cert.b9_log_leaf_index, i as usize);

@@ -196,10 +196,12 @@ impl UnifiedSchemeBridge {
         self.namespace == "org" && matches!(verb, "agenda" | "view" | "backlinks")
     }
 
-
     /// Lists confined non-symlink `.org` files under `ws_canon` for workspace-wide
     /// rehydration and bundle collection.
-    pub(super) fn collect_workspace_org_file_paths(&self, ws_canon: &Path) -> Vec<(String, PathBuf)> {
+    pub(super) fn collect_workspace_org_file_paths(
+        &self,
+        ws_canon: &Path,
+    ) -> Vec<(String, PathBuf)> {
         fn walk_paths(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
             if out.len() >= MAX_WORKSPACE_ORG_FILES {
                 return;
@@ -304,7 +306,11 @@ impl UnifiedSchemeBridge {
     /// Safely resolves `target` strictly inside `self.workspace_root` (refusing
     /// traversal, out-of-root paths, and symlinks BEFORE creating directories)
     /// and durably persists `updated` via unique `create_new(true)` + `sync_all()` + rename.
-    pub(super) fn write_workspace_file_atomic(&self, target: &str, updated: &str) -> Result<PathBuf, String> {
+    pub(super) fn write_workspace_file_atomic(
+        &self,
+        target: &str,
+        updated: &str,
+    ) -> Result<PathBuf, String> {
         if updated.len() as u64 > MAX_SCHEME_BRIDGE_FILE_BYTES {
             return Err(format!(
                 "SchemeBridge write exceeds limit ({} > {} bytes)",
@@ -398,7 +404,6 @@ impl UnifiedSchemeBridge {
         }
         Ok(resolved)
     }
-
 }
 
 #[tonic::async_trait]
@@ -424,7 +429,10 @@ impl PackageBridge for UnifiedSchemeBridge {
             }
         }
         let (resolved_arg, payload, mtime_nanos) = self.resolve_file_payload(verb, arg)?;
-        let cache_key = format!("{}|{}|{}|{}", self.namespace, verb, resolved_arg, mtime_nanos);
+        let cache_key = format!(
+            "{}|{}|{}|{}",
+            self.namespace, verb, resolved_arg, mtime_nanos
+        );
         let ns = self.namespace.clone();
         let verb_owned = verb.to_owned();
         let arg_for_fg = resolved_arg.clone();
@@ -484,9 +492,7 @@ impl PackageBridge for UnifiedSchemeBridge {
         //   - `dired.touch <rel>`
         //   - `dired.rename <src>\t<dst>`
         //   - `dired.delete <rel>` (regular file or empty directory only — fail-closed)
-        if self.namespace == "dired"
-            && matches!(action, "mkdir" | "touch" | "rename" | "delete")
-        {
+        if self.namespace == "dired" && matches!(action, "mkdir" | "touch" | "rename" | "delete") {
             let summary = execute_confined_dired_command(&self.workspace_root, action, rest)?;
             self.cache.clear();
             return Ok(Some(BridgeCommandOutcome {
@@ -523,7 +529,13 @@ impl PackageBridge for UnifiedSchemeBridge {
             let extra_payload = format!("{bname}\n{output_text}");
             let res = self
                 .backend
-                .dispatch_command("org", "write-results", Some(bpath), &extra_payload, &payload)
+                .dispatch_command(super::SchemeBridgeCommandRequest {
+                    namespace: "org",
+                    action: "write-results",
+                    arg: Some(bpath),
+                    extra: &extra_payload,
+                    payload: &payload,
+                })
                 .await?;
             if res.ok
                 && let Some(updated) = res.updated_content.as_deref().filter(|s| !s.is_empty())
@@ -580,7 +592,13 @@ impl PackageBridge for UnifiedSchemeBridge {
         };
         let res = self
             .backend
-            .dispatch_command(&self.namespace, action, arg_opt, extra_str, &payload)
+            .dispatch_command(super::SchemeBridgeCommandRequest {
+                namespace: &self.namespace,
+                action,
+                arg: arg_opt,
+                extra: extra_str,
+                payload: &payload,
+            })
             .await?;
 
         let mut summary = res.summary;
@@ -613,4 +631,3 @@ impl PackageBridge for UnifiedSchemeBridge {
         }))
     }
 }
-

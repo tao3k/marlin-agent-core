@@ -4,7 +4,10 @@
 
 //! Unit tests for `federated_arbitration_liveness`.
 
-use super::{ArbitrationClaim, ArbitrationPhase, ArbitrationRejection, FederatedArbitrationLivenessGate};
+use super::{
+    ArbitrationCaseId, ArbitrationClaim, ArbitrationPhase, ArbitrationRejection,
+    FederatedArbitrationLivenessGate,
+};
 
 #[test]
 fn b13_admits_acyclic_case_and_blocks_terminal_reentry() {
@@ -27,7 +30,7 @@ fn b13_admits_acyclic_case_and_blocks_terminal_reentry() {
         })
     ));
     assert!(matches!(
-        gate.escalate_or_abort("arb-01"),
+        gate.escalate_or_abort(&ArbitrationCaseId::new("arb-01")),
         Err(ArbitrationRejection::TerminalReentryRefused {
             phase: ArbitrationPhase::Admitted,
             ..
@@ -52,7 +55,9 @@ fn b13_refuses_unbounded_retry_and_forces_escalation() {
         gate.admit_clean(&claim),
         Err(ArbitrationRejection::RetryBudgetExhausted { .. })
     ));
-    let esc = gate.escalate_or_abort("arb-budget").expect("escalate");
+    let esc = gate
+        .escalate_or_abort(&ArbitrationCaseId::new("arb-budget"))
+        .expect("escalate");
     assert_eq!(esc.phase, ArbitrationPhase::Escalated);
     assert!(matches!(
         gate.attempt_auto_retry(&claim),
@@ -87,7 +92,7 @@ fn b13_detects_wait_for_deadlock_cycle_and_blocks_retry_until_escalated() {
         Err(ArbitrationRejection::DeadlockCycleDetected { .. })
     ));
     let esc = gate
-        .escalate_or_abort("arb-deadlock")
+        .escalate_or_abort(&ArbitrationCaseId::new("arb-deadlock"))
         .expect("escalate deadlock");
     assert_eq!(esc.phase, ArbitrationPhase::Escalated);
     assert!(esc.deadlock_detected);

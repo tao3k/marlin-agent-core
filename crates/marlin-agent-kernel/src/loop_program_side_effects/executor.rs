@@ -19,7 +19,8 @@ use tracing::Instrument;
 
 use crate::{
     DerivationId, ExecutionCircuitBreaker, GovernanceAdmissionGate, GovernedSubjectName,
-    LoopProgramExecutionReceipt, LoopProgramRuntimeHandoffExecutionReceipt, ToolIfcContext,
+    LoopProgramExecutionReceipt, LoopProgramRuntimeHandoffExecutionReceipt,
+    LoopProgramToolProcessProjectionReceipt, LoopProgramToolProcessSpawnRequest, ToolIfcContext,
     spawn_loop_program_tool_process,
 };
 
@@ -123,6 +124,110 @@ impl LoopProgramRuntimeSideEffectExecutor {
         self
     }
 
+    fn authorize_tool_process_projection(
+        &self,
+        projection: &LoopProgramToolProcessProjectionReceipt,
+    ) -> Option<String> {
+        if let Some(binding) = &self.governance_gate {
+            let tool_name = GovernedSubjectName::new(format!(
+                "tool_process:{}",
+                projection.command.command_kind
+            ))
+            .unwrap_or_else(|_| GovernedSubjectName::new("tool_process").unwrap());
+            let resource_name = GovernedSubjectName::new(projection.command.command_kind.as_str())
+                .unwrap_or_else(|_| GovernedSubjectName::new("workspace").unwrap());
+            binding
+                .gate
+                .authorize_side_effect_on_resource(crate::ResourceSideEffectRequest {
+                    derivation_id: binding.derivation_id.as_ref(),
+                    actor: &binding.actor,
+                    tool: &tool_name,
+                    resource: &resource_name,
+                    ifc: &self.ifc_context,
+                })
+                .err()
+                .map(|rejection| {
+                    format!("loop_program.tool_process.governance_blocked:{rejection}")
+                })
+        } else if let Some(breaker) = &self.execution_breaker {
+            breaker
+                .authorize_side_effect(
+                    format!("tool_process:{}", projection.command.command_kind),
+                    &self.ifc_context,
+                )
+                .err()
+                .map(|rejection| format!("loop_program.tool_process.breaker_blocked:{rejection}"))
+        } else {
+            None
+        }
+    }
+
+    fn authorize_file_write_request(
+        &self,
+        request: &LoopProgramFileWriteRequest,
+    ) -> Option<String> {
+        if let Some(binding) = &self.governance_gate {
+            let rel_display = request.relative_path.display().to_string();
+            let tool_name = GovernedSubjectName::new(format!("file_write:{rel_display}"))
+                .unwrap_or_else(|_| GovernedSubjectName::new("file_write").unwrap());
+            let resource_name = GovernedSubjectName::new(rel_display)
+                .unwrap_or_else(|_| GovernedSubjectName::new("workspace").unwrap());
+            binding
+                .gate
+                .authorize_side_effect_on_resource(crate::ResourceSideEffectRequest {
+                    derivation_id: binding.derivation_id.as_ref(),
+                    actor: &binding.actor,
+                    tool: &tool_name,
+                    resource: &resource_name,
+                    ifc: &self.ifc_context,
+                })
+                .err()
+                .map(|rejection| format!("loop_program.file_write.governance_blocked:{rejection}"))
+        } else if let Some(breaker) = &self.execution_breaker {
+            breaker
+                .authorize_side_effect(
+                    format!("file_write:{}", request.relative_path.display()),
+                    &self.ifc_context,
+                )
+                .err()
+                .map(|rejection| format!("loop_program.file_write.breaker_blocked:{rejection}"))
+        } else {
+            None
+        }
+    }
+
+    async fn run_tool_process_request(
+        &self,
+        context: &RuntimeContext,
+        projection: LoopProgramToolProcessProjectionReceipt,
+        request: LoopProgramToolProcessSpawnRequest,
+    ) -> LoopProgramToolProcessSideEffectReceipt {
+        if let Some(diag) = self.authorize_tool_process_projection(&projection) {
+            return LoopProgramToolProcessSideEffectReceipt::blocked(projection, diag);
+        }
+        let request = request
+            .with_started_at_ms(self.started_at_ms)
+            .with_observed_at_ms(self.observed_at_ms);
+        match spawn_loop_program_tool_process(context, request)
+            .instrument(observability::runtime_tool_span())
+            .await
+        {
+            Ok(receipt) => LoopProgramToolProcessSideEffectReceipt::completed(receipt),
+            Err(error) => LoopProgramToolProcessSideEffectReceipt::failed(projection, error),
+        }
+    }
+
+    fn run_file_write_request(
+        &self,
+        request: LoopProgramFileWriteRequest,
+    ) -> LoopProgramFileWriteSideEffectReceipt {
+        if let Some(diag) = self.authorize_file_write_request(&request) {
+            LoopProgramFileWriteSideEffectReceipt::denied(request, diag)
+        } else {
+            self.execute_file_write(request)
+        }
+    }
+
     pub async fn execute(
         &self,
         context: &RuntimeContext,
@@ -133,115 +238,18 @@ impl LoopProgramRuntimeSideEffectExecutor {
         for projection in execution.tool_process_projections.iter().cloned() {
             let tool_process_request = self.tool_process_resolver.resolve(&projection);
             let file_write_request = self.file_write_resolver.resolve(&projection);
-
             if tool_process_request.is_none() && file_write_request.is_none() {
                 tool_processes.push(LoopProgramToolProcessSideEffectReceipt::skipped(projection));
                 continue;
             }
-
             if let Some(request) = tool_process_request {
-                let blocked_diag = if let Some(binding) = &self.governance_gate {
-                    let tool_name = GovernedSubjectName::new(format!(
-                        "tool_process:{}",
-                        projection.command.command_kind
-                    ))
-                    .unwrap_or_else(|_| GovernedSubjectName::new("tool_process").unwrap());
-                    let resource_name =
-                        GovernedSubjectName::new(projection.command.command_kind.as_str())
-                            .unwrap_or_else(|_| GovernedSubjectName::new("workspace").unwrap());
-                    binding
-                        .gate
-                        .authorize_side_effect_on_resource(
-                            binding.derivation_id.as_ref(),
-                            &binding.actor,
-                            &tool_name,
-                            &resource_name,
-                            &self.ifc_context,
-                        )
-                        .err()
-                        .map(|rejection| {
-                            format!("loop_program.tool_process.governance_blocked:{rejection}")
-                        })
-                } else if let Some(breaker) = &self.execution_breaker {
-                    breaker
-                        .authorize_side_effect(
-                            format!("tool_process:{}", projection.command.command_kind),
-                            &self.ifc_context,
-                        )
-                        .err()
-                        .map(|rejection| {
-                            format!("loop_program.tool_process.breaker_blocked:{rejection}")
-                        })
-                } else {
-                    None
-                };
-
-                if let Some(diag) = blocked_diag {
-                    tool_processes.push(LoopProgramToolProcessSideEffectReceipt::blocked(
-                        projection.clone(),
-                        diag,
-                    ));
-                } else {
-                    let request = request
-                        .with_started_at_ms(self.started_at_ms)
-                        .with_observed_at_ms(self.observed_at_ms);
-                    match spawn_loop_program_tool_process(context, request)
-                        .instrument(observability::runtime_tool_span())
-                        .await
-                    {
-                        Ok(receipt) => {
-                            tool_processes
-                                .push(LoopProgramToolProcessSideEffectReceipt::completed(receipt));
-                        }
-                        Err(error) => {
-                            tool_processes.push(LoopProgramToolProcessSideEffectReceipt::failed(
-                                projection.clone(),
-                                error,
-                            ));
-                        }
-                    }
-                }
+                tool_processes.push(
+                    self.run_tool_process_request(context, projection, request)
+                        .await,
+                );
             }
-
             if let Some(request) = file_write_request {
-                let blocked_diag = if let Some(binding) = &self.governance_gate {
-                    let rel_display = request.relative_path.display().to_string();
-                    let tool_name = GovernedSubjectName::new(format!("file_write:{rel_display}"))
-                        .unwrap_or_else(|_| GovernedSubjectName::new("file_write").unwrap());
-                    let resource_name = GovernedSubjectName::new(rel_display)
-                        .unwrap_or_else(|_| GovernedSubjectName::new("workspace").unwrap());
-                    binding
-                        .gate
-                        .authorize_side_effect_on_resource(
-                            binding.derivation_id.as_ref(),
-                            &binding.actor,
-                            &tool_name,
-                            &resource_name,
-                            &self.ifc_context,
-                        )
-                        .err()
-                        .map(|rejection| {
-                            format!("loop_program.file_write.governance_blocked:{rejection}")
-                        })
-                } else if let Some(breaker) = &self.execution_breaker {
-                    breaker
-                        .authorize_side_effect(
-                            format!("file_write:{}", request.relative_path.display()),
-                            &self.ifc_context,
-                        )
-                        .err()
-                        .map(|rejection| {
-                            format!("loop_program.file_write.breaker_blocked:{rejection}")
-                        })
-                } else {
-                    None
-                };
-
-                if let Some(diag) = blocked_diag {
-                    file_writes.push(LoopProgramFileWriteSideEffectReceipt::denied(request, diag));
-                } else {
-                    file_writes.push(self.execute_file_write(request));
-                }
+                file_writes.push(self.run_file_write_request(request));
             }
         }
 
@@ -348,10 +356,7 @@ fn write_file_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_owned());
     let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(
-        ".{file_name}.tmp.{}.{seq}",
-        std::process::id()
-    ));
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
 
     let write_res = (|| -> io::Result<()> {
         let mut tmp_file = OpenOptions::new()

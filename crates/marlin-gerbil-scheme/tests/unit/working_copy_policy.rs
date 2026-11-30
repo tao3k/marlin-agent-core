@@ -152,7 +152,9 @@ fn scheme_selects_the_provider_for_a_real_git_worktree() {
         ProcessWorkingCopyCommandRunner, WorkingCopyCommandProgram, WorkingCopyIsolationDriver,
         WorkingCopyIsolationStatus, WorkingCopyProviderExecutableStatus,
     };
-    use marlin_gerbil_scheme::{GerbilWorkingCopyPolicy, WorkingCopyProviderAvailability};
+    use marlin_gerbil_scheme::{
+        GerbilWorkingCopyPolicy, WorkingCopyProviderAvailability, WorkingCopySelectionRequest,
+    };
     use std::{os::unix::fs::PermissionsExt, path::Path, process::Command};
 
     fn git(root: &Path, args: &[&str]) {
@@ -218,13 +220,13 @@ fn scheme_selects_the_provider_for_a_real_git_worktree() {
     let policy = GerbilWorkingCopyPolicy::load(&runtime).expect("selected Scheme policy");
     let select = |operation| {
         policy
-            .select_request(
-                "project".into(),
-                nested.clone().into(),
+            .select_request(WorkingCopySelectionRequest {
+                project_id: "project".into(),
+                repository_discovery_path: nested.clone().into(),
                 operation,
                 available,
-                WorkingCopyIsolationProvider::Worktrunk,
-            )
+                preferred: WorkingCopyIsolationProvider::Worktrunk,
+            })
             .expect("Scheme decision")
     };
     assert!(
@@ -256,16 +258,16 @@ fn scheme_selects_the_provider_for_a_real_git_worktree() {
     );
     let select_worktrunk = |operation| {
         policy
-            .select_request(
-                "project".into(),
-                nested.clone().into(),
+            .select_request(WorkingCopySelectionRequest {
+                project_id: "project".into(),
+                repository_discovery_path: nested.clone().into(),
                 operation,
-                WorkingCopyProviderAvailability {
+                available: WorkingCopyProviderAvailability {
                     worktrunk: true,
                     ..available
                 },
-                WorkingCopyIsolationProvider::Worktrunk,
-            )
+                preferred: WorkingCopyIsolationProvider::Worktrunk,
+            })
             .expect("Scheme decision")
             .expect("preferred Worktrunk provider")
     };

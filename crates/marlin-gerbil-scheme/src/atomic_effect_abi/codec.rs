@@ -13,14 +13,27 @@ use marlin_agent_protocol::{
 
 use super::types::{
     AtomicEffectAbiError, FleetAuditCapsuleProjection, SchemeAtomicEffect, SchemeAtomicReceipt,
-    fx, sym, txt, vec_obj,
+    SchemeCasGetEffect, SchemeCasPutEffect, fx, sym, txt, vec_obj,
 };
 #[cfg(feature = "external-program")]
 use super::types::{read_bool, read_nonneg_usize, read_opt_str, read_str, read_sym};
 
 /// Decodes one Scheme-emitted rooted atomic-effect vector into `SchemeAtomicEffect`.
-#[cfg(not(feature = "external-program"))]
 pub fn decode_scheme_atomic_effect_vector(
+    obj: RootedSchemeObject<'_>,
+) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
+    #[cfg(not(feature = "external-program"))]
+    {
+        decode_scheme_atomic_effect_vector_dynamic(obj)
+    }
+    #[cfg(feature = "external-program")]
+    {
+        decode_scheme_atomic_effect_vector_external(obj)
+    }
+}
+
+#[cfg(not(feature = "external-program"))]
+fn decode_scheme_atomic_effect_vector_dynamic(
     obj: RootedSchemeObject<'_>,
 ) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
     use crate::scheme_types::GerbilSchemeValue;
@@ -41,15 +54,15 @@ pub fn decode_scheme_atomic_effect_vector(
     let kind = text_slot(0, "effect kind")?;
     let effect_id = text_slot(1, "effect id")?;
     match kind.as_str() {
-        "cas-get" => Ok(SchemeAtomicEffect::CasGet {
+        "cas-get" => Ok(SchemeAtomicEffect::CasGet(SchemeCasGetEffect {
             effect_id,
             key: text_slot(2, "cas-get key")?,
-        }),
-        "cas-put" => Ok(SchemeAtomicEffect::CasPut {
+        })),
+        "cas-put" => Ok(SchemeAtomicEffect::CasPut(SchemeCasPutEffect {
             effect_id,
             key: text_slot(2, "cas-put key")?,
             bytes: text_slot(3, "cas-put payload")?.into_bytes(),
-        }),
+        })),
         "llm-complete" => {
             let endpoint_raw = text_slot(2, "llm endpoint")?;
             let (prov, model) = endpoint_raw
@@ -119,9 +132,8 @@ pub fn decode_scheme_atomic_effect_vector(
     }
 }
 
-/// Decodes one Scheme-emitted rooted atomic-effect vector into `SchemeAtomicEffect`.
 #[cfg(feature = "external-program")]
-pub fn decode_scheme_atomic_effect_vector(
+fn decode_scheme_atomic_effect_vector_external(
     obj: RootedSchemeObject<'_>,
 ) -> Result<SchemeAtomicEffect, AtomicEffectAbiError> {
     let v = obj
@@ -136,14 +148,14 @@ pub fn decode_scheme_atomic_effect_vector(
             .map_err(|e| AtomicEffectAbiError(format!("missing effect id: {e}")))?,
     )?;
     match kind.as_str() {
-        "cas-get" => Ok(SchemeAtomicEffect::CasGet {
+        "cas-get" => Ok(SchemeAtomicEffect::CasGet(SchemeCasGetEffect {
             effect_id,
             key: read_str(
                 v.element(2)
                     .map_err(|e| AtomicEffectAbiError(format!("missing cas-get key: {e}")))?,
             )?,
-        }),
-        "cas-put" => Ok(SchemeAtomicEffect::CasPut {
+        })),
+        "cas-put" => Ok(SchemeAtomicEffect::CasPut(SchemeCasPutEffect {
             effect_id,
             key: read_str(
                 v.element(2)
@@ -154,7 +166,7 @@ pub fn decode_scheme_atomic_effect_vector(
                     .map_err(|e| AtomicEffectAbiError(format!("missing cas-put payload: {e}")))?,
             )?
             .into_bytes(),
-        }),
+        })),
         "llm-complete" => {
             let endpoint_raw = read_str(
                 v.element(2)
@@ -278,8 +290,21 @@ pub fn encode_scheme_atomic_receipt_vector<'vm>(
 }
 
 /// Decodes an 8-slot rooted `FleetAuditCapsule.` vector from `marlin-fleet-workbench-controller-audit-capsule-vector`.
-#[cfg(not(feature = "external-program"))]
 pub fn decode_fleet_audit_capsule_vector(
+    obj: RootedSchemeObject<'_>,
+) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {
+    #[cfg(not(feature = "external-program"))]
+    {
+        decode_fleet_audit_capsule_vector_dynamic(obj)
+    }
+    #[cfg(feature = "external-program")]
+    {
+        decode_fleet_audit_capsule_vector_external(obj)
+    }
+}
+
+#[cfg(not(feature = "external-program"))]
+fn decode_fleet_audit_capsule_vector_dynamic(
     obj: RootedSchemeObject<'_>,
 ) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {
     let raw: (usize, usize, usize, usize, usize, bool, bool, bool) =
@@ -297,9 +322,8 @@ pub fn decode_fleet_audit_capsule_vector(
     })
 }
 
-/// Decodes an 8-slot rooted `FleetAuditCapsule.` vector from `marlin-fleet-workbench-controller-audit-capsule-vector`.
 #[cfg(feature = "external-program")]
-pub fn decode_fleet_audit_capsule_vector(
+fn decode_fleet_audit_capsule_vector_external(
     obj: RootedSchemeObject<'_>,
 ) -> Result<FleetAuditCapsuleProjection, AtomicEffectAbiError> {
     let v = obj

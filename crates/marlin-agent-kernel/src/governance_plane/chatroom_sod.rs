@@ -11,6 +11,7 @@ use super::types::{
     GovernancePlaneRejection, GovernancePrincipal, GovernanceProposalId,
 };
 
+/// External chatroom ingress payload evaluated before admitting channel messages.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExternalIngressRequest {
     pub origin_verified: bool,
@@ -19,12 +20,14 @@ pub struct ExternalIngressRequest {
     pub thread_root_channel: GovernanceChannelId,
 }
 
+/// Receipt emitted after admitting a verified external chatroom ingress message.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChatroomIngressReceipt {
     pub channel_id: GovernanceChannelId,
     pub tainted: bool,
 }
 
+/// Fail-closed ingress taint and human-gate state machine for one chatroom channel.
 #[derive(Clone, Debug)]
 pub struct ChatroomIngressGovernor {
     channel_id: GovernanceChannelId,
@@ -157,6 +160,7 @@ impl ChatroomIngressGovernor {
 // 4. Dual-Control Separation of Duties (SoD) & Veto Precedence Ledger
 // ===========================================================================
 
+/// Recorded dual-control separation-of-duties proposal state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SodProposalRecord {
     pub proposal_id: GovernanceProposalId,
@@ -166,6 +170,7 @@ pub struct SodProposalRecord {
     pub executed: bool,
 }
 
+/// Ledger enforcing two-person approval and veto precedence for privileged proposals.
 #[derive(Clone, Debug, Default)]
 pub struct DualControlSodLedger {
     proposals: BTreeMap<GovernanceProposalId, SodProposalRecord>,

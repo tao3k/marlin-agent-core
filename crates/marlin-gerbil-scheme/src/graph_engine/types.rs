@@ -13,9 +13,8 @@ use gerbil_scheme::{IdentifierKind, RootedSchemeObject, SchemeScalar};
 use marlin_agent_graph::{
     AdmittedGovernedContext, AdmittedMarlinDispatch, DetourMode, DisclosureDepth,
     ExecutionReceiptStatus, GovernedContextRejection, GraphDispatchOperation,
-    GraphDispatchRejection, GraphSubstrateTarget,
-    ReceiptReconciliationReason, TaskActorScopeMode, TaskActorStatus, WorkbenchActiveTaskInput,
-    WorkbenchTabKind,
+    GraphDispatchRejection, GraphSubstrateTarget, ReceiptReconciliationReason, TaskActorScopeMode,
+    TaskActorStatus, WorkbenchActiveTaskInput, WorkbenchTabKind,
 };
 
 use crate::{
@@ -142,7 +141,9 @@ pub(super) fn native<T>(result: Result<T, impl Display>) -> Result<T, GraphEngin
 }
 
 #[cfg(feature = "external-program")]
-pub(super) fn decode_bool(value: RootedSchemeObject<'_>) -> Result<bool, GraphEngineProjectionError> {
+pub(super) fn decode_bool(
+    value: RootedSchemeObject<'_>,
+) -> Result<bool, GraphEngineProjectionError> {
     match native(value.as_ref().scalar())? {
         SchemeScalar::Boolean(flag) => Ok(flag),
         _ => Err(GraphEngineProjectionError::Invalid("expected boolean")),
@@ -160,7 +161,9 @@ pub(super) fn decode_u64(value: RootedSchemeObject<'_>) -> Result<u64, GraphEngi
 }
 
 #[cfg(feature = "external-program")]
-pub(super) fn decode_symbol(value: RootedSchemeObject<'_>) -> Result<String, GraphEngineProjectionError> {
+pub(super) fn decode_symbol(
+    value: RootedSchemeObject<'_>,
+) -> Result<String, GraphEngineProjectionError> {
     if native(value.as_ref().kind())? != ObjectKind::Symbol {
         return Err(GraphEngineProjectionError::Invalid("expected symbol"));
     }
@@ -338,6 +341,7 @@ pub fn detour_mode_symbol(mode: DetourMode) -> &'static str {
     }
 }
 
+/// Statically linked C-ABI function pointers exported by the compiled graph-engine archive.
 #[derive(Clone, Copy, Debug)]
 pub struct GraphEngineLinkedExports {
     /// Exported symbol `marlin_graph_engine_dispatch_vector`.
@@ -406,4 +410,3 @@ pub fn receipt_status_symbol(status: ExecutionReceiptStatus) -> &'static str {
         ExecutionReceiptStatus::Rejected => "rejected",
     }
 }
-

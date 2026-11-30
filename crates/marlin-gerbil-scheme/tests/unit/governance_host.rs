@@ -5,16 +5,16 @@
 use std::sync::Arc;
 
 use marlin_agent_app_server::{
-    StorageCasStore,
-    ui_grpc::MyGoBridgeHost,
-    wire::marlin::gate::v1::GraphHumanDecision,
+    StorageCasStore, ui_grpc::MyGoBridgeHost, wire::marlin::gate::v1::GraphHumanDecision,
 };
 use marlin_agent_kernel::BreakerActor;
 use marlin_gerbil_scheme::{
     GovernanceDerivationSpec, GovernancePolicyVectorProjection,
     governance_host::{
-        DEFAULT_GOVERNANCE_CHECKPOINT_KEY, GovernanceFactStore, GovernanceHostController,
-        GovernanceUiCommand, SharedProjectionRecords, default_clean_governance_request,
+        CedarProbeRequest, ClaimedGateDecision, DEFAULT_GOVERNANCE_CHECKPOINT_KEY,
+        DurableCheckpointTarget, GovernanceFactStore, GovernanceGateId, GovernanceHostController,
+        GovernanceNodeId, GovernanceUiCommand, OperatorEStopRequest, RegisterDerivationPayload,
+        SchemeProjectionApplyRequest, SharedProjectionRecords, default_clean_governance_request,
         fact_store_checkpoint_key, parse_governance_ui_command, parse_verified_step_up_actor,
     },
 };
@@ -91,23 +91,27 @@ fn ui_command_parser_denies_rearm_bypass_and_allows_estop_and_eval() {
         parse_governance_ui_command(
             "scheme:governance-register-derivation D-PLAN pol.plan workspace-ok D-TOKEN"
         ),
-        Some(GovernanceUiCommand::RegisterDerivation {
-            derivation_id: "D-PLAN".to_owned(),
-            policy_id: "pol.plan".to_owned(),
-            subject_premises: vec!["workspace-ok".to_owned()],
-            parent_derivations: vec!["D-TOKEN".to_owned()],
-        })
+        Some(GovernanceUiCommand::RegisterDerivation(
+            RegisterDerivationPayload {
+                derivation_id: "D-PLAN".to_owned(),
+                policy_id: "pol.plan".to_owned(),
+                subject_premises: vec!["workspace-ok".to_owned()],
+                parent_derivations: vec!["D-TOKEN".to_owned()],
+            }
+        ))
     );
     assert_eq!(
         parse_governance_ui_command(
             "scheme:governance-register-derivation D-TOKEN pol.cert token-cert-v1 none"
         ),
-        Some(GovernanceUiCommand::RegisterDerivation {
-            derivation_id: "D-TOKEN".to_owned(),
-            policy_id: "pol.cert".to_owned(),
-            subject_premises: vec!["token-cert-v1".to_owned()],
-            parent_derivations: Vec::new(),
-        })
+        Some(GovernanceUiCommand::RegisterDerivation(
+            RegisterDerivationPayload {
+                derivation_id: "D-TOKEN".to_owned(),
+                policy_id: "pol.cert".to_owned(),
+                subject_premises: vec!["token-cert-v1".to_owned()],
+                parent_derivations: Vec::new(),
+            }
+        ))
     );
     assert_eq!(
         parse_governance_ui_command(
@@ -174,30 +178,30 @@ fn host_controller_blocks_sandbox_on_estop_and_requires_verified_human_step_up_r
         "tripped breaker must block sandbox execution"
     );
 
-    let gate_id = ctrl
-        .active_rearm_gate_id()
-        .expect("rearm gate enqueued");
+    let gate_id = ctrl.active_rearm_gate_id().expect("rearm gate enqueued");
     assert_eq!(gate_id, "gov-rearm-epoch-1");
 
     // Agent impersonation attempt on gate -> denied fail-closed, gate rotated!
     assert!(ctrl.handle_claimed_gate_decision(
         &host,
-        &gate_id,
-        GraphHumanDecision::Approve as i32,
-        Some("stepup-verified:actor=agent-rogue:acr=urn:ietf:params:oauth:acr:mfa"),
+        ClaimedGateDecision {
+            gate_id: GovernanceGateId::new(gate_id.clone()),
+            decision: GraphHumanDecision::Approve as i32,
+            note: Some("stepup-verified:actor=agent-rogue:acr=urn:ietf:params:oauth:acr:mfa"),
+        },
     ));
     assert!(ctrl.gate().snapshot().unwrap().breaker.tripped);
 
     // Next rotated gate approved by verified human with RFC 9470 ACR -> re-armed!
-    let next_gate_id = ctrl
-        .active_rearm_gate_id()
-        .expect("rotated rearm gate");
+    let next_gate_id = ctrl.active_rearm_gate_id().expect("rotated rearm gate");
     assert_ne!(next_gate_id, gate_id);
     assert!(ctrl.handle_claimed_gate_decision(
         &host,
-        &next_gate_id,
-        GraphHumanDecision::Approve as i32,
-        Some("stepup-verified:actor=ops-alice:acr=urn:ietf:params:oauth:acr:mfa"),
+        ClaimedGateDecision {
+            gate_id: GovernanceGateId::new(next_gate_id),
+            decision: GraphHumanDecision::Approve as i32,
+            note: Some("stepup-verified:actor=ops-alice:acr=urn:ietf:params:oauth:acr:mfa"),
+        },
     ));
     let armed = ctrl.gate().snapshot().unwrap();
     assert!(!armed.breaker.tripped);
@@ -222,7 +226,17 @@ async fn host_controller_persists_restores_and_fails_closed_on_tampered_cas_blob
     let host1 = MyGoBridgeHost::new_default_trust(|_| Ok(()));
     let ctrl1 = GovernanceHostController::new(8, Arc::new(SharedProjectionRecords::new()));
     ctrl1
-        .apply_operator_estop_durable(&host1, Some(&cas), Some(key), "ops-alice", "pre-crash")
+        .apply_operator_estop_durable(
+            &host1,
+            DurableCheckpointTarget {
+                cas: Some(&cas),
+                checkpoint_key: Some(key),
+            },
+            OperatorEStopRequest {
+                actor: "ops-alice",
+                reason: "pre-crash",
+            },
+        )
         .await
         .expect("persist estop");
 
@@ -293,12 +307,14 @@ async fn host_controller_persists_fact_graph_mgf1_and_fails_closed_on_tampered_f
         })
         .unwrap();
     ctrl1
-        .mutate_facts_and_build_request(&GovernanceUiCommand::RegisterDerivation {
-            derivation_id: "D-TOKEN".to_owned(),
-            policy_id: "pol.cert".to_owned(),
-            subject_premises: vec!["token-cert-v1".to_owned()],
-            parent_derivations: Vec::new(),
-        })
+        .mutate_facts_and_build_request(&GovernanceUiCommand::RegisterDerivation(
+            RegisterDerivationPayload {
+                derivation_id: "D-TOKEN".to_owned(),
+                policy_id: "pol.cert".to_owned(),
+                subject_premises: vec!["token-cert-v1".to_owned()],
+                parent_derivations: Vec::new(),
+            },
+        ))
         .unwrap();
     ctrl1.persist_to_cas(&cas, key).await.unwrap();
 
@@ -313,12 +329,13 @@ async fn host_controller_persists_fact_graph_mgf1_and_fails_closed_on_tampered_f
     assert_eq!(mode2, "restored");
 
     // Incremental post-restart revoke builds a request retaining PRE-RESTART delegation edges & derivations!
-    let (req, _, _) = ctrl2
+    let req = ctrl2
         .mutate_facts_and_build_request(&GovernanceUiCommand::RevokeActor {
             actor: "agent-lead".to_owned(),
         })
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .request;
     assert!(
         req.delegation_edges
             .contains(&("ops-root".to_owned(), "agent-lead".to_owned()))
@@ -329,9 +346,9 @@ async fn host_controller_persists_fact_graph_mgf1_and_fails_closed_on_tampered_f
         req.delegation_edges
     );
     assert!(
-        req.derivation_specs.iter().any(
-            |d| d.derivation_id == "D-TOKEN" && d.subject_premises == vec!["token-cert-v1"]
-        ),
+        req.derivation_specs
+            .iter()
+            .any(|d| d.derivation_id == "D-TOKEN" && d.subject_premises == vec!["token-cert-v1"]),
         "restored MGF1 v2 fact store must preserve pre-restart dynamic derivations: {:?}",
         req.derivation_specs
     );
@@ -397,8 +414,15 @@ fn host_controller_evaluates_live_cedar_probes_with_forbid_override() {
             ),
         ],
     };
-    ctrl.apply_scheme_projection(&host, &proj, "probe-seed", "seed cedar")
-        .unwrap();
+    ctrl.apply_scheme_projection(
+        &host,
+        SchemeProjectionApplyRequest {
+            projection: &proj,
+            node_id: GovernanceNodeId::new("probe-seed"),
+            note: "seed cedar",
+        },
+    )
+    .unwrap();
 
     // Register a live 5-scope context flow into `ext-partner` (scope = external):
     let _ = ctrl
@@ -411,7 +435,15 @@ fn host_controller_evaluates_live_cedar_probes_with_forbid_override() {
         .unwrap();
 
     let p1 = ctrl
-        .evaluate_cedar_probe(&host, "agent-worker", "rearm_breaker", "workspace", true)
+        .evaluate_cedar_probe(
+            &host,
+            CedarProbeRequest {
+                actor: "agent-worker",
+                action: "rearm_breaker",
+                resource: "workspace",
+                step_up_fresh: true,
+            },
+        )
         .unwrap();
     assert_eq!(p1.decision, "deny");
     assert_eq!(
@@ -420,7 +452,15 @@ fn host_controller_evaluates_live_cedar_probes_with_forbid_override() {
     );
 
     let p2 = ctrl
-        .evaluate_cedar_probe(&host, "ops-alice", "rearm_breaker", "workspace", true)
+        .evaluate_cedar_probe(
+            &host,
+            CedarProbeRequest {
+                actor: "ops-alice",
+                action: "rearm_breaker",
+                resource: "workspace",
+                step_up_fresh: true,
+            },
+        )
         .unwrap();
     assert_eq!(p2.decision, "allow");
     assert_eq!(
@@ -429,12 +469,28 @@ fn host_controller_evaluates_live_cedar_probes_with_forbid_override() {
     );
 
     let p3 = ctrl
-        .evaluate_cedar_probe(&host, "ops-alice", "rearm_breaker", "workspace", false)
+        .evaluate_cedar_probe(
+            &host,
+            CedarProbeRequest {
+                actor: "ops-alice",
+                action: "rearm_breaker",
+                resource: "workspace",
+                step_up_fresh: false,
+            },
+        )
         .unwrap();
     assert_eq!(p3.decision, "implicit_deny");
 
     let p4 = ctrl
-        .evaluate_cedar_probe(&host, "ops-alice", "rearm_breaker", "ext-webhook", true)
+        .evaluate_cedar_probe(
+            &host,
+            CedarProbeRequest {
+                actor: "ops-alice",
+                action: "rearm_breaker",
+                resource: "ext-webhook",
+                step_up_fresh: true,
+            },
+        )
         .unwrap();
     assert_eq!(p4.decision, "deny");
     assert_eq!(
@@ -445,7 +501,15 @@ fn host_controller_evaluates_live_cedar_probes_with_forbid_override() {
     // Scope-based `forbid ... resource in Marlin::Scope::"external" unless { context.declassified == true }`
     // blocks `ext-partner` BEFORE declassification, then allows AFTER `DeclassifyContext("partner-doc")`!
     let p5 = ctrl
-        .evaluate_cedar_probe(&host, "ops-alice", "rearm_breaker", "ext-partner", true)
+        .evaluate_cedar_probe(
+            &host,
+            CedarProbeRequest {
+                actor: "ops-alice",
+                action: "rearm_breaker",
+                resource: "ext-partner",
+                step_up_fresh: true,
+            },
+        )
         .unwrap();
     assert_eq!(p5.decision, "deny");
     assert_eq!(
@@ -459,7 +523,15 @@ fn host_controller_evaluates_live_cedar_probes_with_forbid_override() {
         })
         .unwrap();
     let p6 = ctrl
-        .evaluate_cedar_probe(&host, "ops-alice", "rearm_breaker", "ext-partner", true)
+        .evaluate_cedar_probe(
+            &host,
+            CedarProbeRequest {
+                actor: "ops-alice",
+                action: "rearm_breaker",
+                resource: "ext-partner",
+                step_up_fresh: true,
+            },
+        )
         .unwrap();
     assert_eq!(p6.decision, "allow");
     assert_eq!(
@@ -602,11 +674,15 @@ async fn mgv1_v2_preserves_sandbox_external_scope_unless_enforcement_without_fac
     ctrl1
         .apply_scheme_projection_durable(
             &host1,
-            Some(&cas),
-            Some(key),
-            &proj,
-            "scope-seed",
-            "seed external scope",
+            DurableCheckpointTarget {
+                cas: Some(&cas),
+                checkpoint_key: Some(key),
+            },
+            SchemeProjectionApplyRequest {
+                projection: &proj,
+                node_id: GovernanceNodeId::new("scope-seed"),
+                note: "seed external scope",
+            },
         )
         .await
         .unwrap();

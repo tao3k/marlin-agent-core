@@ -17,12 +17,7 @@
 //! 4. Deterministic greedy sampling (`temperature_milli == 0`) & explicit PRNG seed when locked,
 //! 5. Active model-lineage revocation tombstones.
 
-use std::{
-    collections::BTreeSet,
-    error::Error,
-    fmt,
-    fmt::Write as _,
-};
+use std::{collections::BTreeSet, error::Error, fmt, fmt::Write as _};
 
 use crate::governance_admission::{
     GovernanceAdmissionError, GovernanceProofDigest, GovernedSubjectName, governance_sha256_bytes,
@@ -68,7 +63,10 @@ pub fn compute_shard_merkle_root(
     if shard_digests.is_empty() {
         return Err(ModelWeightRejection::EmptyWeightShards);
     }
-    let mut sorted: Vec<&str> = shard_digests.iter().map(GovernanceProofDigest::as_str).collect();
+    let mut sorted: Vec<&str> = shard_digests
+        .iter()
+        .map(GovernanceProofDigest::as_str)
+        .collect();
     sorted.sort_unstable();
 
     let leaves: Vec<[u8; 32]> = sorted
@@ -148,7 +146,10 @@ impl fmt::Display for ModelWeightRejection {
             Self::InvalidDigest(err) => write!(f, "invalid weight digest: {err}"),
             Self::ModelLineageRevoked(id) => write!(f, "model lineage '{id}' is revoked"),
             Self::ModelIdentityMismatch { expected, observed } => {
-                write!(f, "model identity mismatch: expected '{expected}', observed '{observed}'")
+                write!(
+                    f,
+                    "model identity mismatch: expected '{expected}', observed '{observed}'"
+                )
             }
             Self::UnpinnedBaseWeightRoot { expected, observed } => {
                 write!(
@@ -159,7 +160,11 @@ impl fmt::Display for ModelWeightRejection {
                 )
             }
             Self::StealthOrUnallowlistedAdapter(digest) => {
-                write!(f, "stealth or unallowlisted LoRA adapter: {}", digest.as_str())
+                write!(
+                    f,
+                    "stealth or unallowlisted LoRA adapter: {}",
+                    digest.as_str()
+                )
             }
             Self::ServingKernelDrift { expected, observed } => {
                 write!(
@@ -177,7 +182,10 @@ impl fmt::Display for ModelWeightRejection {
                 "non-deterministic sampling temperature {observed_milli}m exceeds limit {max_allowed_milli}m"
             ),
             Self::MissingDeterministicSeed => {
-                write!(f, "deterministic inference mode requires an explicit PRNG seed")
+                write!(
+                    f,
+                    "deterministic inference mode requires an explicit PRNG seed"
+                )
             }
         }
     }
@@ -217,11 +225,10 @@ impl ModelWeightAttestationGate {
         self.policy.revoked_models.insert(model_id);
     }
 
-    /// Evaluates `claim` against the pinned `ModelWeightGovernancePolicy` fail-closed.
-    pub fn admit_inference(
+    fn validate_inference_claim(
         &self,
         claim: &ModelInferenceClaim,
-    ) -> Result<ModelInferenceAdmissionReceipt, ModelWeightRejection> {
+    ) -> Result<(), ModelWeightRejection> {
         if self.policy.revoked_models.contains(&claim.model_id) {
             return Err(ModelWeightRejection::ModelLineageRevoked(
                 claim.model_id.clone(),
@@ -239,12 +246,14 @@ impl ModelWeightAttestationGate {
                 observed: claim.observed_weight_root.clone(),
             });
         }
-        for adapter in &claim.active_adapters {
-            if !self.policy.allowlisted_adapters.contains(adapter) {
-                return Err(ModelWeightRejection::StealthOrUnallowlistedAdapter(
-                    adapter.clone(),
-                ));
-            }
+        if let Some(adapter) = claim
+            .active_adapters
+            .iter()
+            .find(|adapter| !self.policy.allowlisted_adapters.contains(*adapter))
+        {
+            return Err(ModelWeightRejection::StealthOrUnallowlistedAdapter(
+                adapter.clone(),
+            ));
         }
         if claim.observed_serving_kernel_digest != self.policy.pinned_serving_kernel_digest {
             return Err(ModelWeightRejection::ServingKernelDrift {
@@ -263,7 +272,10 @@ impl ModelWeightAttestationGate {
                 return Err(ModelWeightRejection::MissingDeterministicSeed);
             }
         }
+        Ok(())
+    }
 
+    fn build_inference_receipt(claim: &ModelInferenceClaim) -> ModelInferenceAdmissionReceipt {
         let mut canonical = Vec::new();
         canonical.extend_from_slice(b"marlin:b21:receipt:v1\0");
         canonical.extend_from_slice(claim.model_id.as_str().as_bytes());
@@ -290,7 +302,7 @@ impl ModelWeightAttestationGate {
             canonical.push(0);
         }
 
-        Ok(ModelInferenceAdmissionReceipt {
+        ModelInferenceAdmissionReceipt {
             model_id: claim.model_id.clone(),
             weight_root: claim.observed_weight_root.clone(),
             adapter_count: claim.active_adapters.len(),
@@ -298,7 +310,16 @@ impl ModelWeightAttestationGate {
             temperature_milli: claim.temperature_milli,
             prng_seed: claim.prng_seed,
             attestation_digest: sha256_prefixed_digest(&canonical),
-        })
+        }
+    }
+
+    /// Evaluates `claim` against the pinned `ModelWeightGovernancePolicy` fail-closed.
+    pub fn admit_inference(
+        &self,
+        claim: &ModelInferenceClaim,
+    ) -> Result<ModelInferenceAdmissionReceipt, ModelWeightRejection> {
+        self.validate_inference_claim(claim)?;
+        Ok(Self::build_inference_receipt(claim))
     }
 }
 

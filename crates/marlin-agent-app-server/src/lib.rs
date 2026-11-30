@@ -20,6 +20,8 @@ pub use atomic_effect_substrate::{
     CompositeAtomicEffectExecutor, DenySandboxRunner, StorageCasStore,
 };
 #[cfg(feature = "grpc")]
+pub use marlin_agent_runtime::{RuntimeTask, TokioAgentRuntime};
+#[cfg(feature = "grpc")]
 pub use marlin_agent_stream::{OpenAiCompatibleHttpClient, OpenAiHttpConfig};
 #[cfg(feature = "grpc")]
 pub mod task_actors;
@@ -42,8 +44,8 @@ pub use scheme_host_client::{
     GovernanceFactAction, GrpcCode, GrpcStatus, HostStatusSnapshot, MarlinSchemeHostClient,
 };
 #[cfg(feature = "ui-grpc")]
-pub mod ui_grpc;
-#[cfg(feature = "ui-grpc")]
 pub mod mygo_host;
 #[cfg(feature = "ui-grpc")]
 pub mod scheme_ctl;
+#[cfg(feature = "ui-grpc")]
+pub mod ui_grpc;

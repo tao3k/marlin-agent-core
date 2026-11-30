@@ -62,12 +62,48 @@ impl CryptoSuite {
     }
 }
 
+/// Typed domain-separation tag bound to a hybrid signature envelope.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SignatureDomainTag(String);
+
+impl SignatureDomainTag {
+    /// Creates a [`SignatureDomainTag`].
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Borrows the raw domain tag string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SignatureDomainTag {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for SignatureDomainTag {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for SignatureDomainTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Verified dual-leg hybrid signature envelope submitted for B17 admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HybridSignatureEnvelope {
     pub envelope_id: String,
     pub suite: CryptoSuite,
-    pub domain_tag: String,
+    pub domain_tag: SignatureDomainTag,
     pub payload_digest: String,
     pub classical_leg_verified: bool,
     pub pq_leg_verified: bool,
@@ -160,7 +196,7 @@ impl PostQuantumAgilityGate {
         &mut self,
         env: &HybridSignatureEnvelope,
     ) -> Result<HybridEnvelopeAdmissionReceipt, PostQuantumRejection> {
-        if env.domain_tag.trim().is_empty() {
+        if env.domain_tag.as_str().trim().is_empty() {
             return Err(PostQuantumRejection::InvalidDomainTag);
         }
         let payload_digest = env.payload_digest.to_ascii_lowercase();

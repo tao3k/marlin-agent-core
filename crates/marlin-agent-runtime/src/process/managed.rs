@@ -27,8 +27,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::ledger::{ManagedProcessLedgerEntry, ManagedProcessLedgerRecordRequest, ProcessGroupId};
 use super::managed_reaper::{
     GracefulTerminationContext, LedgerFinalization, finalize_ledger_and_span,
-    run_graceful_termination,
-    terminal_stage_for_exit,
+    run_graceful_termination, terminal_stage_for_exit,
 };
 use super::reconcile::sample_os_start_time_secs;
 use super::registry::RuntimeProcessRegistryHandle;
@@ -87,6 +86,7 @@ async fn read_pipe_bounded_drain<R: AsyncRead + Unpin>(
     Ok(bytes)
 }
 
+/// Registration metadata and containment policy for a runtime-managed child process.
 #[derive(Clone, Debug)]
 pub struct ManagedChildProcessSpec {
     pub kind: RuntimeProcessKind,

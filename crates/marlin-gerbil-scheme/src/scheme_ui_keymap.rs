@@ -168,14 +168,21 @@ pub fn project_scheme_ui_surface_with_phase2_loader<'rt>(
     runtime: &'rt GerbilRuntime,
     scheme_package_dir: &str,
 ) -> Result<(ProjectedSchemeUiSurface, Option<RootedSchemeObject<'rt>>), String> {
-    use gerbil_scheme::{CollectionKind, RootedObjectBatch};
-
     let raw = invoke_zero_arg_export(
         runtime,
         scheme_package_dir,
         ":marlin-agent-core/ui-bridge/fast-surface",
         "marlin-ui-fast-surface-bootstrap",
     )?;
+    decode_fast_surface_bootstrap_vector(raw)
+}
+
+#[cfg(not(feature = "external-program"))]
+fn decode_fast_surface_bootstrap_vector<'rt>(
+    raw: RootedSchemeObject<'rt>,
+) -> Result<(ProjectedSchemeUiSurface, Option<RootedSchemeObject<'rt>>), String> {
+    use gerbil_scheme::{CollectionKind, RootedObjectBatch};
+
     let root = raw
         .into_collection(CollectionKind::Vector)
         .map_err(|e| format!("fast-surface bootstrap expected vector: {e}"))?;
@@ -197,15 +204,13 @@ pub fn project_scheme_ui_surface_with_phase2_loader<'rt>(
     let consult_obj = batch
         .root_element(2)
         .map_err(|e| format!("fast-surface slot 2: {e}"))?;
-    let phase2_loader = if slot_count == 4 {
-        Some(
+    let phase2_loader = (slot_count == 4)
+        .then(|| {
             batch
                 .root_element(3)
-                .map_err(|e| format!("fast-surface slot 3: {e}"))?,
-        )
-    } else {
-        None
-    };
+                .map_err(|e| format!("fast-surface slot 3: {e}"))
+        })
+        .transpose()?;
 
     let mut surface = decode_projected_surface_vector(surface_obj)?;
     if let Ok(records) = decode_modes_registry_vector(modes_obj) {
@@ -365,13 +370,15 @@ pub fn decode_projected_surface_vector(
 
     let commands = cmd_rows
         .into_iter()
-        .map(|SchemeCommandRow(name, description, capability)| UiCommand {
-            name,
-            description,
-            arguments: UiCommandArguments::None as i32,
-            capability,
-            fixed_value: None,
-        })
+        .map(
+            |SchemeCommandRow(name, description, capability)| UiCommand {
+                name,
+                description,
+                arguments: UiCommandArguments::None as i32,
+                capability,
+                fixed_value: None,
+            },
+        )
         .collect();
 
     let keymap = km_rows
@@ -396,12 +403,14 @@ pub fn decode_projected_surface_vector(
         .map(|SchemeTransientRow(id, title, head_rows)| {
             let heads = head_rows
                 .into_iter()
-                .map(|SchemeTransientHeadRow(key, cmd, label, exit)| UiTransientHead {
-                    key,
-                    command_name: if cmd.is_empty() { None } else { Some(cmd) },
-                    label,
-                    exit,
-                })
+                .map(
+                    |SchemeTransientHeadRow(key, cmd, label, exit)| UiTransientHead {
+                        key,
+                        command_name: if cmd.is_empty() { None } else { Some(cmd) },
+                        label,
+                        exit,
+                    },
+                )
                 .collect();
             UiTransient {
                 id,

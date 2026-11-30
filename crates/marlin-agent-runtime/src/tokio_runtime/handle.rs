@@ -453,6 +453,24 @@ impl TokioAgentRuntime {
         )
     }
 
+    /// Builds a Tokio multi-threaded runtime owned through the workspace runtime boundary.
+    pub fn build_multi_thread_tokio_runtime(
+        worker_threads: Option<std::num::NonZeroUsize>,
+    ) -> std::io::Result<tokio::runtime::Runtime> {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(threads) = worker_threads {
+            builder.worker_threads(threads.get());
+        }
+        builder.enable_all().build()
+    }
+
+    /// Builds a Tokio current-thread runtime owned through the workspace runtime boundary.
+    pub fn build_current_thread_tokio_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    }
+
     pub fn spawn<F>(&self, future: F) -> RuntimeTask<F::Output>
     where
         F: Future + Send + 'static,
