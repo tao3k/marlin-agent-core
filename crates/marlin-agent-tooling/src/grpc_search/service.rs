@@ -29,10 +29,15 @@ use crate::search_scheduler::SearchQueryTier;
 
 use super::frontier::SessionFrontierState;
 use super::index_handle::SearchGatewayIndexHandle;
+use super::kontinuum_bridge::{
+    ConsultationCapability, ConsultationRouteRequest, ConsultationRouteResponse,
+    KontinuumBridgeError, KontinuumGraphKvHttpClient, ReconcileInvalidationsRequest,
+    ReconcileReclaimResponse,
+};
 use super::proto::search_gateway_server::SearchGateway;
 use super::proto::{
-    GetToolSchemaRequest, GetToolSchemaResponse, ResetSessionRequest, ResetSessionResponse,
-    SearchStepRequest, SearchStepResponse, ToolSchemaEntry,
+    EvidenceFrontier, GetToolSchemaRequest, GetToolSchemaResponse, ResetSessionRequest,
+    ResetSessionResponse, SearchStepRequest, SearchStepResponse, ToolSchemaEntry,
 };
 
 const DEFAULT_OUTPUT_LIMIT: usize = 65_536;
@@ -96,6 +101,18 @@ enum SearchGatewayDslBackend {
     Async(AsyncSearchDslSessionRunner),
 }
 
+/// Request forwarding a gRPC search session's live [`EvidenceFrontier`] to
+/// Kontinuum's `/v1/graph-kv/consult` decoupled consultation gateway.
+#[derive(Clone, Debug)]
+pub struct SessionConsultationRequest<'a> {
+    pub session_id: &'a SearchDslSessionId,
+    pub capability: ConsultationCapability,
+    pub requires_repo_context: bool,
+    pub distilled_ready: bool,
+    pub focus_slices: &'a [String],
+    pub raw_bytes: usize,
+}
+
 /// Authoritative tonic gRPC implementation of `marlin.search.v1.SearchGateway`.
 #[derive(Clone)]
 pub struct SearchGatewayService {
@@ -104,6 +121,7 @@ pub struct SearchGatewayService {
     dsl_backend: SearchGatewayDslBackend,
     runtime_context: RuntimeContext,
     sessions: Arc<Mutex<SessionRegistry>>,
+    kontinuum_bridge: Option<KontinuumGraphKvHttpClient>,
 }
 
 impl SearchGatewayService {
@@ -122,6 +140,7 @@ impl SearchGatewayService {
             dsl_backend: SearchGatewayDslBackend::Blocking(dsl_session_runner),
             runtime_context,
             sessions: Arc::new(Mutex::new(SessionRegistry::default())),
+            kontinuum_bridge: None,
         }
     }
 
@@ -140,6 +159,7 @@ impl SearchGatewayService {
             dsl_backend: SearchGatewayDslBackend::Blocking(dsl_session_runner),
             runtime_context,
             sessions: Arc::new(Mutex::new(SessionRegistry::default())),
+            kontinuum_bridge: None,
         }
     }
 
@@ -158,7 +178,79 @@ impl SearchGatewayService {
             dsl_backend: SearchGatewayDslBackend::Async(async_session_runner),
             runtime_context,
             sessions: Arc::new(Mutex::new(SessionRegistry::default())),
+            kontinuum_bridge: None,
         }
+    }
+
+    /// Attach an optional loopback [`KontinuumGraphKvHttpClient`] for native
+    /// `/v1/graph-kv/{consult,reconcile}` dispatch.
+    #[must_use]
+    pub fn with_kontinuum_bridge(mut self, client: KontinuumGraphKvHttpClient) -> Self {
+        self.kontinuum_bridge = Some(client);
+        self
+    }
+
+    /// Returns the attached Kontinuum bridge client, if configured.
+    #[must_use]
+    pub fn kontinuum_bridge(&self) -> Option<&KontinuumGraphKvHttpClient> {
+        self.kontinuum_bridge.as_ref()
+    }
+
+    /// Returns the latest recorded [`EvidenceFrontier`] for `session_id`, if any.
+    #[must_use]
+    pub fn session_frontier(&self, session_id: &SearchDslSessionId) -> Option<EvidenceFrontier> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions
+            .entries
+            .get(session_id.as_str())
+            .and_then(|s| s.last_frontier.clone())
+    }
+
+    /// Forwards a session's authoritative [`EvidenceFrontier`] to Kontinuum's
+    /// `/v1/graph-kv/consult` gateway. Fails closed if no bridge is attached or
+    /// the session has not yet recorded an evidence frontier.
+    pub async fn consult_session_frontier(
+        &self,
+        req: &SessionConsultationRequest<'_>,
+    ) -> Result<ConsultationRouteResponse, KontinuumBridgeError> {
+        let client = self.kontinuum_bridge.as_ref().ok_or_else(|| {
+            KontinuumBridgeError::Protocol(
+                "Kontinuum bridge is not configured on SearchGatewayService".to_owned(),
+            )
+        })?;
+        let frontier = self.session_frontier(req.session_id).ok_or_else(|| {
+            KontinuumBridgeError::Protocol(format!(
+                "no recorded EvidenceFrontier for session '{}'",
+                req.session_id.as_str()
+            ))
+        })?;
+        client
+            .route_evidence_frontier(&ConsultationRouteRequest {
+                frontier: &frontier,
+                capability: req.capability,
+                requires_repo_context: req.requires_repo_context,
+                distilled_ready: req.distilled_ready,
+                focus_slices: req.focus_slices,
+                raw_bytes: req.raw_bytes,
+            })
+            .await
+    }
+
+    /// Pushes Marlin structural drift / claim invalidations to Kontinuum's
+    /// `/v1/graph-kv/reconcile` Lever B gateway. Fails closed if unconfigured.
+    pub async fn reconcile_kontinuum_invalidations(
+        &self,
+        req: &ReconcileInvalidationsRequest<'_>,
+    ) -> Result<ReconcileReclaimResponse, KontinuumBridgeError> {
+        let client = self.kontinuum_bridge.as_ref().ok_or_else(|| {
+            KontinuumBridgeError::Protocol(
+                "Kontinuum bridge is not configured on SearchGatewayService".to_owned(),
+            )
+        })?;
+        client.reconcile_invalidations(req).await
     }
 
     async fn resolve_shared_index(&self) -> Result<SharedWorkspaceSearchIndex, Status> {

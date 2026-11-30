@@ -58,6 +58,7 @@ pub(super) struct SessionFrontierState {
     read_layers: BTreeSet<String>,
     impact_layer_files: BTreeMap<String, (u8, String)>,
     pub(super) read_ranges: HashMap<String, Vec<(usize, usize)>>,
+    pub(super) last_frontier: Option<EvidenceFrontier>,
     impact_ran: bool,
     dusa_worlds: Option<usize>,
 }
@@ -83,6 +84,7 @@ impl SessionFrontierState {
             read_layers: BTreeSet::new(),
             impact_layer_files: BTreeMap::new(),
             read_ranges: HashMap::new(),
+            last_frontier: None,
             impact_ran: false,
             dusa_worlds: None,
         }
@@ -141,6 +143,7 @@ impl SessionFrontierState {
             next_dag_templates,
         };
         let footer = format_frontier_footer(&frontier, &layer_distribution, self.impact_ran);
+        self.last_frontier = Some(frontier.clone());
         (frontier, footer)
     }
 

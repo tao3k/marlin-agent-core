@@ -214,6 +214,7 @@ pub struct CustodyStatsResponse {
     pub reclaimed_slabs: usize,
     pub deferred_gpu_reclaims: usize,
     pub shared_prefix_spared: usize,
+    pub live_bound_sessions: usize,
 }
 
 /// Typed response for `GET /v1/graph-kv/epoch`.
@@ -357,6 +358,20 @@ pub struct SharedFeedbackResponse {
     pub conflicts: Vec<SharedFeedbackConflict>,
 }
 
+/// Request payload for `POST /v1/graph-kv/reconcile` (`action: "bind_live_session"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveSessionFactBindingRequest<'a> {
+    pub session_id: &'a str,
+    pub fact_keys: &'a [String],
+}
+
+/// Strict typed response for `POST /v1/graph-kv/reconcile` (`action: "bind_live_session"`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LiveSessionFactBindingResponse {
+    pub session_id: String,
+    pub bound_fact_count: usize,
+}
+
 /// Request payload for `POST /v1/graph-kv/reconcile`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconcileInvalidationsRequest<'a> {
@@ -373,6 +388,7 @@ pub struct ReconcileReclaimResponse {
     pub reclaimed_sessions: Vec<String>,
     pub deferred_gpu_sessions: Vec<String>,
     pub freed_slabs: usize,
+    pub live_sessions_scheduled_release: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -418,6 +434,13 @@ struct WireWritebackRequest<'a> {
     value: &'a str,
     oracle_verified: bool,
     provider: &'a str,
+}
+
+#[derive(Serialize)]
+struct WireBindLiveSessionRequest<'a> {
+    action: &'static str,
+    session_id: &'a str,
+    fact_keys: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -539,6 +562,20 @@ impl KontinuumGraphKvHttpClient {
         &self,
     ) -> Result<SharedFeedbackResponse, KontinuumBridgeError> {
         self.get_typed("/v1/graph-kv/consult").await
+    }
+
+    /// `POST /v1/graph-kv/reconcile` (`action: "bind_live_session"`): bind a live
+    /// Kontinuum GPU inference session ID to Marlin claim/file dependency keys.
+    pub async fn bind_live_session(
+        &self,
+        req: &LiveSessionFactBindingRequest<'_>,
+    ) -> Result<LiveSessionFactBindingResponse, KontinuumBridgeError> {
+        let wire = WireBindLiveSessionRequest {
+            action: "bind_live_session",
+            session_id: req.session_id,
+            fact_keys: req.fact_keys,
+        };
+        self.post_typed("/v1/graph-kv/reconcile", &wire).await
     }
 
     /// `POST /v1/graph-kv/reconcile`: push Marlin invalidations into Kontinuum Lever B C11 custody.

@@ -22,7 +22,8 @@ pub use kontinuum_bridge::{
     ConsultationRouteResponse, CustodyStatsResponse, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT,
     DistilledFrontierPacket, EpochSnapshotResponse, FrontierWritebackRequest,
     FrontierWritebackResponse, KontinuumBridgeConfig, KontinuumBridgeError,
-    KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint, PeerTaskClaimRequest,
+    KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint, LiveSessionFactBindingRequest,
+    LiveSessionFactBindingResponse, PeerTaskClaimRequest,
     PeerTaskClaimResponse, ReconcileInvalidationsRequest, ReconcileReclaimResponse,
     SharedFeedbackConflict, SharedFeedbackEntry, SharedFeedbackResponse, TtlEnqueueRequest,
     TtlWindowDecision, WritebackTier,
@@ -36,4 +37,5 @@ pub use proto::{
 };
 pub use service::{
     AsyncSearchDslSessionFuture, AsyncSearchDslSessionRunner, SearchGatewayService,
+    SessionConsultationRequest,
 };
