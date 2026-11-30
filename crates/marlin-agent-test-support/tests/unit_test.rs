@@ -8,6 +8,8 @@ mod agent_graph_readiness;
 mod graph_policy;
 #[path = "unit/hook.rs"]
 mod hook;
+#[path = "unit/policy.rs"]
+mod policy;
 #[path = "unit/project_runtime_read_model.rs"]
 mod project_runtime_read_model;
 #[path = "unit/replay.rs"]

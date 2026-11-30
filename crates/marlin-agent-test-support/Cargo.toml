@@ -23,5 +23,6 @@ tokio.workspace = true
 wiremock.workspace = true
 
 [dev-dependencies]
+asp-rust.workspace = true
 marlin-agent-graph.workspace = true
 reqwest.workspace = true

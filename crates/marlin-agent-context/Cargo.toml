@@ -49,6 +49,7 @@ tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
+asp-rust.workspace = true
 marlin-context-org-model.workspace = true
 criterion.workspace = true
 tokio.workspace = true
@@ -94,3 +95,7 @@ required-features = ["org-memory"]
 name = "sm34_context_governance_confinement"
 path = "tests/unit/sm34_context_governance_confinement.rs"
 required-features = ["org-memory"]
+
+[[test]]
+name = "shared_context_mbt"
+path = "tests/integration/shared_context_mbt.rs"
