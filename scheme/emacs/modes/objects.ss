@@ -317,6 +317,26 @@
         modeline-segments: '(key-mode buffer-name major-mode workspace-path gate-badge)
         new-buffer-actions: '()
         enter-hooks: '()
+        exit-hooks: '())
+    (.o id: 'emacs-state-mode
+        title: "Emacs-State"
+        parent: 'marlin-special-mode
+        read-only: #t
+        display-action: 'reuse-window
+        dedicated: #f
+        local-keymap: (list
+                        (.o key: "g" command: "view:emacs:view@*" label: "Refresh *Emacs State*" exit: #t)
+                        (.o key: "y" command: "bridge:emacs.yank-pop" label: "Cycle Kill Ring (yank-pop)" exit: #t)
+                        (.o key: "b" command: "bridge:emacs.jump-back" label: "Jump backward" exit: #t)
+                        (.o key: "f" command: "bridge:emacs.jump-forward" label: "Jump forward" exit: #t)
+                        (.o key: "p" command: "picker:Emacs Jumps|emacs:picker" label: "Jump & Mark Picker" exit: #t)
+                        (.o key: "t" command: "picker:Live TaskActors|org:tasks" label: "Live TaskActors (org:tasks)" exit: #t)
+                        (.o key: "a" command: "view:org:view@*" label: "Open *Org Agenda*" exit: #t)
+                        (.o key: "d" command: "view:dired:view@." label: "Open *Dired*" exit: #t))
+        default-minor-modes: '(meow-normal-mode read-only-mode)
+        modeline-segments: '(key-mode buffer-name major-mode workspace-path gate-badge)
+        new-buffer-actions: '("cmd:emacs-jump-picker" "cmd:org-tasks" "cmd:org-agenda" "cmd:dired")
+        enter-hooks: '()
         exit-hooks: '())))
 
 ;; 2. Orthogonal Minor Modes (composable on any buffer or globally)
@@ -486,6 +506,7 @@
     (.o prefix: "*magit" major-mode: 'magit-status-mode creatable: #t create-label: "Magit Status (*magit*)" create-action: "cmd:magit-status")
     (.o prefix: "*Org Agenda*" major-mode: 'org-agenda-mode creatable: #t create-label: "Org Agenda (*Org Agenda*)" create-action: "cmd:org-agenda")
     (.o prefix: "*Dired*" major-mode: 'dired-mode creatable: #t create-label: "Dired (*Dired*)" create-action: "cmd:dired")
+    (.o prefix: "*Emacs State*" major-mode: 'emacs-state-mode creatable: #t create-label: "Emacs State (*Emacs State*)" create-action: "view:emacs:view@*")
     (.o prefix: "*Agent Room*" major-mode: 'marlin-room-mode creatable: #t create-label: "Agent Room (*Agent Room*)" create-action: "feature:chatroom")
     (.o prefix: "feature:chatroom" major-mode: 'marlin-room-mode creatable: #f create-label: "Agent Room" create-action: "feature:chatroom")
     (.o prefix: "*Workflow Canvas*" major-mode: 'marlin-workflow-mode creatable: #t create-label: "Workflow Canvas (*Workflow Canvas*)" create-action: "feature:webisland")

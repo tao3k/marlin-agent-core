@@ -21,6 +21,7 @@
         (check (resolve UiModesScope "*conversation*") => 'marlin-chat-mode)
         (check (resolve UiModesScope "*magit*") => 'magit-status-mode)
         (check (resolve UiModesScope "*Agent Room*") => 'marlin-room-mode)
+        (check (resolve UiModesScope "*Emacs State*") => 'emacs-state-mode)
         (check (resolve UiModesScope "*Dashboard*") => 'marlin-dashboard-mode)
         (check (resolve UiModesScope "*Unknown*") => 'fundamental-mode)))
 
@@ -55,7 +56,11 @@
              ;; In *magit*: inherits "q" from marlin-special-mode parent while overriding "g" in magit-mode!
              (magit0 ((.get UiModesScope make-buffer-state) UiModesScope "*magit*"))
              (magit-q (lookup UiModesScope magit0 'prose "q"))
-             (magit-g (lookup UiModesScope magit0 'prose "g")))
+             (magit-g (lookup UiModesScope magit0 'prose "g"))
+             ;; In *Emacs State*: exposes local Jump & Mark Picker ("p") and Kill Ring cycle ("y")!
+             (es0 ((.get UiModesScope make-buffer-state) UiModesScope "*Emacs State*"))
+             (es-p (lookup UiModesScope es0 'prose "p"))
+             (es-y (lookup UiModesScope es0 'prose "y")))
         (check (.get prose-i command) => "cmd:insert")
         (check (.get prose-cg command) => "cmd:magit-ai-audit")
         (check prose-s => #f)
@@ -63,7 +68,9 @@
         (check (.get diff-a command) => "cmd:magit-ai-audit")
         (check (.get gate-y command) => "cmd:gate-approve")
         (check (.get magit-q command) => "cmd:win-delete")
-        (check (.get magit-g command) => "cmd:magit-refresh")))
+        (check (.get magit-g command) => "cmd:magit-refresh")
+        (check (.get es-p command) => "picker:Emacs Jumps|emacs:picker")
+        (check (.get es-y command) => "bridge:emacs.yank-pop")))
 
     (test-case "minor-mode toggle fires enter/exit hooks deterministically"
       (let* ((b0 ((.get UiModesScope make-buffer-state) UiModesScope "*chat:zen*"))
