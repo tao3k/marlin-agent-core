@@ -6,7 +6,7 @@
         (only-in :clan/poo/type Enum Exactly Fun Nullable Or Record Symbol Type.)
         (only-in :tao3k/yuanxu/lang YuanxuLibraryModule)
         (only-in "../ui-components/bounds.ss" marlin-ui-command-name?)
-        (only-in "../ui/types.ss" UiScopeContract))
+        (only-in "../ui-components/ui-contract.ss" UiScopeContract))
 (export UiPackageDirectory UiPackageDemand UiPackageCommandName SchemePackageHooksScopeContract)
 
 (def UiPackageDirectory

@@ -6,7 +6,8 @@
 (export ui-binding-present ui-text ui-rows ui-columns ui-region ui-scroll-target
         ui-template ui-prompt ui-choice ui-sized ui-input ui-slot ui-panel ui-list ui-bar
         ui-size-cells ui-size-flex ui-size-binding ui-size-bounded ui-size-choice ui-sized-with
-        ui-size-min ui-size-max ui-size-add ui-size-subtract ui-key-hint-table)
+        ui-size-min ui-size-max ui-size-add ui-size-subtract ui-key-hint-table
+        marlin-ui-buffer-command-name marlin-ui-list-offset marlin-ui-candidate-templates)
 
 ;;; Each group supplies a heading and (key label tone) entries. Fill the
 ;;; available width, with smaller margins and gutters on narrow screens.
@@ -93,3 +94,33 @@
 
 (def (ui-binding-present identity)
   (string->symbol (string-append "binding-present/" (symbol->string identity))))
+
+(def (marlin-ui-buffer-command-name identity-value)
+  (string-append "buffer-" (symbol->string identity-value)))
+
+;;; Vertico's scroll equation with scroll-margin zero, expressed as cell sizes.
+;;; The host supplies selection, previous offset, visible rows and list length.
+(def marlin-ui-list-offset
+  (ui-size-choice
+    (list (list 'list-selected
+                (ui-size-min
+                  (ui-size-subtract (ui-size-binding 'list-total) (ui-size-binding 'list-visible))
+                  (ui-size-max
+                    (ui-size-subtract (ui-size-add (ui-size-binding 'list-index) (ui-size-cells 1))
+                                      (ui-size-binding 'list-visible))
+                    (ui-size-min (ui-size-binding 'list-index) (ui-size-binding 'list-offset))))))
+    (ui-size-cells 0)))
+
+;;; A native template contains typed literal and binding spans, not encoded text.
+(def candidate-name-width
+  (ui-size-min (ui-size-binding 'candidate-name-width) (ui-size-cells 28)))
+
+(def marlin-ui-candidate-templates
+  (ui-list 'candidate-list 'candidates marlin-ui-list-offset (ui-choice
+    (list (list 'selected
+                (ui-template 'bar (list '(literal accent #f " › ")
+                                        (list 'column 'info #t 'name candidate-name-width)
+                                        '(literal normal #f "  ") '(binding muted #f description)))))
+    (ui-template 'none (list '(literal accent #f "   ")
+                             (list 'column 'normal #f 'name candidate-name-width)
+                             '(literal normal #f "  ") '(binding muted #f description))))))

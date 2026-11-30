@@ -6,8 +6,7 @@
 ;;; selected Scheme owner. The native host admits the capabilities and effects.
 (import (only-in :clan/poo/object .o .get .ref)
         (only-in :std/list/list duplicates)
-        (only-in "../ui-elements/funcs.ss" ui-template ui-choice ui-list ui-size-binding
-                 ui-size-cells ui-size-add ui-size-subtract ui-size-min ui-size-max ui-size-choice)
+        (only-in "../ui-elements/funcs.ss" marlin-ui-candidate-templates marlin-ui-list-offset)
         (only-in "./bounds.ss" marlin-ui-bounded-list? marlin-ui-command-name?
                  marlin-ui-max-browse-steps))
 (export marlin-ui-command-entries
@@ -16,31 +15,6 @@
         marlin-ui-command-entries? marlin-ui-command-candidates
         marlin-ui-browse-command marlin-ui-profile-command-entries
         marlin-ui-command-catalog-with-profiles marlin-ui-command-catalog-with-extensions)
-
-;;; Vertico's scroll equation with scroll-margin zero, expressed as cell sizes.
-;;; The host supplies selection, previous offset, visible rows and list length.
-(def marlin-ui-list-offset
-  (ui-size-choice
-    (list (list 'list-selected
-                (ui-size-min
-                  (ui-size-subtract (ui-size-binding 'list-total) (ui-size-binding 'list-visible))
-                  (ui-size-max
-                    (ui-size-subtract (ui-size-add (ui-size-binding 'list-index) (ui-size-cells 1))
-                                      (ui-size-binding 'list-visible))
-                    (ui-size-min (ui-size-binding 'list-index) (ui-size-binding 'list-offset))))))
-    (ui-size-cells 0)))
-;;; A native template contains typed literal and binding spans, not encoded text.
-(def candidate-name-width
-  (ui-size-min (ui-size-binding 'candidate-name-width) (ui-size-cells 28)))
-(def marlin-ui-candidate-templates
-  (ui-list 'candidate-list 'candidates marlin-ui-list-offset (ui-choice
-    (list (list 'selected
-                (ui-template 'bar (list '(literal accent #f " › ")
-                                        (list 'column 'info #t 'name candidate-name-width)
-                                        '(literal normal #f "  ") '(binding muted #f description)))))
-    (ui-template 'none (list '(literal accent #f "   ")
-                             (list 'column 'normal #f 'name candidate-name-width)
-                             '(literal normal #f "  ") '(binding muted #f description))))))
 
 ;;; Preserve the anchor and its tail while copying the prefix only once.
 (def (insert-before-command entries anchor additions)

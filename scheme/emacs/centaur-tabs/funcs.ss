@@ -5,8 +5,8 @@
 ;;; Compose a bounded bar from the admitted buffer catalog.
 (import (only-in :clan/poo/object .get .o .ref .slot? object?)
         (only-in :std/list/list delete-duplicates/hash filter filter-map)
-        (only-in "../../ui-components/buffers.ss" marlin-ui-buffer-command-name)
-        (only-in "../../ui-elements/funcs.ss" ui-bar ui-choice ui-template)
+        (only-in "../../ui-elements/funcs.ss"
+                 marlin-ui-buffer-command-name ui-bar ui-choice ui-template)
         "./objects.ss")
 (export marlin-ui-buffer-tabs marlin-ui-tabs-for-style
         marlin-ui-default-tab-style marlin-ui-tab-style? marlin-ui-tab-style-commands

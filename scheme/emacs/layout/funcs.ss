@@ -6,11 +6,11 @@
 (import (only-in :clan/poo/object .mix .o .ref seal-object!)
         (only-in "./objects.ss" UiLayoutBase. frame-regions)
         (only-in "../../ui-elements/funcs.ss"
+                 marlin-ui-candidate-templates marlin-ui-list-offset
                  ui-text ui-rows ui-region ui-scroll-target ui-template ui-choice ui-sized-with
                  ui-size-cells ui-size-flex ui-size-binding ui-size-bounded ui-size-choice
                  ui-size-min ui-size-max ui-size-add ui-size-subtract
                  ui-slot ui-panel ui-list)
-        (only-in "../../ui-components/commands.ss" marlin-ui-candidate-templates marlin-ui-list-offset)
         (only-in "./minibuffer.ss"
                  minibuffer-echo-policy minibuffer-editor minibuffer-status
                  echo-area-owns-minibuffer dashboard-overhead))

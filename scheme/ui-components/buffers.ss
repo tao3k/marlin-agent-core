@@ -6,6 +6,7 @@
 ;;; with its owner; bounded static content is declared beside its Buffer.
 (import (only-in :clan/poo/object .def .get .o seal-object!)
         (only-in :std/list/list find)
+        (only-in "../ui-elements/funcs.ss" marlin-ui-buffer-command-name)
         (only-in "../emacs/meow/key-bindings.ss" UiMeowScope))
 (export marlin-ui-make-frame marlin-ui-select-buffer marlin-ui-project-frame
         marlin-ui-buffer-command-entries marlin-ui-buffer-alias-command-entries
@@ -45,9 +46,6 @@
                (symbol->string (car entry))))
        (filter (lambda (entry) (cadddr entry))
                (.get catalog entries))))
-
-(def (marlin-ui-buffer-command-name identity-value)
-  (string-append "buffer-" (symbol->string identity-value)))
 
 (def (marlin-ui-buffer-command-entries (catalog marlin-ui-buffer-catalog))
   (map (lambda (entry)

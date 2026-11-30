@@ -8,6 +8,10 @@
 (import (only-in :clan/poo/object .def .o)
         (rename-in (only-in "./journal.ss" MarlinDurableJournal)
                    (MarlinDurableJournal LabDurableJournal))
+        (only-in "./prototypes.ss"
+                 MarlinLoopContinuation.
+                 MarlinCompiledLoopGraph.
+                 MarlinGovernedContextResult.)
         (only-in "./funcs.ss"
                  marlin-graph-engine-project-workbench-ui
                  marlin-graph-engine-dispatch->continuation
@@ -32,7 +36,10 @@
                  marlin-fleet-workbench-controller-audit-capsule-vector))
 
 (export GraphEngineMarlinOperations
-        EnableMarlinGraphEngineSqliteTurso)
+        EnableMarlinGraphEngineSqliteTurso
+        MarlinLoopContinuation.
+        MarlinCompiledLoopGraph.
+        MarlinGovernedContextResult.)
 
 (.def GraphEngineMarlinOperations
   program-entry: 'marlin-agent-core/graph-engine/entry
