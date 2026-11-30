@@ -39,11 +39,11 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         .put_artifact(ArtifactRecord {
             project_id: project_id.clone(),
             artifact_hash: artifact_hash.clone(),
-            artifact_kind: "org.memory.source".to_string(),
+            artifact_kind: marlin_agent_storage::ArtifactKind::new("org.memory.source").unwrap(),
             producer_session_id: session_id.clone(),
             producer_agent_id: agent_id.clone(),
             producer_event_id: event_id.clone(),
-            media_type: "text/org".to_string(),
+            media_type: marlin_agent_storage::ArtifactMediaType::new("text/org").unwrap(),
             size_bytes: artifact_body.len() as u64,
             body: artifact_body,
             created_at_unix_ms: 1,
@@ -57,7 +57,7 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         project_id: project_id.clone(),
         proposal_id: proposal_id.clone(),
         memory_key: memory_key.clone(),
-        proposal_status: "accepted".to_string(),
+        proposal_status: marlin_agent_storage::MemoryProposalStatus::new("accepted").unwrap(),
         source_artifact_hash: artifact_hash.clone(),
         source_session_id: session_id.clone(),
         source_agent_id: agent_id.clone(),
@@ -65,7 +65,7 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         org_source_path: ".marlin/memory/session.org".to_string(),
         org_source_begin: 1,
         org_source_end: 4,
-        memory_kind: "session.fact".to_string(),
+        memory_kind: marlin_agent_storage::MemoryKind::new("session.fact").unwrap(),
         body: b"db storage backs org memory recall".to_vec(),
         created_at_unix_ms: 2,
     };
@@ -75,7 +75,7 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         .expect("put memory proposal");
     let later_proposal = MemoryProposalRecord {
         proposal_id: MemoryProposalId::new("memory-proposal-002").expect("later proposal id"),
-        proposal_status: "candidate".to_string(),
+        proposal_status: marlin_agent_storage::MemoryProposalStatus::new("candidate").unwrap(),
         body: b"later memory proposal remains ordered".to_vec(),
         created_at_unix_ms: 4,
         ..proposal.clone()
@@ -96,7 +96,7 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         edge_id: TopologyEdgeId::new("topology-edge-session-memory").expect("edge id"),
         from_node_id: TopologyNodeId::new("session:session-alpha").expect("from node"),
         to_node_id: TopologyNodeId::new("memory:db/session").expect("to node"),
-        edge_kind: "session.proposes_memory".to_string(),
+        edge_kind: marlin_agent_storage::TopologyEdgeKind::new("session.proposes_memory").unwrap(),
         source_session_id: session_id.clone(),
         source_agent_id: agent_id.clone(),
         source_event_id: event_id,
@@ -111,7 +111,8 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         edge_id: TopologyEdgeId::new("topology-edge-memory-evidence").expect("later edge id"),
         to_node_id: TopologyNodeId::new("artifact:sha256:org-memory-source")
             .expect("later to node"),
-        edge_kind: "memory.references_artifact".to_string(),
+        edge_kind: marlin_agent_storage::TopologyEdgeKind::new("memory.references_artifact")
+            .unwrap(),
         body: b"memory proposal retains source evidence".to_vec(),
         created_at_unix_ms: 5,
         ..edge.clone()
@@ -131,7 +132,7 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
         .map(|index| MemoryProposalRecord {
             proposal_id: MemoryProposalId::new(format!("memory-proposal-concurrent-{index:03}"))
                 .expect("concurrent proposal id"),
-            proposal_status: "accepted".to_string(),
+            proposal_status: marlin_agent_storage::MemoryProposalStatus::new("accepted").unwrap(),
             body: format!("concurrent memory proposal {index}").into_bytes(),
             created_at_unix_ms: 10 + index,
             ..proposal.clone()
@@ -143,7 +144,10 @@ async fn rfcdb_turso_memory_topology_acceptance_flow() {
                 .expect("concurrent edge id"),
             to_node_id: TopologyNodeId::new(format!("memory:db/session/{index:03}"))
                 .expect("concurrent to node"),
-            edge_kind: "session.proposes_memory.concurrent".to_string(),
+            edge_kind: marlin_agent_storage::TopologyEdgeKind::new(
+                "session.proposes_memory.concurrent",
+            )
+            .unwrap(),
             body: format!("concurrent topology evidence {index}").into_bytes(),
             created_at_unix_ms: 20 + index,
             ..edge.clone()

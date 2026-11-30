@@ -30,11 +30,12 @@ use sql::{
 };
 
 use crate::records::{
-    AgentId, AgentStorage, ArtifactHash, ArtifactPointerKey, ArtifactPointerRecord,
-    ArtifactPointerUpdate, ArtifactPutOutcome, ArtifactRecord, EventId, MemoryKey,
-    MemoryProposalId, MemoryProposalRecord, ProjectId, SessionEventRecord, SessionEventStore,
-    SessionId, StorageError, StorageFuture, StorageResult, StorageSchemaSnapshot, TopologyEdgeId,
-    TopologyEdgeRecord, TopologyNodeId, TurnId, VisibilityReceipt,
+    AgentId, AgentStorage, ArtifactHash, ArtifactKind, ArtifactMediaType, ArtifactPointerKey,
+    ArtifactPointerRecord, ArtifactPointerUpdate, ArtifactPutOutcome, ArtifactRecord, EventId,
+    MemoryKey, MemoryKind, MemoryProposalId, MemoryProposalRecord, MemoryProposalStatus, ProjectId,
+    SessionEventKind, SessionEventRecord, SessionEventStore, SessionId, StorageError, StorageFuture,
+    StorageResult, StorageSchemaSnapshot, TopologyEdgeId, TopologyEdgeKind, TopologyEdgeRecord,
+    TopologyNodeId, TurnId, VisibilityReceipt, VisibilityReceiptKind,
 };
 
 pub use types::{

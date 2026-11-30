@@ -25,11 +25,12 @@ fn make_artifact(hash: &str, body: &[u8], size_bytes: u64) -> ArtifactRecord {
     ArtifactRecord {
         project_id: ProjectId::new("proj:sm31").unwrap(),
         artifact_hash: ArtifactHash::new(hash).unwrap(),
-        artifact_kind: "governance.policy".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new("governance.policy").unwrap(),
         producer_session_id: SessionId::new("session:sm31").unwrap(),
         producer_agent_id: AgentId::new("agent:sm31").unwrap(),
         producer_event_id: EventId::new("event:sm31-1").unwrap(),
-        media_type: "application/octet-stream".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new("application/octet-stream")
+            .unwrap(),
         size_bytes,
         body: body.to_vec(),
         created_at_unix_ms: 1_800_000_000_000,
@@ -95,7 +96,11 @@ async fn sm31_adv_l4_put_artifact_rejects_size_lie_i64_wrap_and_sha256_cas_poiso
 
     // 1. Forged size_bytes=0 on non-empty body must be refused.
     let err_zero = memory
-        .put_artifact(make_artifact("sha256:synthetic-size-0", b"payload-16-bytes", 0))
+        .put_artifact(make_artifact(
+            "sha256:synthetic-size-0",
+            b"payload-16-bytes",
+            0,
+        ))
         .await
         .expect_err("forged size_bytes=0 must be rejected");
     assert!(
@@ -293,7 +298,10 @@ async fn sm31_adv_l4_turso_cas_pointer_repeated_conflict_and_commit_audit_receip
         .record_visibility(VisibilityReceipt {
             project_id: proj.clone(),
             receipt_id: format!("turso:artifact-pointer-cas:{}:ev:commit-2:committed", ptr),
-            receipt_kind: "storage.turso.transaction".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "storage.turso.transaction",
+            )
+            .unwrap(),
             body: b"preexisting".to_vec(),
             created_at_unix_ms: 250,
         })

@@ -138,7 +138,7 @@ impl<S: SessionEventStore> ConversationEventReader<S> {
             agent_id: self.agent.clone(),
             turn_id: cancellation_key(id)?,
             event_id: cancellation_event_id(evidence.completed())?,
-            event_kind: CANCELLATION_KIND.into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(CANCELLATION_KIND)?,
             causality_parent_event_id: Some(id.start_event_id()?),
             body: serde_json::to_vec(evidence)?,
             created_at_unix_ms,

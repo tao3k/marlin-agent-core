@@ -88,7 +88,10 @@ async fn replay_rejects_pre_dispatch_rejection_after_thinking() {
             agent_id: agent.clone(),
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:01-finish").unwrap(),
-            event_kind: "marlin.conversation.turn.finished.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.turn.finished.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:00-start").unwrap(),
             ),
@@ -264,7 +267,8 @@ async fn concurrent_append_during_paged_replay_is_rejected_for_that_session() {
                     agent_id: write_agent,
                     turn_id: TurnId::new("z-unrelated").unwrap(),
                     event_id: EventId::new("event").unwrap(),
-                    event_kind: "unrelated.event".into(),
+                    event_kind:
+                        marlin_agent_storage::SessionEventKind::new("unrelated.event").unwrap(),
                     causality_parent_event_id: None,
                     body: Vec::new(),
                     created_at_unix_ms: 1,
@@ -381,7 +385,10 @@ async fn replay_rejects_a_checkpoint_sequence_gap() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000002",
             )
             .unwrap(),
-            event_kind: "marlin.conversation.turn.checkpoint.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.turn.checkpoint.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:00-start").unwrap(),
             ),
@@ -413,7 +420,7 @@ async fn replay_crosses_pages_and_preserves_unfinished_and_failed_turns() {
             agent_id: agent.clone(),
             turn_id: TurnId::new("0-unrelated").unwrap(),
             event_id: EventId::new("other").unwrap(),
-            event_kind: "other.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("other.event").unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -520,7 +527,10 @@ async fn legacy_failed_and_cancelled_records_remain_readable() {
                 agent_id: agent.clone(),
                 turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
                 event_id: EventId::new("conversation:00000000000000000001:01-finish").unwrap(),
-                event_kind: "marlin.conversation.turn.finished.v1".into(),
+                event_kind: marlin_agent_storage::SessionEventKind::new(
+                    "marlin.conversation.turn.finished.v1",
+                )
+                .unwrap(),
                 causality_parent_event_id: Some(
                     EventId::new("conversation:00000000000000000001:00-start").unwrap(),
                 ),
@@ -553,7 +563,7 @@ async fn legacy_failed_and_cancelled_records_remain_readable() {
                         "conversation:00000000000000000002:{event_suffix}"
                     ))
                     .unwrap(),
-                    event_kind: kind.into(),
+                    event_kind: marlin_agent_storage::SessionEventKind::new(kind).unwrap(),
                     causality_parent_event_id: parent,
                     body,
                     created_at_unix_ms: 3,
@@ -594,7 +604,10 @@ async fn replay_rejects_orphaned_or_corrupt_conversation_events() {
             agent_id: agent.clone(),
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:01-finish").unwrap(),
-            event_kind: "marlin.conversation.turn.finished.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.turn.finished.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:00-start").unwrap(),
             ),

@@ -80,7 +80,10 @@ async fn real_policy_pack_projection_receipt_persists_as_storage_artifact_and_vi
             agent_id: agent_id.clone(),
             turn_id: turn_id(),
             event_id: event_id.clone(),
-            event_kind: "ifc.policy_pack.mixin_stack.projected".to_owned(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "ifc.policy_pack.mixin_stack.projected",
+            )
+            .unwrap(),
             causality_parent_event_id: None,
             body: format!(
                 "profile={};mixins={};slot_merges={}",
@@ -96,11 +99,17 @@ async fn real_policy_pack_projection_receipt_persists_as_storage_artifact_and_vi
     let artifact = ArtifactRecord {
         project_id: project_id.clone(),
         artifact_hash: artifact_hash.clone(),
-        artifact_kind: "ifc.policy_pack.mixin_stack_projection_receipt".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new(
+            "ifc.policy_pack.mixin_stack_projection_receipt",
+        )
+        .unwrap(),
         producer_session_id: session_id.clone(),
         producer_agent_id: agent_id.clone(),
         producer_event_id: event_id.clone(),
-        media_type: "application/vnd.marlin.ifc.mixin-stack-receipt+json".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new(
+            "application/vnd.marlin.ifc.mixin-stack-receipt+json",
+        )
+        .unwrap(),
         size_bytes: body.len() as u64,
         body: body.clone(),
         created_at_unix_ms: 1_800_002_000_001,
@@ -113,7 +122,10 @@ async fn real_policy_pack_projection_receipt_persists_as_storage_artifact_and_vi
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "ifc-real-policy-pack-projection-storage-001".to_owned(),
-            receipt_kind: "ifc.policy_pack.mixin_stack_projection.stored".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "ifc.policy_pack.mixin_stack_projection.stored",
+            )
+            .unwrap(),
             body: format!(
                 "profile={};artifact={};c_abi=scheme-types-to-rust-types",
                 receipt.profile_id.as_str(),

@@ -53,11 +53,12 @@ async fn turso_persists_org_memory_artifact_and_contract_visibility() -> Storage
     let artifact = ArtifactRecord {
         project_id: project_id.clone(),
         artifact_hash: memory_artifact_hash()?,
-        artifact_kind: "rfcdb.org-memory.contract".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new("rfcdb.org-memory.contract")
+            .unwrap(),
         producer_session_id: session_id.clone(),
         producer_agent_id: agent_id()?,
         producer_event_id: event_id()?,
-        media_type: "text/org".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new("text/org").unwrap(),
         size_bytes: org_body.len() as u64,
         body: org_body,
         created_at_unix_ms: 1_800_002_000_000,
@@ -67,7 +68,10 @@ async fn turso_persists_org_memory_artifact_and_contract_visibility() -> Storage
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "org-memory-contract-properties".to_owned(),
-            receipt_kind: "rfcdb.org-memory.contract.visibility".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "rfcdb.org-memory.contract.visibility",
+            )
+            .unwrap(),
             body: serde_json::to_vec(&serde_json::json!({
                 "memory_id_property": PROJECT_MEMORY_ID_PROPERTY,
                 "content_id_property": PROJECT_MEMORY_CONTENT_ID_PROPERTY,

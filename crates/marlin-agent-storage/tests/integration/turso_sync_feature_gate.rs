@@ -42,7 +42,10 @@ async fn rfcdb_turso_sync_checkpoint_stats_receipt_gate() -> StorageResult<()> {
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "turso-sync-feature-compiled".to_owned(),
-            receipt_kind: "rfcdb.turso-sync.feature".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "rfcdb.turso-sync.feature",
+            )
+            .unwrap(),
             body: b"turso-sync feature compiled with local storage receipts".to_vec(),
             created_at_unix_ms: 1_800_005_000_000,
         })

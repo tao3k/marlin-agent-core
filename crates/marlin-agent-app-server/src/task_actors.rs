@@ -324,11 +324,19 @@ impl TaskActorControlPlane {
             .put_artifact(marlin_agent_storage::ArtifactRecord {
                 project_id: project_id.clone(),
                 artifact_hash: artifact_hash.clone(),
-                artifact_kind: "graph-engine-task-actor-snapshot".to_owned(),
+                artifact_kind: marlin_agent_storage::ArtifactKind::new(
+                    "graph-engine-task-actor-snapshot",
+                )
+                .map_err(|err| TaskActorRuntimeError::PersistenceError {
+                    reason: format!("invalid artifact kind: {err}"),
+                })?,
                 producer_session_id: control_session.clone(),
                 producer_agent_id: agent_id.clone(),
                 producer_event_id: event_id.clone(),
-                media_type: "application/json".to_owned(),
+                media_type: marlin_agent_storage::ArtifactMediaType::new("application/json")
+                    .map_err(|err| TaskActorRuntimeError::PersistenceError {
+                        reason: format!("invalid media type: {err}"),
+                    })?,
                 size_bytes: body.len() as u64,
                 body,
                 created_at_unix_ms: now_ms,

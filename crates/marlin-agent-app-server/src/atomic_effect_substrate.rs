@@ -405,11 +405,15 @@ impl<S: AgentStorage + Send + Sync + 'static> StorageCasStore<S> {
             .put_artifact(ArtifactRecord {
                 project_id: self.project_id.clone(),
                 artifact_hash: hash.clone(),
-                artifact_kind: "atomic-effect-cas-blob".to_owned(),
+                artifact_kind: marlin_agent_storage::ArtifactKind::new("atomic-effect-cas-blob")
+                    .map_err(|err| format!("invalid artifact kind: {err}"))?,
                 producer_session_id: self.session_id.clone(),
                 producer_agent_id: self.agent_id.clone(),
                 producer_event_id: event_id.clone(),
-                media_type: "application/octet-stream".to_owned(),
+                media_type: marlin_agent_storage::ArtifactMediaType::new(
+                    "application/octet-stream",
+                )
+                .map_err(|err| format!("invalid media type: {err}"))?,
                 size_bytes: bytes.len() as u64,
                 body: bytes,
                 created_at_unix_ms: now_ms,
@@ -681,16 +685,39 @@ where
                         }
                     };
                     let now_ms = Self::now_unix_ms();
+                    let artifact_kind =
+                        match marlin_agent_storage::ArtifactKind::new("atomic-effect-cas-blob") {
+                            Ok(kind) => kind,
+                            Err(err) => {
+                                return AtomicEffectReceipt::EffectError(
+                                    EffectErrorReceiptPayload {
+                                        effect_id: p.effect_id,
+                                        message: format!("invalid artifact kind: {err}"),
+                                    },
+                                );
+                            }
+                        };
+                    let media_type = match marlin_agent_storage::ArtifactMediaType::new(
+                        "application/octet-stream",
+                    ) {
+                        Ok(kind) => kind,
+                        Err(err) => {
+                            return AtomicEffectReceipt::EffectError(EffectErrorReceiptPayload {
+                                effect_id: p.effect_id,
+                                message: format!("invalid media type: {err}"),
+                            });
+                        }
+                    };
                     if let Err(err) = self
                         .storage
                         .put_artifact(ArtifactRecord {
                             project_id: self.project_id.clone(),
                             artifact_hash: hash.clone(),
-                            artifact_kind: "atomic-effect-cas-blob".to_owned(),
+                            artifact_kind,
                             producer_session_id: self.session_id.clone(),
                             producer_agent_id: self.agent_id.clone(),
                             producer_event_id: event_id.clone(),
-                            media_type: "application/octet-stream".to_owned(),
+                            media_type,
                             size_bytes: p.bytes.len() as u64,
                             body: p.bytes,
                             created_at_unix_ms: now_ms,

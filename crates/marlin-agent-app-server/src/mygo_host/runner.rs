@@ -259,7 +259,8 @@ where
                         .map_err(|_| Status::internal("invalid admission turn id"))?,
                     event_id: EventId::new(ADMISSION_EVENT_ID)
                         .map_err(|_| Status::internal("invalid admission event id"))?,
-                    event_kind: ADMISSION_EVENT_KIND.to_owned(),
+                    event_kind: marlin_agent_storage::SessionEventKind::new(ADMISSION_EVENT_KIND)
+                        .map_err(|_| Status::internal("invalid admission event kind"))?,
                     causality_parent_event_id: None,
                     body: b"admitted".to_vec(),
                     created_at_unix_ms: 0,

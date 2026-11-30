@@ -6,9 +6,9 @@
 
 use super::turso;
 use super::{
-    AgentId, EventId, ProjectId, SessionEventRecord, SessionEventStore, SessionId, StorageError,
-    StorageFuture, TurnId, TursoAgentStorage, execute_retrying, integer_at, map_turso_error,
-    optional_event_id_at, optional_text_value, text_at, text_value,
+    AgentId, EventId, ProjectId, SessionEventKind, SessionEventRecord, SessionEventStore,
+    SessionId, StorageError, StorageFuture, TurnId, TursoAgentStorage, execute_retrying,
+    integer_at, map_turso_error, optional_event_id_at, optional_text_value, text_at, text_value,
 };
 
 impl SessionEventStore for TursoAgentStorage {
@@ -49,7 +49,7 @@ impl SessionEventStore for TursoAgentStorage {
                             TurnId::new(text_at(&row, 1)?)?,
                             EventId::new(text_at(&row, 2)?)?,
                         ),
-                        event_kind: text_at(&row, 3)?,
+                        event_kind: SessionEventKind::new(text_at(&row, 3)?)?,
                         causality_parent_event_id: optional_event_id_at(&row, 4)?,
                     })
                 })
@@ -157,7 +157,7 @@ impl SessionEventStore for TursoAgentStorage {
                         text_value(record.agent_id.clone()),
                         text_value(record.turn_id.clone()),
                         text_value(record.event_id.clone()),
-                        turso::Value::Text(record.event_kind.clone()),
+                        text_value(record.event_kind.clone()),
                         optional_text_value(record.causality_parent_event_id.clone()),
                         turso::Value::Blob(record.body.clone()),
                         turso::Value::Integer(record.created_at_unix_ms),
@@ -350,7 +350,7 @@ impl SessionEventStore for TursoAgentStorage {
                     agent_id: AgentId::new(text_at(&row, 2)?)?,
                     turn_id: TurnId::new(text_at(&row, 3)?)?,
                     event_id: EventId::new(text_at(&row, 4)?)?,
-                    event_kind: text_at(&row, 5)?,
+                    event_kind: SessionEventKind::new(text_at(&row, 5)?)?,
                     causality_parent_event_id: optional_event_id_at(&row, 6)?,
                     body,
                     created_at_unix_ms: integer_at(&row, 8)?,

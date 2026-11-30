@@ -461,7 +461,7 @@ async fn http2_session_watch_releases_admission_under_backpressure() {
             project_id: project.clone(), session_id: history_session.clone(), agent_id: agent.clone(),
             turn_id: marlin_agent_storage::TurnId::new("conversation:00000000000000000002").unwrap(),
             event_id: marlin_agent_storage::EventId::new("conversation:00000000000000000002:00-start").unwrap(),
-            event_kind: "marlin.conversation.turn.started.v1".into(), causality_parent_event_id: None,
+            event_kind: marlin_agent_storage::SessionEventKind::new("marlin.conversation.turn.started.v1").unwrap(), causality_parent_event_id: None,
             body: vec![0; 8 * 1024 * 1024 + 1], created_at_unix_ms: 22,
         }).await.unwrap();
         let mut pressure = ConversationJournal::open(store.clone(), marlin_agent_sessions::ConversationJournalScope::new(project.clone(), pressure_session.clone(), agent.clone()), |_| {}).await.unwrap();

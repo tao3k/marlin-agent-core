@@ -843,7 +843,10 @@ async fn provisioned_app_server_process() {
                         agent_id: agent.clone(),
                         turn_id: marlin_agent_storage::TurnId::new("app-session").unwrap(),
                         event_id: marlin_agent_storage::EventId::new("admitted").unwrap(),
-                        event_kind: "fixture.session.admitted".into(),
+                        event_kind: marlin_agent_storage::SessionEventKind::new(
+                            "fixture.session.admitted",
+                        )
+                        .unwrap(),
                         causality_parent_event_id: None,
                         body: principal.as_bytes().to_vec(),
                         created_at_unix_ms: 0,

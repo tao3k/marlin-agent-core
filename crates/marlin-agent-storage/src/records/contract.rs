@@ -12,8 +12,8 @@ use super::pagination::{
 use super::types::{
     AgentId, ArtifactHash, ArtifactPointerKey, ArtifactPointerRecord, ArtifactPointerUpdate,
     ArtifactPutOutcome, ArtifactRecord, EventId, MemoryProposalRecord, ProjectId,
-    SessionEventBatchWriteReceipt, SessionEventCount, SessionEventRecord, SessionId, StorageFuture,
-    TopologyEdgeRecord, TurnId, VisibilityReceipt,
+    SessionEventBatchWriteReceipt, SessionEventCount, SessionEventKind, SessionEventRecord,
+    SessionId, StorageFuture, TopologyEdgeRecord, TurnId, VisibilityReceipt,
 };
 
 /// Identity and kind of a committed event without its body.
@@ -21,7 +21,7 @@ use super::types::{
 pub struct SessionEventHeader {
     pub agent_id: AgentId,
     pub cursor: SessionEventCursor,
-    pub event_kind: String,
+    pub event_kind: SessionEventKind,
     pub causality_parent_event_id: Option<EventId>,
 }
 

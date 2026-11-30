@@ -38,7 +38,7 @@ fn session_browser_requests_one_page_at_a_time_and_advances() {
                     session_id: sid(&format!("s{index:02}")),
                     turn_id: TurnId::new("turn").unwrap(),
                     event_id: EventId::new("event").unwrap(),
-                    event_kind: "test".into(),
+                    event_kind: marlin_agent_storage::SessionEventKind::new("test").unwrap(),
                     causality_parent_event_id: None,
                     body: Vec::new(),
                     created_at_unix_ms: 0,

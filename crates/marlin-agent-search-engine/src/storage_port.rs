@@ -86,7 +86,8 @@ impl<S: AgentStorage> MarlinAgentStorageSearchPort<S> {
                 .map_err(|error| map_storage_error(error, None))?,
             to_node_id: TopologyNodeId::new(edge.to_node.as_str())
                 .map_err(|error| map_storage_error(error, None))?,
-            edge_kind: edge.relation.clone(),
+            edge_kind: marlin_agent_storage::TopologyEdgeKind::new(edge.relation.clone())
+                .map_err(|error| map_storage_error(error, None))?,
             source_session_id: self.provenance.session_id.clone(),
             source_agent_id: self.provenance.agent_id.clone(),
             source_event_id: encode_edge_generation_event(&edge.generation_digest)?,
@@ -247,11 +248,13 @@ impl<S: AgentStorage> SearchEngineStoragePort for MarlinAgentStorageSearchPort<S
         let record = ArtifactRecord {
             project_id,
             artifact_hash,
-            artifact_kind: ASP_ARTIFACT_KIND.to_owned(),
+            artifact_kind: marlin_agent_storage::ArtifactKind::new(ASP_ARTIFACT_KIND)
+                .map_err(|error| map_storage_error(error, None))?,
             producer_session_id: self.provenance.session_id.clone(),
             producer_agent_id: self.provenance.agent_id.clone(),
             producer_event_id: self.provenance.event_id.clone(),
-            media_type: artifact.media_type,
+            media_type: marlin_agent_storage::ArtifactMediaType::new(artifact.media_type)
+                .map_err(|error| map_storage_error(error, None))?,
             size_bytes,
             body: artifact.body,
             created_at_unix_ms: unix_ms_now(),
@@ -275,7 +278,7 @@ impl<S: AgentStorage> SearchEngineStoragePort for MarlinAgentStorageSearchPort<S
         Ok(found.map(|record| SearchArtifactBlob {
             project_id: project_id.clone(),
             artifact_hash: artifact_hash.clone(),
-            media_type: record.media_type,
+            media_type: record.media_type.into(),
             body: record.body,
         }))
     }
@@ -395,7 +398,7 @@ impl<S: AgentStorage> SearchEngineStoragePort for MarlinAgentStorageSearchPort<S
                         edge_id: decode_scoped_topology_edge_id(generation_digest, &item.edge_id)?,
                         from_node: item.from_node_id.as_str().to_owned(),
                         to_node: item.to_node_id.as_str().to_owned(),
-                        relation: item.edge_kind,
+                        relation: item.edge_kind.into(),
                         payload: item.body,
                     });
                 }

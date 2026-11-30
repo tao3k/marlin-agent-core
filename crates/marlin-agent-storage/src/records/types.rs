@@ -58,6 +58,30 @@ macro_rules! string_id {
                 f.write_str(&self.0)
             }
         }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl PartialEq<str> for $name {
+            fn eq(&self, other: &str) -> bool {
+                self.0 == other
+            }
+        }
+
+        impl PartialEq<&str> for $name {
+            fn eq(&self, other: &&str) -> bool {
+                self.0 == *other
+            }
+        }
+
+        impl PartialEq<String> for $name {
+            fn eq(&self, other: &String) -> bool {
+                self.0 == *other
+            }
+        }
     };
 }
 
@@ -66,11 +90,18 @@ string_id!(SessionId, "Validated session scope identifier.");
 string_id!(AgentId, "Validated agent identity identifier.");
 string_id!(TurnId, "Validated conversation turn identifier.");
 string_id!(EventId, "Validated session event identifier.");
+string_id!(SessionEventKind, "Validated semantic kind of a persisted session event.");
 string_id!(ArtifactHash, "Validated content-addressed artifact digest identifier.");
+string_id!(ArtifactKind, "Validated semantic kind of an immutable artifact record.");
+string_id!(ArtifactMediaType, "Validated media type of an immutable artifact payload.");
 string_id!(ArtifactPointerKey, "Validated mutable artifact pointer key.");
+string_id!(VisibilityReceiptKind, "Validated semantic kind of a visibility audit receipt.");
 string_id!(MemoryKey, "Validated project-scoped memory key.");
 string_id!(MemoryProposalId, "Validated memory proposal identifier.");
+string_id!(MemoryProposalStatus, "Validated lifecycle status of a persisted memory proposal.");
+string_id!(MemoryKind, "Validated semantic kind of a persisted memory proposal.");
 string_id!(TopologyEdgeId, "Validated topology edge identifier.");
+string_id!(TopologyEdgeKind, "Validated semantic relation kind of a persisted topology edge.");
 string_id!(TopologyNodeId, "Validated topology node identifier.");
 
 /// Composite primary key uniquely identifying one persisted session event.
@@ -90,7 +121,7 @@ pub struct SessionEventRecord {
     pub agent_id: AgentId,
     pub turn_id: TurnId,
     pub event_id: EventId,
-    pub event_kind: String,
+    pub event_kind: SessionEventKind,
     pub causality_parent_event_id: Option<EventId>,
     pub body: Vec<u8>,
     pub created_at_unix_ms: i64,
@@ -133,11 +164,11 @@ impl SessionEventRecord {
 pub struct ArtifactRecord {
     pub project_id: ProjectId,
     pub artifact_hash: ArtifactHash,
-    pub artifact_kind: String,
+    pub artifact_kind: ArtifactKind,
     pub producer_session_id: SessionId,
     pub producer_agent_id: AgentId,
     pub producer_event_id: EventId,
-    pub media_type: String,
+    pub media_type: ArtifactMediaType,
     pub size_bytes: u64,
     pub body: Vec<u8>,
     pub created_at_unix_ms: i64,
@@ -180,7 +211,7 @@ pub struct ArtifactPointerUpdate {
 pub struct VisibilityReceipt {
     pub project_id: ProjectId,
     pub receipt_id: String,
-    pub receipt_kind: String,
+    pub receipt_kind: VisibilityReceiptKind,
     pub body: Vec<u8>,
     pub created_at_unix_ms: i64,
 }
@@ -191,7 +222,7 @@ pub struct MemoryProposalRecord {
     pub project_id: ProjectId,
     pub proposal_id: MemoryProposalId,
     pub memory_key: MemoryKey,
-    pub proposal_status: String,
+    pub proposal_status: MemoryProposalStatus,
     pub source_artifact_hash: ArtifactHash,
     pub source_session_id: SessionId,
     pub source_agent_id: AgentId,
@@ -199,7 +230,7 @@ pub struct MemoryProposalRecord {
     pub org_source_path: String,
     pub org_source_begin: u32,
     pub org_source_end: u32,
-    pub memory_kind: String,
+    pub memory_kind: MemoryKind,
     pub body: Vec<u8>,
     pub created_at_unix_ms: i64,
 }
@@ -211,7 +242,7 @@ pub struct TopologyEdgeRecord {
     pub edge_id: TopologyEdgeId,
     pub from_node_id: TopologyNodeId,
     pub to_node_id: TopologyNodeId,
-    pub edge_kind: String,
+    pub edge_kind: TopologyEdgeKind,
     pub source_session_id: SessionId,
     pub source_agent_id: AgentId,
     pub source_event_id: EventId,

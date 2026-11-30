@@ -140,7 +140,7 @@ fn session_event_insert_params(record: &SessionEventRecord) -> Vec<turso::Value>
         text_value(record.agent_id.clone()),
         text_value(record.turn_id.clone()),
         text_value(record.event_id.clone()),
-        turso::Value::Text(record.event_kind.clone()),
+        text_value(record.event_kind.clone()),
         optional_text_value(record.causality_parent_event_id.clone()),
         turso::Value::Blob(record.body.clone()),
         turso::Value::Integer(record.created_at_unix_ms),
@@ -229,7 +229,7 @@ pub(super) async fn insert_visibility_receipt(
             vec![
                 text_value(receipt.project_id.clone()),
                 turso::Value::Text(receipt.receipt_id.clone()),
-                turso::Value::Text(receipt.receipt_kind.clone()),
+                text_value(receipt.receipt_kind.clone()),
                 turso::Value::Blob(receipt.body.clone()),
                 turso::Value::Integer(receipt.created_at_unix_ms),
             ]
@@ -256,7 +256,7 @@ pub(super) async fn insert_visibility_receipt_idempotent(
             vec![
                 text_value(receipt.project_id.clone()),
                 turso::Value::Text(receipt.receipt_id.clone()),
-                turso::Value::Text(receipt.receipt_kind.clone()),
+                text_value(receipt.receipt_kind.clone()),
                 turso::Value::Blob(receipt.body.clone()),
                 turso::Value::Integer(receipt.created_at_unix_ms),
             ]

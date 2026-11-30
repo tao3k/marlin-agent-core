@@ -102,7 +102,10 @@ async fn rejected_request_with_unrecordable_terminal_is_not_reported_as_safe() {
                         turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
                         event_id: EventId::new("conversation:00000000000000000001:01-finish")
                             .unwrap(),
-                        event_kind: "fixture.conflicting.event".into(),
+                        event_kind: marlin_agent_storage::SessionEventKind::new(
+                            "fixture.conflicting.event",
+                        )
+                        .unwrap(),
                         causality_parent_event_id: None,
                         body: Vec::new(),
                         created_at_unix_ms: 0,
@@ -159,7 +162,8 @@ async fn failed_thinking_checkpoint_is_not_delivered() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000003",
             )
             .unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -553,7 +557,8 @@ async fn idle_checkpoint_failure_is_reported_while_stream_is_open() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000002",
             )
             .unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -615,7 +620,8 @@ async fn failed_checkpoint_never_publishes_its_chunk() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000001",
             )
             .unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -761,7 +767,8 @@ async fn terminal_storage_conflict_is_not_published_as_a_completion() {
             agent_id,
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:01-finish").unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,

@@ -34,7 +34,7 @@ fn session_event(session: usize, event: usize) -> SessionEventRecord {
         agent_id: AgentId::new(format!("agent:{session:02}")).expect("valid agent id"),
         turn_id: TurnId::new(format!("turn:{session:02}:{event:04}")).expect("valid turn id"),
         event_id: event_id(session, event),
-        event_kind: "storage.turso070.batch".to_owned(),
+        event_kind: marlin_agent_storage::SessionEventKind::new("storage.turso070.batch").unwrap(),
         causality_parent_event_id: (event > 0).then(|| event_id(session, event - 1)),
         body: format!("session={session};event={event}").into_bytes(),
         created_at_unix_ms: 1_900_000_000_000 + ((session * 10_000 + event) as i64),
@@ -78,11 +78,13 @@ fn artifact(hash: &str, event: usize) -> ArtifactRecord {
     ArtifactRecord {
         project_id: project_id(),
         artifact_hash: ArtifactHash::new(hash).expect("valid artifact hash"),
-        artifact_kind: "storage.turso070.cas-target".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new("storage.turso070.cas-target")
+            .unwrap(),
         producer_session_id: session_id(0),
         producer_agent_id: AgentId::new("agent:00").expect("valid agent id"),
         producer_event_id: event_id(0, event),
-        media_type: "application/octet-stream".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new("application/octet-stream")
+            .unwrap(),
         size_bytes: body.len() as u64,
         body,
         created_at_unix_ms: 1_900_000_100_000 + event as i64,

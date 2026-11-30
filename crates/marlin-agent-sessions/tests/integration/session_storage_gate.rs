@@ -44,7 +44,7 @@ fn session_context_event(
         agent_id: agent_id(label)?,
         turn_id: turn_id(label)?,
         event_id: event_id(label)?,
-        event_kind: "rfcdb.session.context".to_owned(),
+        event_kind: marlin_agent_storage::SessionEventKind::new("rfcdb.session.context").unwrap(),
         causality_parent_event_id: None,
         body: serde_json::to_vec(context).expect("session context should serialize"),
         created_at_unix_ms: 1_800_001_000_000,
@@ -103,7 +103,10 @@ async fn turso_persists_session_identity_and_isolation_receipts() -> StorageResu
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "session-isolation-runtime-subagent-session".to_owned(),
-            receipt_kind: "rfcdb.session.isolation".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "rfcdb.session.isolation",
+            )
+            .unwrap(),
             body: serde_json::to_vec(&isolation_receipt)
                 .expect("session isolation receipt should serialize"),
             created_at_unix_ms: 1_800_001_000_100,

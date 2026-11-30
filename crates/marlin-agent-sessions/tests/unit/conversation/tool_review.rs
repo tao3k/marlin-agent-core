@@ -631,7 +631,10 @@ async fn competing_claim_write_relinquishes_local_execution_authority() {
             agent_id: agent.clone(),
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:03-tool-claim").unwrap(),
-            event_kind: "marlin.conversation.tool.claim.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.tool.claim.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:02-tool-review").unwrap(),
             ),

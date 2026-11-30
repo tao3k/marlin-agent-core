@@ -16,10 +16,12 @@ pub use pagination::{
 };
 pub(crate) use types::validate_artifact_record;
 pub use types::{
-    AgentId, ArtifactHash, ArtifactPointerKey, ArtifactPointerRecord, ArtifactPointerUpdate,
-    ArtifactPutOutcome, ArtifactRecord, EventId, MemoryKey, MemoryProposalId, MemoryProposalRecord,
-    ProjectId, SessionEventBatchWriteReceipt, SessionEventCount, SessionEventKey,
+    AgentId, ArtifactHash, ArtifactKind, ArtifactMediaType, ArtifactPointerKey,
+    ArtifactPointerRecord, ArtifactPointerUpdate, ArtifactPutOutcome, ArtifactRecord, EventId,
+    MemoryKey, MemoryKind, MemoryProposalId, MemoryProposalRecord, MemoryProposalStatus, ProjectId,
+    SessionEventBatchWriteReceipt, SessionEventCount, SessionEventKey, SessionEventKind,
     SessionEventRecord, SessionId, StorageError, StorageFuture, StorageResult,
     StorageSchemaLifecycle, StorageSchemaSnapshot, StorageSchemaTable, TopologyEdgeId,
-    TopologyEdgeRecord, TopologyNodeId, TurnId, VisibilityReceipt,
+    TopologyEdgeKind, TopologyEdgeRecord, TopologyNodeId, TurnId, VisibilityReceipt,
+    VisibilityReceiptKind,
 };

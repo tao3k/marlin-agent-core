@@ -129,7 +129,10 @@ async fn terminal_storage_conflict_does_not_clear_active_turn() {
             agent_id: agent,
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:01-finish").unwrap(),
-            event_kind: "marlin.conversation.turn.finished.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.turn.finished.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:00-start").unwrap(),
             ),
@@ -174,7 +177,10 @@ async fn uncertain_write_conflict_relinquishes_authority_and_replays_typed_reaso
             agent_id: agent.clone(),
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:01-uncertain").unwrap(),
-            event_kind: "marlin.conversation.turn.uncertain.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.turn.uncertain.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:00-start").unwrap(),
             ),
@@ -243,7 +249,10 @@ async fn checkpoint_write_conflict_relinquishes_authority() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000001",
             )
             .unwrap(),
-            event_kind: "marlin.conversation.turn.checkpoint.v1".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "marlin.conversation.turn.checkpoint.v1",
+            )
+            .unwrap(),
             causality_parent_event_id: Some(
                 EventId::new("conversation:00000000000000000001:00-start").unwrap(),
             ),

@@ -17,16 +17,16 @@ mod turso_backend;
 
 pub use memory::InMemoryAgentStorage;
 pub use records::{
-    AgentId, AgentStorage, ArtifactHash, ArtifactPointerKey, ArtifactPointerRecord,
-    ArtifactPointerUpdate, ArtifactPutOutcome, ArtifactRecord, EventId, MemoryKey,
-    MemoryProposalCursor, MemoryProposalId, MemoryProposalPageRequest, MemoryProposalRecord,
-    ProjectId, SessionEventBatchWriteReceipt, SessionEventCount, SessionEventCursor,
-    SessionEventHeader, SessionEventKey, SessionEventPageRequest, SessionEventRecord,
-    SessionEventStore, SessionId, SessionPageRequest, StorageError, StorageFuture, StoragePage,
-    StoragePageLimit, StorageResult, StorageSchemaLifecycle, StorageSchemaSnapshot,
-    StorageSchemaTable, TopologyEdgeCursor, TopologyEdgeId, TopologyEdgePageRequest,
-    TopologyEdgeRecord, TopologyNodeId, TurnId, VisibilityCursor, VisibilityPageRequest,
-    VisibilityReceipt,
+    AgentId, AgentStorage, ArtifactHash, ArtifactKind, ArtifactMediaType, ArtifactPointerKey,
+    ArtifactPointerRecord, ArtifactPointerUpdate, ArtifactPutOutcome, ArtifactRecord, EventId,
+    MemoryKey, MemoryKind, MemoryProposalCursor, MemoryProposalId, MemoryProposalPageRequest,
+    MemoryProposalRecord, MemoryProposalStatus, ProjectId, SessionEventBatchWriteReceipt,
+    SessionEventCount, SessionEventCursor, SessionEventHeader, SessionEventKey, SessionEventKind,
+    SessionEventPageRequest, SessionEventRecord, SessionEventStore, SessionId, SessionPageRequest,
+    StorageError, StorageFuture, StoragePage, StoragePageLimit, StorageResult,
+    StorageSchemaLifecycle, StorageSchemaSnapshot, StorageSchemaTable, TopologyEdgeCursor,
+    TopologyEdgeId, TopologyEdgeKind, TopologyEdgePageRequest, TopologyEdgeRecord, TopologyNodeId,
+    TurnId, VisibilityCursor, VisibilityPageRequest, VisibilityReceipt, VisibilityReceiptKind,
 };
 #[cfg(feature = "turso")]
 pub use turso_backend::{
