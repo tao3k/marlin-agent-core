@@ -41,9 +41,11 @@ async fn turso_replay_rejects_an_append_between_pages() {
     let agent = AgentId::new("agent:race").unwrap();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -88,15 +90,19 @@ async fn turso_replay_rejects_an_append_between_pages() {
         done_tx.send(result).unwrap();
     });
     let mut trigger = Some(trigger_tx);
-    let result = ConversationJournal::open(storage, project, session, agent, |_| {
-        if let Some(trigger) = trigger.take() {
-            trigger.send(()).unwrap();
-            done_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-        }
-    })
+    let result = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {
+            if let Some(trigger) = trigger.take() {
+                trigger.send(()).unwrap();
+                done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+            }
+        },
+    )
     .await;
     writer.await.unwrap();
     assert!(matches!(
@@ -146,9 +152,11 @@ async fn compare_turso_replay_count_check_cost() {
             if with_check {
                 ConversationJournal::open(
                     storage.clone(),
-                    project.clone(),
-                    session.clone(),
-                    agent.clone(),
+                    marlin_agent_sessions::ConversationJournalScope::new(
+                        project.clone(),
+                        session.clone(),
+                        agent.clone(),
+                    ),
                     |_| {},
                 )
                 .await
@@ -201,9 +209,11 @@ async fn turso_session_listing_is_scoped_paginated_and_survives_reopen() {
     for name in ["b", "a", "c"] {
         let mut journal = ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            SessionId::new(name).unwrap(),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                SessionId::new(name).unwrap(),
+                agent.clone(),
+            ),
             |_| {},
         )
         .await
@@ -212,9 +222,11 @@ async fn turso_session_listing_is_scoped_paginated_and_survives_reopen() {
     }
     let mut foreign = ConversationJournal::open(
         storage.clone(),
-        ProjectId::new("other").unwrap(),
-        SessionId::new("hidden").unwrap(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            ProjectId::new("other").unwrap(),
+            SessionId::new("hidden").unwrap(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -223,9 +235,11 @@ async fn turso_session_listing_is_scoped_paginated_and_survives_reopen() {
     drop(foreign);
     let mut other_agent = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        SessionId::new("hidden-agent").unwrap(),
-        AgentId::new("agent:other").unwrap(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            SessionId::new("hidden-agent").unwrap(),
+            AgentId::new("agent:other").unwrap(),
+        ),
         |_| {},
     )
     .await
@@ -283,18 +297,22 @@ async fn conversation_turns_survive_reopen_and_stale_claims_are_rejected() {
     let storage = TursoAgentStorage::open_local(config.clone()).await.unwrap();
     let mut first = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
     .unwrap();
     let mut stale = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -331,9 +349,11 @@ async fn conversation_turns_survive_reopen_and_stale_claims_are_rejected() {
     let mut replay = Vec::new();
     let mut reopened = ConversationJournal::open(
         storage,
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |turn| replay.push(turn.clone()),
     )
     .await
@@ -362,9 +382,11 @@ async fn conversation_turns_survive_reopen_and_stale_claims_are_rejected() {
     drop(reopened);
     let storage = TursoAgentStorage::open_local(config).await.unwrap();
     let mut observed = Vec::new();
-    let mut reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        observed.push(turn.clone())
-    })
+    let mut reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| observed.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(observed.len(), 2);
@@ -406,9 +428,11 @@ async fn conversation_crash_child() {
     .unwrap();
     let mut journal = ConversationJournal::open(
         storage,
-        ProjectId::new("project:crash").unwrap(),
-        SessionId::new("session:crash").unwrap(),
-        AgentId::new("agent:crash").unwrap(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            ProjectId::new("project:crash").unwrap(),
+            SessionId::new("session:crash").unwrap(),
+            AgentId::new("agent:crash").unwrap(),
+        ),
         |_| {},
     )
     .await
@@ -474,9 +498,11 @@ async fn killed_process_leaves_unfinished_turn_without_automatic_retry() {
     let mut replay = Vec::new();
     let mut journal = ConversationJournal::open(
         storage,
-        ProjectId::new("project:crash").unwrap(),
-        SessionId::new("session:crash").unwrap(),
-        AgentId::new("agent:crash").unwrap(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            ProjectId::new("project:crash").unwrap(),
+            SessionId::new("session:crash").unwrap(),
+            AgentId::new("agent:crash").unwrap(),
+        ),
         |turn| replay.push(turn.clone()),
     )
     .await

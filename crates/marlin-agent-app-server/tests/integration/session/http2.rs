@@ -251,10 +251,7 @@ async fn gui_reconnects_with_the_journal_cursor_and_cancels_its_runtime_task() {
         let empty = client.get_session_summary(authorized(summary())).await.unwrap().into_inner();
         assert_eq!(empty.recovery_state(), SessionRecoveryState::Empty);
         assert!(empty.latest_turn.is_none() && empty.latest_event_id.is_none());
-        let mut history = ConversationJournal::open(
-            storage.clone(), project.clone(), SessionId::new(session_id).unwrap(),
-            agent.clone(), |_| {},
-        ).await.unwrap();
+        let mut history = ConversationJournal::open(storage.clone(), marlin_agent_sessions::ConversationJournalScope::new(project.clone(), SessionId::new(session_id).unwrap(), agent.clone()), |_| {}).await.unwrap();
         let earlier = history.start(ConversationTurnStart {
             endpoint: ModelEndpoint::new("openai", "gpt-fixture"), user_text: "prior-input".into(),
         }, 0).await.unwrap();
@@ -420,7 +417,7 @@ async fn gui_reconnects_with_the_journal_cursor_and_cancels_its_runtime_task() {
         assert_eq!(retry.turn, Some(turn));
         assert_eq!(gateway.calls.load(Ordering::Relaxed), 1);
 
-        let journal = ConversationJournal::open(storage, project, SessionId::new("gui-session").unwrap(), agent, |_| {}).await.unwrap();
+        let journal = ConversationJournal::open(storage, marlin_agent_sessions::ConversationJournalScope::new(project, SessionId::new("gui-session").unwrap(), agent), |_| {}).await.unwrap();
         let observed = journal.unfinished().unwrap();
         assert_eq!(observed.partial_text, [FIRST_CHECKPOINT, SECOND_CHECKPOINT].concat());
         assert!(matches!(observed.outcome, Some(ConversationTurnOutcome::Uncertain {
@@ -446,9 +443,7 @@ async fn http2_session_watch_releases_admission_under_backpressure() {
         let history_session = SessionId::new("history").unwrap();
         let live_session = SessionId::new("live").unwrap();
         let pressure_session = SessionId::new("pressure").unwrap();
-        let mut journal = ConversationJournal::open(
-            store.clone(), project.clone(), history_session.clone(), agent.clone(), |_| {},
-        ).await.unwrap();
+        let mut journal = ConversationJournal::open(store.clone(), marlin_agent_sessions::ConversationJournalScope::new(project.clone(), history_session.clone(), agent.clone()), |_| {}).await.unwrap();
         let history_turn = journal.start(ConversationTurnStart {
             endpoint: endpoint.clone(), user_text: SUBMISSION_PAYLOAD.into(),
         }, 0).await.unwrap();
@@ -469,9 +464,7 @@ async fn http2_session_watch_releases_admission_under_backpressure() {
             event_kind: "marlin.conversation.turn.started.v1".into(), causality_parent_event_id: None,
             body: vec![0; 8 * 1024 * 1024 + 1], created_at_unix_ms: 22,
         }).await.unwrap();
-        let mut pressure = ConversationJournal::open(
-            store.clone(), project.clone(), pressure_session.clone(), agent.clone(), |_| {},
-        ).await.unwrap();
+        let mut pressure = ConversationJournal::open(store.clone(), marlin_agent_sessions::ConversationJournalScope::new(project.clone(), pressure_session.clone(), agent.clone()), |_| {}).await.unwrap();
         let pressure_turn = pressure.start(ConversationTurnStart {
             endpoint: endpoint.clone(), user_text: SUBMISSION_PAYLOAD.into(),
         }, 0).await.unwrap();

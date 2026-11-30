@@ -19,7 +19,7 @@ pub use ids::{
     CONVERSATION_MAX_CHECKPOINT_SEGMENTS, ConversationJournalError, ConversationSubmissionId,
     ConversationTurnId,
 };
-pub use journal::ConversationJournal;
+pub use journal::{ConversationJournal, ConversationJournalScope};
 pub use tool_types::{
     ConversationToolCallResult, ConversationToolExecutionClaim, ConversationToolRequestKey,
     ConversationToolResultOutcome, ConversationToolResultsReceipt, ConversationToolReviewDecision,

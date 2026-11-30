@@ -20,16 +20,22 @@ async fn stale_writer_cannot_claim_same_turn_before_dispatch() {
     let (project, session, agent) = ids();
     let mut first = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
     .unwrap();
-    let mut stale = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let mut stale = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     first.start(start("first"), 1).await.unwrap();
     assert!(matches!(
         stale.start(start("second"), 2).await,
@@ -46,16 +52,22 @@ async fn simultaneous_writers_admit_exactly_one_turn() {
     let (project, session, agent) = ids();
     let mut first = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
     .unwrap();
-    let mut second = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let mut second = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     let (left, right) = tokio::join!(
         first.start(start("left"), 1),
         second.start(start("right"), 1)
@@ -74,9 +86,13 @@ async fn simultaneous_writers_admit_exactly_one_turn() {
 async fn invalid_completion_does_not_consume_the_active_turn() {
     let storage = InMemoryAgentStorage::new();
     let (project, session, agent) = ids();
-    let mut journal = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let mut journal = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     let id = journal.start(start("hello"), 1).await.unwrap();
     let invalid = ConversationTerminalObservation::Completed {
         response: ModelGatewayCompletionResponse::new("id", "model", vec![]),
@@ -96,9 +112,11 @@ async fn terminal_storage_conflict_does_not_clear_active_turn() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -139,9 +157,11 @@ async fn uncertain_write_conflict_relinquishes_authority_and_replays_typed_reaso
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -180,9 +200,11 @@ async fn uncertain_write_conflict_relinquishes_authority_and_replays_typed_reaso
         Err(ConversationJournalError::UnfinishedTurn)
     ));
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(turns.len(), 1);
@@ -201,9 +223,11 @@ async fn checkpoint_write_conflict_relinquishes_authority() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -238,9 +262,13 @@ async fn checkpoint_write_conflict_relinquishes_authority() {
         journal.finish(id, completion("local"), 4).await,
         Err(ConversationJournalError::UnownedTurn)
     ));
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(reopened.unfinished().unwrap().partial_text, "foreign");
 }
 
@@ -248,9 +276,13 @@ async fn checkpoint_write_conflict_relinquishes_authority() {
 async fn stream_open_uncertainty_and_pre_dispatch_rejection_cannot_follow_a_checkpoint() {
     let storage = InMemoryAgentStorage::new();
     let (project, session, agent) = ids();
-    let mut journal = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let mut journal = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     let id = journal.start(start("hello"), 1).await.unwrap();
     journal.checkpoint(id, "prefix", 3).await.unwrap();
     assert!(matches!(

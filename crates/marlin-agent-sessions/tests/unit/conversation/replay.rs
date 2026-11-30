@@ -17,9 +17,11 @@ async fn alternating_checkpoint_runs_are_bounded_before_write() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent,
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent,
+        ),
         |_| {},
     )
     .await
@@ -62,9 +64,11 @@ async fn replay_rejects_pre_dispatch_rejection_after_thinking() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -94,7 +98,12 @@ async fn replay_rejects_pre_dispatch_rejection_after_thinking() {
         .await
         .unwrap();
     assert!(matches!(
-        ConversationJournal::open(storage, project, session, agent, |_| {}).await,
+        ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |_| {}
+        )
+        .await,
         Err(ConversationJournalError::InvalidEvent(_))
     ));
 }
@@ -106,9 +115,11 @@ async fn thinking_and_answer_checkpoints_replay_in_recorded_order() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -139,9 +150,11 @@ async fn thinking_and_answer_checkpoints_replay_in_recorded_order() {
     let mut before = Vec::new();
     let reopened = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |turn| before.push(turn.clone()),
     )
     .await
@@ -166,9 +179,11 @@ async fn thinking_and_answer_checkpoints_replay_in_recorded_order() {
     let mut after = Vec::new();
     ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent,
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent,
+        ),
         |turn| after.push(turn.clone()),
     )
     .await
@@ -207,9 +222,11 @@ async fn concurrent_append_during_paged_replay_is_rejected_for_that_session() {
         let (project, session, agent) = ids();
         let mut writer = ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            session.clone(),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                session.clone(),
+                agent.clone(),
+            ),
             |_| {},
         )
         .await
@@ -256,13 +273,17 @@ async fn concurrent_append_during_paged_replay_is_rejected_for_that_session() {
             done_tx.send(()).unwrap();
         });
         let mut visited = 0;
-        let result = ConversationJournal::open(storage, project, session, agent, |_| {
-            if visited == 0 {
-                signal_tx.send(()).unwrap();
-                done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            }
-            visited += 1;
-        })
+        let result = ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |_| {
+                if visited == 0 {
+                    signal_tx.send(()).unwrap();
+                    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                visited += 1;
+            },
+        )
         .await;
         worker.join().unwrap();
         if same_session {
@@ -282,9 +303,11 @@ async fn checkpoints_replay_in_order_and_terminal_must_include_them() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -299,9 +322,11 @@ async fn checkpoints_replay_in_order_and_terminal_must_include_them() {
     let mut seen = Vec::new();
     let mut reopened = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |turn| seen.push(turn.clone()),
     )
     .await
@@ -316,9 +341,11 @@ async fn checkpoints_replay_in_order_and_terminal_must_include_them() {
         .await
         .unwrap();
     let mut finished = Vec::new();
-    ConversationJournal::open(storage, project, session, agent, |turn| {
-        finished.push(turn.clone())
-    })
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| finished.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(finished[0].partial_text, "中文");
@@ -334,9 +361,11 @@ async fn replay_rejects_a_checkpoint_sequence_gap() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -362,7 +391,12 @@ async fn replay_rejects_a_checkpoint_sequence_gap() {
         .await
         .unwrap();
     assert!(matches!(
-        ConversationJournal::open(storage, project, session, agent, |_| {}).await,
+        ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |_| {}
+        )
+        .await,
         Err(ConversationJournalError::InvalidEvent(_))
     ));
 }
@@ -388,9 +422,11 @@ async fn replay_crosses_pages_and_preserves_unfinished_and_failed_turns() {
         .unwrap();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -420,9 +456,11 @@ async fn replay_crosses_pages_and_preserves_unfinished_and_failed_turns() {
     let unfinished = journal.start(start("in flight"), 22).await.unwrap();
     drop(journal);
     let mut replay = Vec::new();
-    let mut reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        replay.push(turn.clone())
-    })
+    let mut reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| replay.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(replay.len(), 12);
@@ -465,9 +503,11 @@ async fn legacy_failed_and_cancelled_records_remain_readable() {
         let (project, session, agent) = ids();
         let mut journal = ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            session.clone(),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                session.clone(),
+                agent.clone(),
+            ),
             |_| {},
         )
         .await
@@ -523,9 +563,11 @@ async fn legacy_failed_and_cancelled_records_remain_readable() {
         }
         drop(journal);
         let mut turns = Vec::new();
-        let mut reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-            turns.push(turn.clone())
-        })
+        let mut reopened = ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |turn| turns.push(turn.clone()),
+        )
         .await
         .unwrap();
         assert_eq!(turns[0].outcome.as_ref(), Some(&outcome));
@@ -562,7 +604,12 @@ async fn replay_rejects_orphaned_or_corrupt_conversation_events() {
         .await
         .unwrap();
     assert!(matches!(
-        ConversationJournal::open(storage, project, session, agent, |_| {}).await,
+        ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |_| {}
+        )
+        .await,
         Err(ConversationJournalError::WrongActiveTurn)
     ));
 }

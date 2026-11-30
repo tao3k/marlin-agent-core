@@ -22,9 +22,11 @@ async fn tool_request_is_durable_and_blocks_an_unreviewed_followup() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -69,12 +71,15 @@ async fn tool_request_is_durable_and_blocks_an_unreviewed_followup() {
         Err(ConversationJournalError::ToolRequestPending)
     ));
     let mut replayed = Vec::new();
-    let mut reopened =
-        ConversationJournal::open(storage, project, session.clone(), agent, |turn| {
+    let mut reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session.clone(), agent),
+        |turn| {
             replayed.push(turn.clone());
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         &replayed[0].outcome,
         Some(ConversationTurnOutcome::ToolRequested { response })
@@ -96,9 +101,11 @@ async fn tool_execution_requires_a_matching_review_and_one_durable_claim() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -118,9 +125,11 @@ async fn tool_execution_requires_a_matching_review_and_one_durable_claim() {
     let other_session = SessionId::new("session:other").unwrap();
     let mut other = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        other_session,
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            other_session,
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -166,9 +175,11 @@ async fn tool_execution_requires_a_matching_review_and_one_durable_claim() {
     drop(journal);
     let mut reopened = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -219,9 +230,13 @@ async fn tool_execution_requires_a_matching_review_and_one_durable_claim() {
             .unwrap()
             .is_some()
     );
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(
         reopened.pending_tool_request().unwrap().status(),
         ConversationToolReviewStatus::ExecutionUncertain
@@ -234,9 +249,11 @@ async fn tool_results_require_the_live_claim_and_survive_replay() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -297,9 +314,11 @@ async fn tool_results_require_the_live_claim_and_survive_replay() {
     drop(journal);
     let reopened = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -333,9 +352,11 @@ async fn committed_tool_results_admit_a_typed_continuation_without_reexecuting()
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -438,9 +459,11 @@ async fn committed_tool_results_admit_a_typed_continuation_without_reexecuting()
     let mut turns = Vec::new();
     let reopened = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |turn| turns.push(turn.clone()),
     )
     .await
@@ -471,9 +494,11 @@ async fn rejected_tool_request_continues_without_claiming_execution() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -515,9 +540,11 @@ async fn rejected_tool_request_continues_without_claiming_execution() {
     let mut turns = Vec::new();
     let mut reopened = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |turn| turns.push(turn.clone()),
     )
     .await
@@ -545,9 +572,11 @@ async fn rejected_tool_request_continues_without_claiming_execution() {
         .unwrap();
     assert!(reopened.pending_tool_request().is_none());
     let mut recovered = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        recovered.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| recovered.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());
@@ -565,9 +594,11 @@ async fn competing_claim_write_relinquishes_local_execution_authority() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -614,9 +645,13 @@ async fn competing_claim_write_relinquishes_local_execution_authority() {
         journal.claim_tool_execution(&receipt, 5).await,
         Err(ConversationJournalError::UnownedTurn)
     ));
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(
         reopened.pending_tool_request().unwrap().status(),
         ConversationToolReviewStatus::ExecutionUncertain

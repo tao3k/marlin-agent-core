@@ -72,9 +72,13 @@ fn request() -> ModelGatewayRequest {
 }
 async fn open(storage: InMemoryAgentStorage) -> ConversationJournal<InMemoryAgentStorage> {
     let (p, s, a) = ids();
-    ConversationJournal::open(storage, p, s, a, |_| {})
-        .await
-        .unwrap()
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |_| {},
+    )
+    .await
+    .unwrap()
 }
 
 struct BatchFixture;
@@ -272,9 +276,13 @@ async fn oversized_completion_is_not_committed_and_preserves_the_prefix() {
     drop(stream);
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(turns[0].partial_text, "first-tail");
     assert!(
         matches!(turns[0].outcome, Some(ConversationTurnOutcome::Uncertain {
@@ -342,9 +350,13 @@ async fn unclassified_stream_failure_never_retires_or_redispatches_the_turn() {
     assert!(gateway.stream(request()).await.is_err());
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(turns[0].partial_text, "first-tail");
     assert!(matches!(
         turns[0].outcome,
@@ -413,9 +425,13 @@ async fn invalid_chunks_preserve_only_accepted_prefix_and_block_replay() {
         drop(stream);
         let (p, s, a) = ids();
         let mut turns = Vec::new();
-        let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-            .await
-            .unwrap();
+        let reopened = ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+            |turn| turns.push(turn.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(turns[0].partial_text, "first-tail");
         assert!(
             matches!(turns[0].outcome, Some(ConversationTurnOutcome::Uncertain { reason: ConversationUncertaintyReason::StreamInterrupted { reason } }) if reason == expected)
@@ -445,9 +461,13 @@ async fn interrupted_stream_checkpoints_the_observed_tail_and_remains_unresolved
         assert!(gateway.stream(request()).await.is_err());
         let (p, s, a) = ids();
         let mut turns = Vec::new();
-        let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-            .await
-            .unwrap();
+        let reopened = ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+            |turn| turns.push(turn.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(turns[0].partial_text, "first-tail");
         assert!(
             matches!(turns[0].outcome, Some(ConversationTurnOutcome::Uncertain { reason: ConversationUncertaintyReason::StreamInterrupted { reason } }) if reason == expected)
@@ -632,9 +652,13 @@ async fn admission_precedes_gateway_and_completion_precedes_delivery() {
     ));
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         turns[0].outcome,
         Some(ConversationTurnOutcome::Completed { .. })
@@ -698,9 +722,13 @@ async fn mismatched_completion_is_recorded_as_uncertain() {
     assert!(stream.next().await.unwrap().is_err());
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(turns[0].partial_text, "hello");
     assert!(reopened.unfinished().is_some());
     assert!(matches!(

@@ -43,6 +43,24 @@ pub(super) async fn write_with_authority<E>(
     Ok(())
 }
 
+/// Scope identifying which project, session, and agent journal to open.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConversationJournalScope {
+    pub project: ProjectId,
+    pub session: SessionId,
+    pub agent: AgentId,
+}
+
+impl ConversationJournalScope {
+    pub fn new(project: ProjectId, session: SessionId, agent: AgentId) -> Self {
+        Self {
+            project,
+            session,
+            agent,
+        }
+    }
+}
+
 /// Single-client journal over a shared runtime storage backend.
 ///
 /// A started-event key is claimed before dispatch; concurrent stale writers
@@ -78,12 +96,10 @@ impl<S: SessionEventStore> ConversationJournal<S> {
     /// append-only count check rejects a scan if committed events change.
     pub async fn open(
         storage: S,
-        project: ProjectId,
-        session: SessionId,
-        agent: AgentId,
+        scope: ConversationJournalScope,
         mut visit: impl FnMut(&ConversationTurn),
     ) -> Result<Self, ConversationJournalError> {
-        Self::open_controlled(storage, project, session, agent, |turn| {
+        Self::open_controlled(storage, scope, |turn| {
             visit(turn);
             true
         })
@@ -94,39 +110,33 @@ impl<S: SessionEventStore> ConversationJournal<S> {
     /// stops the scan and returns no journal; prior visits are provisional.
     pub async fn open_controlled(
         storage: S,
-        project: ProjectId,
-        session: SessionId,
-        agent: AgentId,
+        scope: ConversationJournalScope,
         visit: impl FnMut(&ConversationTurn) -> bool,
     ) -> Result<Self, ConversationJournalError> {
-        Self::replay(storage, project, session, agent, None, visit).await
+        Self::replay(storage, scope, None, visit).await
     }
 
     /// Replay for admission with a byte limit on each storage page.
     pub async fn open_controlled_bounded(
         storage: S,
-        project: ProjectId,
-        session: SessionId,
-        agent: AgentId,
+        scope: ConversationJournalScope,
         body_budget: std::num::NonZeroU32,
         visit: impl FnMut(&ConversationTurn) -> bool,
     ) -> Result<Self, ConversationJournalError> {
-        Self::replay(storage, project, session, agent, Some(body_budget), visit).await
+        Self::replay(storage, scope, Some(body_budget), visit).await
     }
 
     async fn replay(
         storage: S,
-        project: ProjectId,
-        session: SessionId,
-        agent: AgentId,
+        scope: ConversationJournalScope,
         body_budget: Option<std::num::NonZeroU32>,
         mut visit: impl FnMut(&ConversationTurn) -> bool,
     ) -> Result<Self, ConversationJournalError> {
         let mut journal = Self {
             storage,
-            project,
-            session,
-            agent,
+            project: scope.project,
+            session: scope.session,
+            agent: scope.agent,
             next: 1,
             active: None,
             deferred_tool_turn: None,

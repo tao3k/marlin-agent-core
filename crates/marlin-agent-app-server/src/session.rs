@@ -545,9 +545,11 @@ async fn admit<S: SessionEventStore + Clone + 'static>(
         let mut history_error = None;
         let replay = ConversationJournal::open_controlled_bounded(
             owner.storage.clone(),
-            owner.project.clone(),
-            owner.session.clone(),
-            owner.agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                owner.project.clone(),
+                owner.session.clone(),
+                owner.agent.clone(),
+            ),
             ADMISSION_PAGE_BODY_BUDGET,
             |turn| {
                 if matches!(

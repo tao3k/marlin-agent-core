@@ -311,9 +311,11 @@ pub(crate) async fn load_history_window_with_limits<S: SessionEventStore>(
     limits: ReplayLimits,
 ) -> Result<(ConversationJournal<S>, HistoryWindow), ReplayError> {
     let mut projection = HistoryProjection::new(before, limits.turns, limits.bytes);
-    let journal = ConversationJournal::open_controlled(storage, project, session, agent, |turn| {
-        projection.push(turn)
-    })
+    let journal = ConversationJournal::open_controlled(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| projection.push(turn),
+    )
     .await
     .map_err(ReplayError::Journal)?;
     Ok((journal, projection.finish()))
@@ -355,9 +357,11 @@ pub(crate) async fn load_session_with_limits<S: SessionEventStore>(
     limits: ReplayLimits,
 ) -> Result<(ConversationJournal<S>, Vec<ReplayTurn>), ReplayError> {
     let mut projection = ReplayProjection::new(limits.turns, limits.bytes);
-    let result = ConversationJournal::open_controlled(storage, project, session, agent, |turn| {
-        projection.push(turn)
-    })
+    let result = ConversationJournal::open_controlled(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| projection.push(turn),
+    )
     .await;
     match result {
         Ok(journal) => Ok((journal, projection.turns)),

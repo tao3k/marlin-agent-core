@@ -159,9 +159,13 @@ async fn unoffered_tool_call_never_becomes_a_reviewable_request() {
     ));
     let (project, session, agent) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone());
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| {
+            turns.push(turn.clone());
+        },
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());
@@ -185,9 +189,13 @@ async fn tool_definition_without_runtime_handler_is_not_dispatched() {
     ));
     let (project, session, agent) = ids();
     let mut replayed = 0;
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| replayed += 1)
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| replayed += 1,
+    )
+    .await
+    .unwrap();
     assert_eq!(replayed, 0);
     assert!(reopened.pending_tool_request().is_none());
 }
@@ -235,9 +243,13 @@ async fn review_handle_commits_handler_result_after_one_durable_claim() {
             .is_err()
     );
     let (project, session, agent) = ids();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(
         reopened.pending_tool_request().unwrap().status(),
         ConversationToolReviewStatus::ResultsCommitted
@@ -290,9 +302,11 @@ async fn committed_results_continue_the_provider_with_exact_correlated_messages(
     assert!(gateway.stream(continuation).await.is_err());
     let (project, session, agent) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());
@@ -349,9 +363,11 @@ async fn review_handle_rejection_continues_without_a_claim_or_result() {
     assert!(answer.next().await.is_none());
     let (project, session, agent) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());

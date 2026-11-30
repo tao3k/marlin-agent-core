@@ -158,9 +158,11 @@ fn scheme_bash_review_continues(approve: bool) {
         let mut turns = Vec::new();
         let journal = ConversationJournal::open(
             storage,
-            ProjectId::new("project:tool").unwrap(),
-            SessionId::new("session:tool").unwrap(),
-            AgentId::new("agent:tool").unwrap(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                ProjectId::new("project:tool").unwrap(),
+                SessionId::new("session:tool").unwrap(),
+                AgentId::new("agent:tool").unwrap(),
+            ),
             |turn| turns.push(turn.clone()),
         )
         .await

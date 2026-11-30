@@ -223,9 +223,11 @@ fn interleaved_thinking_stays_ordered_and_blocks_unverified_followup() {
             let journal = runtime
                 .block_on(marlin_agent_sessions::ConversationJournal::open(
                     storage.clone(),
-                    project.clone(),
-                    session.clone(),
-                    agent.clone(),
+                    marlin_agent_sessions::ConversationJournalScope::new(
+                        project.clone(),
+                        session.clone(),
+                        agent.clone(),
+                    ),
                     |_| {},
                 ))
                 .unwrap();
@@ -271,9 +273,11 @@ fn interleaved_thinking_stays_ordered_and_blocks_unverified_followup() {
             runtime
                 .block_on(marlin_agent_sessions::ConversationJournal::open(
                     storage.clone(),
-                    project.clone(),
-                    session.clone(),
-                    agent.clone(),
+                    marlin_agent_sessions::ConversationJournalScope::new(
+                        project.clone(),
+                        session.clone(),
+                        agent.clone(),
+                    ),
                     |turn| turns.push(turn.clone()),
                 ))
                 .unwrap();
@@ -765,9 +769,11 @@ fn legacy_failure_blocks_submission_without_losing_draft() {
     let id = runtime.block_on(async {
         let mut journal = marlin_agent_sessions::ConversationJournal::open(
             marlin_agent_storage::InMemoryAgentStorage::new(),
-            marlin_agent_storage::ProjectId::new("project:legacy").unwrap(),
-            marlin_agent_storage::SessionId::new("session:legacy").unwrap(),
-            marlin_agent_storage::AgentId::new("agent:legacy").unwrap(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                marlin_agent_storage::ProjectId::new("project:legacy").unwrap(),
+                marlin_agent_storage::SessionId::new("session:legacy").unwrap(),
+                marlin_agent_storage::AgentId::new("agent:legacy").unwrap(),
+            ),
             |_| {},
         )
         .await
