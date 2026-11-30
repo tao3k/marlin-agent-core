@@ -23,6 +23,13 @@ use crate::shared_scope::{
     SharedContextGovernanceLedger, SharedContextScope,
 };
 
+/// Mismatched `TaskActorId` values observed between cursor and capsule or proposal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskActorMismatchDetail {
+    pub cursor_task_id: String,
+    pub capsule_task_id: String,
+}
+
 /// Fail-closed rejection when mediating a governed Org commit or Two-Zone prompt
 /// against a Session-free `TaskActor`'s governance envelope.
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
@@ -37,11 +44,12 @@ pub enum GovernedContextBridgeError {
     #[error("blocker-active Scoped Detour halts Org trunk mutation for {task_id}")]
     BlockerDetourBlocksOrgCommit { task_id: String },
     /// Actor cursor and governed context capsule refer to different `TaskActorId`s.
-    #[error("task actor mismatch: cursor={cursor_task_id}, capsule={capsule_task_id}")]
-    TaskActorMismatch {
-        cursor_task_id: String,
-        capsule_task_id: String,
-    },
+    #[error(
+        "task actor mismatch: cursor={}, capsule={}",
+        .0.cursor_task_id,
+        .0.capsule_task_id
+    )]
+    TaskActorMismatch(TaskActorMismatchDetail),
     /// Underlying `OrgGovernanceLedger` error.
     #[error("org governance error: {0}")]
     OrgGovernance(#[from] OrgGovernanceError),
@@ -60,6 +68,15 @@ pub enum GovernedContextBridgeError {
     /// Prompt dynamic tail must be non-empty.
     #[error("two-zone prompt dynamic tail must be non-empty")]
     EmptyDynamicTail,
+}
+
+/// Request envelope mediating an `OrgGovernanceLedger::commit_subtree` call through
+/// Session-free `TaskActor` and Scoped Detour governance invariants.
+pub struct GovernedOrgSubtreeCommitRequest<'a> {
+    pub proposal: SubtreeCommitProposal,
+    pub cursor: &'a TaskActorCursor,
+    pub detour_state: &'a DetourState,
+    pub current_context: &'a AdmittedGovernedContext,
 }
 
 /// Receipt emitted after mediating a `SubtreeCommitProposal` against both
@@ -86,22 +103,44 @@ pub fn compute_kv_prefix_digest(frozen_prefix: &str) -> KvPrefixDigest {
 /// monotonically and refreshing `kv_prefix_digest` upon accepted commit.
 pub fn commit_governed_org_subtree<V: SubtreeSemanticVerifier>(
     ledger: &mut OrgGovernanceLedger<V>,
-    proposal: SubtreeCommitProposal,
-    cursor: &TaskActorCursor,
-    detour_state: &DetourState,
-    current_context: &AdmittedGovernedContext,
+    request: GovernedOrgSubtreeCommitRequest<'_>,
 ) -> Result<GovernedOrgCommitReceipt, GovernedContextBridgeError> {
-    if cursor.task_id != current_context.capsule().task_id {
-        return Err(GovernedContextBridgeError::TaskActorMismatch {
-            cursor_task_id: cursor.task_id.as_str().to_owned(),
-            capsule_task_id: current_context.capsule().task_id.as_str().to_owned(),
+    validate_governed_commit_request(&request)?;
+    let source_id = request.proposal.source_id.clone();
+    let org_receipt = ledger.commit_subtree(request.proposal)?;
+    if !org_receipt.accepted {
+        return Ok(GovernedOrgCommitReceipt {
+            org_receipt,
+            next_context: None,
         });
     }
-    if proposal.task_id.as_str() != cursor.task_id.as_str() {
-        return Err(GovernedContextBridgeError::TaskActorMismatch {
-            cursor_task_id: cursor.task_id.as_str().to_owned(),
-            capsule_task_id: proposal.task_id.as_str().to_owned(),
-        });
+    let next_context =
+        advance_governed_context(ledger, &source_id, &org_receipt, request.current_context)?;
+    Ok(GovernedOrgCommitReceipt {
+        org_receipt,
+        next_context: Some(next_context),
+    })
+}
+
+fn validate_governed_commit_request(
+    request: &GovernedOrgSubtreeCommitRequest<'_>,
+) -> Result<(), GovernedContextBridgeError> {
+    let cursor = request.cursor;
+    if cursor.task_id != request.current_context.capsule().task_id {
+        return Err(GovernedContextBridgeError::TaskActorMismatch(
+            TaskActorMismatchDetail {
+                cursor_task_id: cursor.task_id.as_str().to_owned(),
+                capsule_task_id: request.current_context.capsule().task_id.as_str().to_owned(),
+            },
+        ));
+    }
+    if request.proposal.task_id.as_str() != cursor.task_id.as_str() {
+        return Err(GovernedContextBridgeError::TaskActorMismatch(
+            TaskActorMismatchDetail {
+                cursor_task_id: cursor.task_id.as_str().to_owned(),
+                capsule_task_id: request.proposal.task_id.as_str().to_owned(),
+            },
+        ));
     }
     if cursor.scope_mode == TaskActorScopeMode::Detached {
         return Err(
@@ -115,23 +154,22 @@ pub fn commit_governed_org_subtree<V: SubtreeSemanticVerifier>(
             task_id: cursor.task_id.as_str().to_owned(),
         });
     }
-    if detour_state.is_blocker_active() {
+    if request.detour_state.is_blocker_active() {
         return Err(GovernedContextBridgeError::BlockerDetourBlocksOrgCommit {
             task_id: cursor.task_id.as_str().to_owned(),
         });
     }
+    Ok(())
+}
 
-    let source_id = proposal.source_id.clone();
-    let org_receipt = ledger.commit_subtree(proposal)?;
-    if !org_receipt.accepted {
-        return Ok(GovernedOrgCommitReceipt {
-            org_receipt,
-            next_context: None,
-        });
-    }
-
+fn advance_governed_context<V: SubtreeSemanticVerifier>(
+    ledger: &OrgGovernanceLedger<V>,
+    source_id: &crate::governance::GovernedSourceId,
+    org_receipt: &SubtreeCommitReceipt,
+    current_context: &AdmittedGovernedContext,
+) -> Result<AdmittedGovernedContext, GovernedContextBridgeError> {
     let committed_source = ledger
-        .snapshot(&source_id)
+        .snapshot(source_id)
         .map_or("", |snap| snap.source.as_str());
     let next_digest = compute_kv_prefix_digest(&format!(
         "source={}:gen={}:body={}",
@@ -144,11 +182,7 @@ pub fn commit_governed_org_subtree<V: SubtreeSemanticVerifier>(
         ..current_context.capsule().clone()
     };
     next_capsule.context_cut = next_capsule.context_cut.saturating_add(1);
-    let next_context = admit_governed_context_capsule(next_capsule)?;
-    Ok(GovernedOrgCommitReceipt {
-        org_receipt,
-        next_context: Some(next_context),
-    })
+    Ok(admit_governed_context_capsule(next_capsule)?)
 }
 
 /// Two-Zone KV-Prefix prompt envelope assembled from `ai-agentic-context`:
@@ -236,6 +270,18 @@ pub fn assemble_two_zone_gateway_messages(
     Ok(messages)
 }
 
+/// Request envelope combining Two-Zone KV-Prefix assembly with 5-Scope Shared Context Governance.
+pub struct ScopedTwoZoneGatewayMessagesRequest<'a> {
+    pub envelope: &'a TwoZonePromptEnvelope,
+    pub admitted: &'a AdmittedGovernedContext,
+    pub history: &'a [ModelGatewayMessage],
+    pub shared_ledger: &'a SharedContextGovernanceLedger,
+    pub actor: &'a ContextPrincipal,
+    pub target_scope: SharedContextScope,
+    pub candidate_entry_ids: &'a [ContextEntryId],
+    pub channel_handle: Option<&'a ContextAccessHandle>,
+}
+
 /// Receipt produced when assembling Two-Zone KV-Prefix gateway messages under
 /// 5-Scope Shared Context Governance anti-exfiltration filtering.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -252,23 +298,16 @@ pub struct ScopedTwoZoneGatewayMessagesReceipt {
 /// - Appends ONLY admitted shared context content into Zone-2 dynamic tail (preserving Zone-1
 ///   KV-Prefix immutability and cache hits) and surfaces multi-party taint provenance.
 pub fn assemble_scoped_two_zone_gateway_messages(
-    envelope: &TwoZonePromptEnvelope,
-    admitted: &AdmittedGovernedContext,
-    history: &[ModelGatewayMessage],
-    shared_ledger: &SharedContextGovernanceLedger,
-    actor: &ContextPrincipal,
-    target_scope: SharedContextScope,
-    candidate_entry_ids: &[ContextEntryId],
-    channel_handle: Option<&ContextAccessHandle>,
+    request: ScopedTwoZoneGatewayMessagesRequest<'_>,
 ) -> Result<ScopedTwoZoneGatewayMessagesReceipt, GovernedContextBridgeError> {
-    let bundle_receipt = shared_ledger.assemble_prompt_bundle(
-        actor,
-        target_scope,
-        candidate_entry_ids,
-        channel_handle,
+    let bundle_receipt = request.shared_ledger.assemble_prompt_bundle(
+        request.actor,
+        request.target_scope,
+        request.candidate_entry_ids,
+        request.channel_handle,
     );
 
-    let mut scoped_tail = envelope.dynamic_tail.clone();
+    let mut scoped_tail = request.envelope.dynamic_tail.clone();
     if !bundle_receipt.included_entry_ids.is_empty() {
         scoped_tail.push_str(&format!(
             "\n\n[shared-context scope={:?} tainted={} included={} redacted={}]",
@@ -278,7 +317,11 @@ pub fn assemble_scoped_two_zone_gateway_messages(
             bundle_receipt.redacted_entry_ids.len()
         ));
         for id in &bundle_receipt.included_entry_ids {
-            if let Ok(read_receipt) = shared_ledger.read_entry(actor, id, channel_handle) {
+            if let Ok(read_receipt) =
+                request
+                    .shared_ledger
+                    .read_entry(request.actor, id, request.channel_handle)
+            {
                 scoped_tail.push_str(&format!(
                     "\n- [{}] {}",
                     read_receipt.entry_id.as_str(),
@@ -289,12 +332,13 @@ pub fn assemble_scoped_two_zone_gateway_messages(
     }
 
     let scoped_envelope = TwoZonePromptEnvelope {
-        frozen_prefix: envelope.frozen_prefix.clone(),
-        kv_prefix_digest: envelope.kv_prefix_digest.clone(),
-        disclosure_depth: envelope.disclosure_depth,
+        frozen_prefix: request.envelope.frozen_prefix.clone(),
+        kv_prefix_digest: request.envelope.kv_prefix_digest.clone(),
+        disclosure_depth: request.envelope.disclosure_depth,
         dynamic_tail: scoped_tail,
     };
-    let messages = assemble_two_zone_gateway_messages(&scoped_envelope, admitted, history)?;
+    let messages =
+        assemble_two_zone_gateway_messages(&scoped_envelope, request.admitted, request.history)?;
     Ok(ScopedTwoZoneGatewayMessagesReceipt {
         messages,
         bundle_receipt,

@@ -13,6 +13,7 @@ use super::{
     CONTEXT_BATCH_MAX_ROWS, ContextScopeBatch, ContextScopeDigest, scope::SCOPE_DIGEST_BYTES,
 };
 
+/// Errors raised while calling or decoding the Lab Scheme Context admission bridge.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ContextBridgeError {
     #[error("Context VM call failed: {0}")]

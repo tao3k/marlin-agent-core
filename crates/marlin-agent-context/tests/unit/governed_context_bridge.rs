@@ -12,8 +12,10 @@ use marlin_agent_context::governance::{
     OrgGovernanceLedger, RegionLeaseReceipt, SubtreeCommitProposal, SubtreeSemanticVerifier,
 };
 use marlin_agent_context::governed_bridge::{
-    GovernedContextBridgeError, TwoZonePromptEnvelope, assemble_scoped_two_zone_gateway_messages,
-    assemble_two_zone_gateway_messages, commit_governed_org_subtree, compute_kv_prefix_digest,
+    GovernedContextBridgeError, GovernedOrgSubtreeCommitRequest,
+    ScopedTwoZoneGatewayMessagesRequest, TwoZonePromptEnvelope,
+    assemble_scoped_two_zone_gateway_messages, assemble_two_zone_gateway_messages,
+    commit_governed_org_subtree, compute_kv_prefix_digest,
 };
 use marlin_agent_context::shared_scope::{
     ContextChannelId, ContextEntryId, ContextHandleId, ContextPrincipal, ContextPrincipalId,
@@ -154,10 +156,12 @@ fn org_governance_ledger_and_governed_context_capsule_enforce_detour_and_two_zon
     };
     let blocked = commit_governed_org_subtree(
         &mut ledger,
-        make_proposal("nonce-blocked"),
-        &cursor,
-        &blocker,
-        &admitted,
+        GovernedOrgSubtreeCommitRequest {
+            proposal: make_proposal("nonce-blocked"),
+            cursor: &cursor,
+            detour_state: &blocker,
+            current_context: &admitted,
+        },
     );
     assert_eq!(
         blocked,
@@ -169,10 +173,12 @@ fn org_governance_ledger_and_governed_context_capsule_enforce_detour_and_two_zon
     // 2. Mainline commit succeeds, advances context_cut 1 -> 2, and updates kv_prefix_digest!
     let committed = commit_governed_org_subtree(
         &mut ledger,
-        make_proposal("nonce-ok-1"),
-        &cursor,
-        &DetourState::Mainline,
-        &admitted,
+        GovernedOrgSubtreeCommitRequest {
+            proposal: make_proposal("nonce-ok-1"),
+            cursor: &cursor,
+            detour_state: &DetourState::Mainline,
+            current_context: &admitted,
+        },
     )
     .unwrap();
     assert!(committed.org_receipt.accepted);
@@ -271,16 +277,16 @@ fn org_governance_ledger_and_governed_context_capsule_enforce_detour_and_two_zon
         )
         .unwrap();
 
-    let scoped = assemble_scoped_two_zone_gateway_messages(
-        &env_ok,
-        &admitted,
-        &[],
-        &shared_ledger,
-        &alice,
-        SharedContextScope::Channel,
-        &[priv_id.clone(), chan_id.clone()],
-        Some(&handle),
-    )
+    let scoped = assemble_scoped_two_zone_gateway_messages(ScopedTwoZoneGatewayMessagesRequest {
+        envelope: &env_ok,
+        admitted: &admitted,
+        history: &[],
+        shared_ledger: &shared_ledger,
+        actor: &alice,
+        target_scope: SharedContextScope::Channel,
+        candidate_entry_ids: &[priv_id.clone(), chan_id.clone()],
+        channel_handle: Some(&handle),
+    })
     .unwrap();
     assert_eq!(scoped.bundle_receipt.included_entry_ids, vec![chan_id]);
     assert_eq!(scoped.bundle_receipt.redacted_entry_ids, vec![priv_id]);

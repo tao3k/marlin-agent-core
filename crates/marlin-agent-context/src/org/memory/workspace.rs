@@ -98,14 +98,17 @@ impl MemoryOrgWorkspace {
         projected_nodes: impl IntoIterator<Item = OrgNode>,
         facts: RenderedContractFacts,
     ) -> WorkspaceResult<Vec<OrgNodeId>> {
-        let mut ids = Vec::new();
-        {
+        let ids = {
             let mut nodes = self.nodes.write();
-            for node in projected_nodes {
-                ids.push(node.id.clone());
-                nodes.insert(node.id.clone(), node);
-            }
-        }
+            projected_nodes
+                .into_iter()
+                .map(|node| {
+                    let id = node.id.clone();
+                    nodes.insert(id.clone(), node);
+                    id
+                })
+                .collect()
+        };
         contracts::merge_contract_facts(&mut self.contract_facts.write(), facts);
         Ok(ids)
     }

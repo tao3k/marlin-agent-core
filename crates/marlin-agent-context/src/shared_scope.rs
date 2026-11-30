@@ -254,6 +254,7 @@ pub enum ContextScopeRejection {
     LockPoisoned,
 }
 
+/// Receipt recording a validated promotion of a context entry to a wider scope.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContextScopePromotionReceipt {
     pub entry_id: ContextEntryId,
@@ -263,6 +264,7 @@ pub struct ContextScopePromotionReceipt {
     pub approved_by: ContextPrincipalId,
 }
 
+/// Receipt proving an authorized read of one shared context entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContextReadReceipt {
     pub entry_id: ContextEntryId,
@@ -273,6 +275,7 @@ pub struct ContextReadReceipt {
     pub content: String,
 }
 
+/// Receipt authorizing an agent tool invocation sourced from a shared context channel.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContextToolGateReceipt {
     pub channel_id: ContextChannelId,
@@ -282,6 +285,7 @@ pub struct ContextToolGateReceipt {
     pub tool_calls_in_channel: u64,
 }
 
+/// Receipt detailing included entries, redacted entries, and taint provenance of a prompt bundle.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GovernedPromptBundleReceipt {
     pub target_scope: SharedContextScope,
@@ -570,82 +574,8 @@ impl SharedContextGovernanceLedger {
             });
         }
 
-        let effective_id = actor.effective_owner_id();
-        let mut verified_epoch = None;
-        let mut channel_tainted = false;
-
-        match entry.scope {
-            SharedContextScope::Private => {
-                if effective_id != &entry.owner_id {
-                    return Err(ContextScopeRejection::PrivateScopeDenied {
-                        entry_id: entry_id.clone(),
-                        actor_id: effective_id.clone(),
-                    });
-                }
-            }
-            SharedContextScope::DirectMessage => {
-                if effective_id != &entry.owner_id && !entry.dm_participants.contains(effective_id)
-                {
-                    return Err(ContextScopeRejection::DirectMessageParticipantDenied {
-                        entry_id: entry_id.clone(),
-                        actor_id: effective_id.clone(),
-                    });
-                }
-            }
-            SharedContextScope::Channel => {
-                let channel_id = entry.channel_id.as_ref().ok_or_else(|| {
-                    ContextScopeRejection::ChannelHandleRequired(entry_id.clone())
-                })?;
-                let channel = self
-                    .channels
-                    .get(channel_id)
-                    .ok_or_else(|| ContextScopeRejection::ChannelNotFound(channel_id.clone()))?;
-                channel_tainted = channel.tainted;
-
-                let access_handle = handle.ok_or_else(|| {
-                    ContextScopeRejection::ChannelHandleRequired(entry_id.clone())
-                })?;
-                if &access_handle.tenant_id != actor.tenant_id()
-                    || &access_handle.principal_id != effective_id
-                    || &access_handle.channel_id != channel_id
-                {
-                    return Err(ContextScopeRejection::HandleBindingMismatch);
-                }
-                if !channel.members.contains(effective_id) {
-                    return Err(ContextScopeRejection::NotChannelMember {
-                        channel_id: channel_id.clone(),
-                        principal_id: effective_id.clone(),
-                    });
-                }
-                if access_handle.acl_epoch != channel.acl_epoch {
-                    return Err(ContextScopeRejection::StaleHandleEpoch {
-                        handle_epoch: access_handle.acl_epoch,
-                        current_epoch: channel.acl_epoch,
-                    });
-                }
-                verified_epoch = Some(channel.acl_epoch);
-            }
-            SharedContextScope::Workspace => {
-                // Same-tenant check already passed above.
-                if let Some(channel_id) = &entry.channel_id
-                    && let Some(channel) = self.channels.get(channel_id)
-                {
-                    channel_tainted = channel.tainted;
-                }
-            }
-            SharedContextScope::External => {
-                if entry.sensitivity == ContextSensitivity::Confidential && !entry.declassified {
-                    return Err(ContextScopeRejection::DeclassificationRequired(
-                        entry_id.clone(),
-                    ));
-                }
-                if let Some(channel_id) = &entry.channel_id
-                    && let Some(channel) = self.channels.get(channel_id)
-                {
-                    channel_tainted = channel.tainted;
-                }
-            }
-        }
+        let (verified_epoch, channel_tainted) =
+            self.authorize_entry_scope(actor, entry_id, entry, handle)?;
 
         Ok(ContextReadReceipt {
             entry_id: entry.entry_id.clone(),
@@ -655,6 +585,96 @@ impl SharedContextGovernanceLedger {
             tainted: entry.tainted || channel_tainted,
             content: entry.content.clone(),
         })
+    }
+
+    fn authorize_entry_scope(
+        &self,
+        actor: &ContextPrincipal,
+        entry_id: &ContextEntryId,
+        entry: &SharedContextEntry,
+        handle: Option<&ContextAccessHandle>,
+    ) -> Result<(Option<ContextAclEpoch>, bool), ContextScopeRejection> {
+        let effective_id = actor.effective_owner_id();
+        match entry.scope {
+            SharedContextScope::Private => {
+                if effective_id != &entry.owner_id {
+                    return Err(ContextScopeRejection::PrivateScopeDenied {
+                        entry_id: entry_id.clone(),
+                        actor_id: effective_id.clone(),
+                    });
+                }
+                Ok((None, false))
+            }
+            SharedContextScope::DirectMessage => {
+                if effective_id != &entry.owner_id && !entry.dm_participants.contains(effective_id)
+                {
+                    return Err(ContextScopeRejection::DirectMessageParticipantDenied {
+                        entry_id: entry_id.clone(),
+                        actor_id: effective_id.clone(),
+                    });
+                }
+                Ok((None, false))
+            }
+            SharedContextScope::Channel => {
+                self.authorize_channel_entry(actor, effective_id, entry_id, entry, handle)
+            }
+            SharedContextScope::Workspace => Ok((None, self.entry_channel_tainted(entry))),
+            SharedContextScope::External => {
+                if entry.sensitivity == ContextSensitivity::Confidential && !entry.declassified {
+                    return Err(ContextScopeRejection::DeclassificationRequired(
+                        entry_id.clone(),
+                    ));
+                }
+                Ok((None, self.entry_channel_tainted(entry)))
+            }
+        }
+    }
+
+    fn authorize_channel_entry(
+        &self,
+        actor: &ContextPrincipal,
+        effective_id: &ContextPrincipalId,
+        entry_id: &ContextEntryId,
+        entry: &SharedContextEntry,
+        handle: Option<&ContextAccessHandle>,
+    ) -> Result<(Option<ContextAclEpoch>, bool), ContextScopeRejection> {
+        let channel_id = entry
+            .channel_id
+            .as_ref()
+            .ok_or_else(|| ContextScopeRejection::ChannelHandleRequired(entry_id.clone()))?;
+        let channel = self
+            .channels
+            .get(channel_id)
+            .ok_or_else(|| ContextScopeRejection::ChannelNotFound(channel_id.clone()))?;
+        let access_handle =
+            handle.ok_or_else(|| ContextScopeRejection::ChannelHandleRequired(entry_id.clone()))?;
+        if &access_handle.tenant_id != actor.tenant_id()
+            || &access_handle.principal_id != effective_id
+            || &access_handle.channel_id != channel_id
+        {
+            return Err(ContextScopeRejection::HandleBindingMismatch);
+        }
+        if !channel.members.contains(effective_id) {
+            return Err(ContextScopeRejection::NotChannelMember {
+                channel_id: channel_id.clone(),
+                principal_id: effective_id.clone(),
+            });
+        }
+        if access_handle.acl_epoch != channel.acl_epoch {
+            return Err(ContextScopeRejection::StaleHandleEpoch {
+                handle_epoch: access_handle.acl_epoch,
+                current_epoch: channel.acl_epoch,
+            });
+        }
+        Ok((Some(channel.acl_epoch), channel.tainted))
+    }
+
+    fn entry_channel_tainted(&self, entry: &SharedContextEntry) -> bool {
+        entry
+            .channel_id
+            .as_ref()
+            .and_then(|channel_id| self.channels.get(channel_id))
+            .is_some_and(|channel| channel.tainted)
     }
 
     /// Gates an agent tool invocation sourced from a shared context channel.
@@ -704,28 +724,24 @@ impl SharedContextGovernanceLedger {
         candidate_entry_ids: &[ContextEntryId],
         handle: Option<&ContextAccessHandle>,
     ) -> GovernedPromptBundleReceipt {
-        let mut included_entry_ids = Vec::new();
-        let mut redacted_entry_ids = Vec::new();
-        let mut tainted = false;
-
-        for entry_id in candidate_entry_ids {
-            match self.read_entry(actor, entry_id, handle) {
-                Ok(receipt) if receipt.scope >= target_scope => {
-                    tainted |= receipt.tainted;
-                    included_entry_ids.push(receipt.entry_id);
-                }
-                _ => {
-                    redacted_entry_ids.push(entry_id.clone());
-                }
-            }
-        }
-
-        GovernedPromptBundleReceipt {
+        let initial = GovernedPromptBundleReceipt {
             target_scope,
-            included_entry_ids,
-            redacted_entry_ids,
-            tainted,
-        }
+            included_entry_ids: Vec::new(),
+            redacted_entry_ids: Vec::new(),
+            tainted: false,
+        };
+        candidate_entry_ids
+            .iter()
+            .fold(initial, |mut receipt, entry_id| {
+                match self.read_entry(actor, entry_id, handle) {
+                    Ok(read) if read.scope >= target_scope => {
+                        receipt.tainted |= read.tainted;
+                        receipt.included_entry_ids.push(read.entry_id);
+                    }
+                    _ => receipt.redacted_entry_ids.push(entry_id.clone()),
+                }
+                receipt
+            })
     }
 
     /// Strict fail-closed check verifying that an entry may legally flow into `target_scope`.

@@ -287,6 +287,7 @@ pub struct SubtreeCommitReceipt {
     pub rebased: bool,
 }
 
+/// Structural validation and capacity errors returned by `OrgGovernanceLedger`.
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
 pub enum OrgGovernanceError {
     #[error("invalid {0}")]
@@ -490,76 +491,95 @@ impl<V: SubtreeSemanticVerifier> OrgGovernanceLedger<V> {
         &mut self,
         proposal: SubtreeCommitProposal,
     ) -> Result<SubtreeCommitReceipt, OrgGovernanceError> {
-        let reject = |reason: GovernanceRejectionReason| SubtreeCommitReceipt {
-            accepted: false,
-            rejection: Some(reason),
-            source_id: proposal.source_id.clone(),
-            committed_generation: None,
-            target_property_id: proposal.target_property_id.clone(),
-            agent_id: proposal.agent_id.clone(),
-            before_subtree_digest: proposal.expected_subtree_digest.clone(),
-            after_subtree_digest: None,
-            rebased: false,
-        };
-
         if proposal.replacement_body.len() > MAX_GOVERNED_REPLACEMENT_BYTES {
             return Err(OrgGovernanceError::ReplacementTooLarge {
                 limit: MAX_GOVERNED_REPLACEMENT_BYTES,
             });
         }
         if self.consumed_nonces.contains(&proposal.nonce) {
-            return Ok(reject(GovernanceRejectionReason::NonceAlreadyConsumed));
+            return Ok(rejected_commit_receipt(
+                &proposal,
+                GovernanceRejectionReason::NonceAlreadyConsumed,
+            ));
         }
         if self.consumed_nonces.len() >= MAX_RETAINED_NONCES {
             return Err(OrgGovernanceError::NonceCapacityExhausted);
         }
-
-        let Some(lease) = self.leases.get(&proposal.lease_id) else {
-            return Ok(reject(GovernanceRejectionReason::LeaseNotFoundOrMismatch));
+        let validated = match self.validate_subtree_commit(&proposal) {
+            Ok(validated) => validated,
+            Err(reason) => return Ok(rejected_commit_receipt(&proposal, reason)),
         };
+        self.apply_validated_subtree_commit(proposal, validated)
+    }
+
+    fn validate_subtree_commit(
+        &self,
+        proposal: &SubtreeCommitProposal,
+    ) -> Result<ValidatedSubtreeCommit, GovernanceRejectionReason> {
+        let lease = self
+            .leases
+            .get(&proposal.lease_id)
+            .ok_or(GovernanceRejectionReason::LeaseNotFoundOrMismatch)?;
         if lease.source_id != proposal.source_id
             || lease.target_property_id != proposal.target_property_id
             || lease.agent_id != proposal.agent_id
             || lease.task_id != proposal.task_id
             || lease.session_id != proposal.session_id
         {
-            return Ok(reject(GovernanceRejectionReason::LeaseNotFoundOrMismatch));
+            return Err(GovernanceRejectionReason::LeaseNotFoundOrMismatch);
         }
         if lease.expected_subtree_digest != proposal.expected_subtree_digest {
-            return Ok(reject(GovernanceRejectionReason::SubtreeDigestMismatch));
+            return Err(GovernanceRejectionReason::SubtreeDigestMismatch);
         }
-
-        let Some(snapshot) = self.sources.get(&proposal.source_id) else {
-            return Ok(reject(GovernanceRejectionReason::UnknownSource));
-        };
+        let snapshot = self
+            .sources
+            .get(&proposal.source_id)
+            .ok_or(GovernanceRejectionReason::UnknownSource)?;
         if snapshot.generation < proposal.base_generation {
-            return Ok(reject(GovernanceRejectionReason::GenerationRollback));
+            return Err(GovernanceRejectionReason::GenerationRollback);
         }
-        let Some(anchor) = snapshot.anchors.get(&proposal.target_property_id) else {
-            return Ok(reject(GovernanceRejectionReason::UnknownAnchor));
-        };
+        let anchor = snapshot
+            .anchors
+            .get(&proposal.target_property_id)
+            .ok_or(GovernanceRejectionReason::UnknownAnchor)?;
         if !anchor.is_write_eligible_for(&proposal.agent_id, &proposal.task_id) {
-            return Ok(reject(
-                GovernanceRejectionReason::WriteIneligibleForAgentOrTask,
-            ));
+            return Err(GovernanceRejectionReason::WriteIneligibleForAgentOrTask);
         }
         // Subtree-level CAS: unaffected by earlier commits to disjoint sections!
         if anchor.subtree_digest != proposal.expected_subtree_digest {
-            return Ok(reject(GovernanceRejectionReason::SubtreeDigestMismatch));
+            return Err(GovernanceRejectionReason::SubtreeDigestMismatch);
         }
-
         let span = anchor.span;
         let header = &snapshot.source[span.container_start..span.drawer_end];
-        let Some(safe_body) = self
+        let safe_body = self
             .verifier
             .normalize_and_check_body(header, &proposal.replacement_body)
-        else {
-            return Ok(reject(GovernanceRejectionReason::HeaderOrStructuralEscape));
-        };
+            .ok_or(GovernanceRejectionReason::HeaderOrStructuralEscape)?;
+        let after_digest =
+            self.verifier
+                .compute_subtree_digest(&proposal.target_property_id, header, &safe_body);
+        Ok(ValidatedSubtreeCommit {
+            span,
+            safe_body,
+            before_digest: anchor.subtree_digest.clone(),
+            after_digest,
+            rebased: snapshot.generation > proposal.base_generation,
+        })
+    }
 
+    fn apply_validated_subtree_commit(
+        &mut self,
+        proposal: SubtreeCommitProposal,
+        validated: ValidatedSubtreeCommit,
+    ) -> Result<SubtreeCommitReceipt, OrgGovernanceError> {
+        let snapshot = self
+            .sources
+            .get(&proposal.source_id)
+            .expect("validated snapshot exists");
+        let span = validated.span;
         let next_gen = snapshot.generation.next()?;
         let old_body_len = span.body_end - span.drawer_end;
-        let new_body_len = safe_body.len();
+        let new_body_len = validated.safe_body.len();
         let byte_delta = (new_body_len as isize) - (old_body_len as isize);
 
         let mut next_source = String::with_capacity(
@@ -570,74 +590,18 @@ impl<V: SubtreeSemanticVerifier> OrgGovernanceLedger<V> {
                 .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?,
         );
         next_source.push_str(&snapshot.source[..span.drawer_end]);
-        next_source.push_str(&safe_body);
+        next_source.push_str(&validated.safe_body);
         next_source.push_str(&snapshot.source[span.body_end..]);
 
-        let after_digest =
-            self.verifier
-                .compute_subtree_digest(&proposal.target_property_id, header, &safe_body);
-        let rebased = snapshot.generation > proposal.base_generation;
-        let before_digest = anchor.subtree_digest.clone();
-
-        // Advance snapshot and rebase all anchor spans deterministically in O(anchors).
-        let mut next_anchors = HashMap::with_capacity(snapshot.anchors.len());
-        for (prop_id, mut desc) in snapshot.anchors.clone() {
-            if prop_id == proposal.target_property_id {
-                let next_body_end = span
-                    .drawer_end
-                    .checked_add(new_body_len)
-                    .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?;
-                let next_container_end = span
-                    .container_end
-                    .checked_add_signed(byte_delta)
-                    .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?;
-                desc.span = GovernedSectionSpan::new(
-                    span.container_start,
-                    span.drawer_end,
-                    next_body_end,
-                    next_container_end,
-                )?;
-                desc.subtree_digest = after_digest.clone();
-            } else if desc.span.container_start >= span.container_end {
-                // Strictly downstream sibling section: shift all coordinates by `byte_delta`.
-                desc.span = desc.span.shifted_by(byte_delta)?;
-            } else if desc.span.container_start <= span.container_start
-                && desc.span.container_end >= span.container_end
-            {
-                // Enclosing ancestor container: shift `container_end` (and `body_end` when enclosing).
-                let next_body_end = if desc.span.body_end >= span.container_end {
-                    desc.span
-                        .body_end
-                        .checked_add_signed(byte_delta)
-                        .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?
-                } else {
-                    desc.span.body_end
-                };
-                let next_container_end = desc
-                    .span
-                    .container_end
-                    .checked_add_signed(byte_delta)
-                    .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?;
-                desc.span = GovernedSectionSpan::new(
-                    desc.span.container_start,
-                    desc.span.drawer_end,
-                    next_body_end,
-                    next_container_end,
-                )?;
-            }
-            next_anchors.insert(prop_id, desc);
-        }
-
-        // Pre-compute all active lease rebases before mutating ledger state (atomic commit).
-        let mut rebased_leases = Vec::new();
-        for (id, active) in &self.leases {
-            if id != &proposal.lease_id
-                && active.source_id == proposal.source_id
-                && active.span.container_start >= span.container_end
-            {
-                rebased_leases.push((id.clone(), active.span.shifted_by(byte_delta)?));
-            }
-        }
+        let next_anchors = rebase_snapshot_anchors(
+            &snapshot.anchors,
+            &proposal.target_property_id,
+            span,
+            new_body_len,
+            byte_delta,
+            &validated.after_digest,
+        )?;
+        let rebased_leases = self.compute_rebased_leases(&proposal, span, byte_delta)?;
 
         self.leases.remove(&proposal.lease_id);
         for (id, new_span) in rebased_leases {
@@ -663,9 +627,110 @@ impl<V: SubtreeSemanticVerifier> OrgGovernanceLedger<V> {
             committed_generation: Some(next_gen),
             target_property_id: proposal.target_property_id,
             agent_id: proposal.agent_id,
-            before_subtree_digest: before_digest,
-            after_subtree_digest: Some(after_digest),
-            rebased,
+            before_subtree_digest: validated.before_digest,
+            after_subtree_digest: Some(validated.after_digest),
+            rebased: validated.rebased,
         })
     }
+
+    fn compute_rebased_leases(
+        &self,
+        proposal: &SubtreeCommitProposal,
+        span: GovernedSectionSpan,
+        byte_delta: isize,
+    ) -> Result<Vec<(GovernedLeaseId, GovernedSectionSpan)>, OrgGovernanceError> {
+        let mut rebased_leases = Vec::new();
+        for (id, active) in &self.leases {
+            if id != &proposal.lease_id
+                && active.source_id == proposal.source_id
+                && active.span.container_start >= span.container_end
+            {
+                rebased_leases.push((id.clone(), active.span.shifted_by(byte_delta)?));
+            }
+        }
+        Ok(rebased_leases)
+    }
+}
+
+struct ValidatedSubtreeCommit {
+    span: GovernedSectionSpan,
+    safe_body: String,
+    before_digest: GovernedSubtreeDigest,
+    after_digest: GovernedSubtreeDigest,
+    rebased: bool,
+}
+
+fn rejected_commit_receipt(
+    proposal: &SubtreeCommitProposal,
+    reason: GovernanceRejectionReason,
+) -> SubtreeCommitReceipt {
+    SubtreeCommitReceipt {
+        accepted: false,
+        rejection: Some(reason),
+        source_id: proposal.source_id.clone(),
+        committed_generation: None,
+        target_property_id: proposal.target_property_id.clone(),
+        agent_id: proposal.agent_id.clone(),
+        before_subtree_digest: proposal.expected_subtree_digest.clone(),
+        after_subtree_digest: None,
+        rebased: false,
+    }
+}
+
+fn rebase_snapshot_anchors(
+    anchors: &HashMap<GovernedAnchorPropertyId, GovernedAnchorDescriptor>,
+    target_property_id: &GovernedAnchorPropertyId,
+    span: GovernedSectionSpan,
+    new_body_len: usize,
+    byte_delta: isize,
+    after_digest: &GovernedSubtreeDigest,
+) -> Result<HashMap<GovernedAnchorPropertyId, GovernedAnchorDescriptor>, OrgGovernanceError> {
+    let mut next_anchors = HashMap::with_capacity(anchors.len());
+    for (prop_id, mut desc) in anchors.clone() {
+        if prop_id == *target_property_id {
+            let next_body_end = span
+                .drawer_end
+                .checked_add(new_body_len)
+                .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?;
+            let next_container_end = span
+                .container_end
+                .checked_add_signed(byte_delta)
+                .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?;
+            desc.span = GovernedSectionSpan::new(
+                span.container_start,
+                span.drawer_end,
+                next_body_end,
+                next_container_end,
+            )?;
+            desc.subtree_digest = after_digest.clone();
+        } else if desc.span.container_start >= span.container_end {
+            // Strictly downstream sibling section: shift all coordinates by `byte_delta`.
+            desc.span = desc.span.shifted_by(byte_delta)?;
+        } else if desc.span.container_start <= span.container_start
+            && desc.span.container_end >= span.container_end
+        {
+            // Enclosing ancestor container: shift `container_end` (and `body_end` when enclosing).
+            let next_body_end = if desc.span.body_end >= span.container_end {
+                desc.span
+                    .body_end
+                    .checked_add_signed(byte_delta)
+                    .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?
+            } else {
+                desc.span.body_end
+            };
+            let next_container_end = desc
+                .span
+                .container_end
+                .checked_add_signed(byte_delta)
+                .ok_or(OrgGovernanceError::Utf8BoundaryMismatch)?;
+            desc.span = GovernedSectionSpan::new(
+                desc.span.container_start,
+                desc.span.drawer_end,
+                next_body_end,
+                next_container_end,
+            )?;
+        }
+        next_anchors.insert(prop_id, desc);
+    }
+    Ok(next_anchors)
 }

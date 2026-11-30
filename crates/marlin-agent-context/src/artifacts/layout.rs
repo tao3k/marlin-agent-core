@@ -44,7 +44,10 @@ impl WorkspaceArtifacts {
         let response = exchange(&request)?;
         let decoded = RawWorkspaceLayout::decode(response)?;
         self.ensure_layout_directories(&decoded.search_dir)?;
+        Ok(self.build_artifact_layout(decoded))
+    }
 
+    fn build_artifact_layout(&self, decoded: RawWorkspaceLayout) -> WorkspaceArtifactLayout {
         let root = self.root().to_path_buf();
         let session_db_path = root.join(&decoded.session_db);
         let context_db_path = root.join(&decoded.context_db);
@@ -53,7 +56,7 @@ impl WorkspaceArtifacts {
         ledger_os.push(&decoded.process_ledger_suffix);
         let process_ledger_path = PathBuf::from(ledger_os);
 
-        Ok(WorkspaceArtifactLayout {
+        WorkspaceArtifactLayout {
             root,
             session_db_path,
             context_db_path,
@@ -63,7 +66,7 @@ impl WorkspaceArtifacts {
             session: decoded.session,
             agent: decoded.agent,
             development: self.is_development_mode(),
-        })
+        }
     }
 
     fn ensure_layout_directories(&self, search_dir: &str) -> io::Result<()> {

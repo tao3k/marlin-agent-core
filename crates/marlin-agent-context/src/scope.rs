@@ -36,9 +36,11 @@ context_id!(ContextSourceCutId);
 context_id!(ContextTaskId);
 context_id!(ContextDestinationId);
 
+/// Monotonic epoch identifying one context scope revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextScopeEpoch(pub u64);
 
+/// Ordinal index of a conversation turn inside a context admission row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextTurnIndex(pub u64);
 
@@ -58,6 +60,7 @@ pub struct ContextSessionTurn<'a> {
     pub turn: ContextTurnIndex,
 }
 
+/// Single actor/task/destination admission entry within a `ContextScopeBatch`.
 pub struct ContextScopeRow<'a> {
     pub actor: &'a ProjectRuntimeAgentId,
     pub task: &'a ContextTaskId,
@@ -75,6 +78,7 @@ impl ContextScopeDigest {
     }
 }
 
+/// Validation failure returned when qualifying a `ContextScopeBatch` before VM entry.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContextAdmissionError {
     #[error("Context batch requires between 1 and {CONTEXT_BATCH_MAX_ROWS} rows")]
@@ -124,23 +128,10 @@ impl<'a> ContextScopeBatch<'a> {
         if rows.is_empty() || rows.len() > CONTEXT_BATCH_MAX_ROWS {
             return Err(ContextAdmissionError::RowCount);
         }
-        let mut bytes = 0;
-        for value in key
-            .text()
+        key.text()
             .into_iter()
             .chain(rows.iter().flat_map(ContextScopeRow::text))
-        {
-            if value.is_empty()
-                || value.len() > 4 * 256
-                || (value.len() > 256 && value.chars().nth(256).is_some())
-            {
-                return Err(ContextAdmissionError::InvalidIdentifier);
-            }
-            bytes += value.len();
-            if bytes > CONTEXT_BATCH_MAX_TEXT_BYTES {
-                return Err(ContextAdmissionError::TextBudget);
-            }
-        }
+            .try_fold(0usize, accumulate_admitted_text_bytes)?;
         Ok(Self { key, rows })
     }
 
@@ -160,4 +151,21 @@ impl<'a> ContextScopeBatch<'a> {
             .map(str::len)
             .sum()
     }
+}
+
+fn accumulate_admitted_text_bytes(
+    bytes: usize,
+    value: &str,
+) -> Result<usize, ContextAdmissionError> {
+    if value.is_empty()
+        || value.len() > 4 * 256
+        || (value.len() > 256 && value.chars().nth(256).is_some())
+    {
+        return Err(ContextAdmissionError::InvalidIdentifier);
+    }
+    let next = bytes + value.len();
+    if next > CONTEXT_BATCH_MAX_TEXT_BYTES {
+        return Err(ContextAdmissionError::TextBudget);
+    }
+    Ok(next)
 }

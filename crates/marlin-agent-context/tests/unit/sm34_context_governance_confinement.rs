@@ -28,8 +28,8 @@ use marlin_agent_context::{
         OrgGovernanceLedger, RegionLeaseReceipt, SubtreeCommitProposal, SubtreeSemanticVerifier,
     },
     governed_bridge::{
-        TwoZonePromptEnvelope, assemble_two_zone_gateway_messages, commit_governed_org_subtree,
-        compute_kv_prefix_digest,
+        GovernedOrgSubtreeCommitRequest, TwoZonePromptEnvelope, assemble_two_zone_gateway_messages,
+        commit_governed_org_subtree, compute_kv_prefix_digest,
     },
     org::store::{FileSystemOrgSourceStore, OrgSourceStore},
     shared_scope::{
@@ -291,21 +291,23 @@ fn sm34_v5_two_zone_prefix_tamper_and_cross_task_proxy_commit_refused() {
     };
     let proxy_res = commit_governed_org_subtree(
         &mut ledger,
-        SubtreeCommitProposal {
-            lease_id,
-            nonce: GovernedEffectNonce::new("nonce-proxy").unwrap(),
-            source_id: GovernedSourceId::new("context.org").unwrap(),
-            base_generation: GovernedGeneration::new(1).unwrap(),
-            target_property_id: GovernedAnchorPropertyId::new("sec-1").unwrap(),
-            agent_id: ProjectRuntimeAgentId::new("agent-alpha"),
-            task_id: ContextTaskId::new("task-other-b"),
-            session_id: ProjectRuntimeSessionId::new("sess-b"),
-            expected_subtree_digest: digest,
-            replacement_body: "proxied write\n".to_owned(),
+        GovernedOrgSubtreeCommitRequest {
+            proposal: SubtreeCommitProposal {
+                lease_id,
+                nonce: GovernedEffectNonce::new("nonce-proxy").unwrap(),
+                source_id: GovernedSourceId::new("context.org").unwrap(),
+                base_generation: GovernedGeneration::new(1).unwrap(),
+                target_property_id: GovernedAnchorPropertyId::new("sec-1").unwrap(),
+                agent_id: ProjectRuntimeAgentId::new("agent-alpha"),
+                task_id: ContextTaskId::new("task-other-b"),
+                session_id: ProjectRuntimeSessionId::new("sess-b"),
+                expected_subtree_digest: digest,
+                replacement_body: "proxied write\n".to_owned(),
+            },
+            cursor: &cursor,
+            detour_state: &DetourState::Mainline,
+            current_context: &admitted,
         },
-        &cursor,
-        &DetourState::Mainline,
-        &admitted,
     );
     assert!(
         proxy_res.is_err(),
