@@ -457,6 +457,7 @@ pub(crate) fn provider_tool_calls(
         ));
     }
     let mut result = Vec::with_capacity(calls.len());
+    let mut seen_ids = std::collections::HashSet::with_capacity(calls.len());
     for call in calls {
         let id = ModelToolCallId::new(call.id)
             .map_err(|error| ModelGatewayError::Completion(error.into()))?;
@@ -467,10 +468,7 @@ pub(crate) fn provider_tool_calls(
                 "model tool arguments must be an object".into(),
             ));
         };
-        if result
-            .iter()
-            .any(|previous: &ModelToolCall| previous.id == id)
-        {
+        if !seen_ids.insert(id.clone()) {
             return Err(ModelGatewayError::Completion(
                 "duplicate provider tool call ID".into(),
             ));

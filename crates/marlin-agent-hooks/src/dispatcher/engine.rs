@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Hook dispatch execution engine, policy evaluation, and dynamic action application.
+
 use std::sync::Arc;
 
 use marlin_agent_protocol::{
