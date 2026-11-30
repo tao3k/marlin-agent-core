@@ -2,103 +2,28 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-//! Typed turn identities, recorded observations, and outcome validation.
+//! Typed turn state, recorded observations, and outcome validation.
 
-use std::{error::Error, fmt};
+use std::fmt;
 
 use marlin_agent_protocol::{
     ModelEndpoint, ModelGatewayCompletionResponse, ModelGatewayMessage, ModelGatewayMessageRole,
     ModelStreamInterruption, ModelToolCall,
 };
-use marlin_agent_storage::{EventId, SessionId, StorageError, TurnId};
+use marlin_agent_storage::{SessionEventRecord, SessionId};
 use serde::{Deserialize, Serialize};
 
-use super::tool_review::{
-    ConversationToolRequestKey, ConversationToolResultsReceipt, ConversationToolReviewReceipt,
-    ConversationToolReviewStatus,
+use super::{
+    ids::{
+        CONVERSATION_MAX_CHECKPOINT_SEGMENTS, ConversationJournalError, ConversationTurnId,
+        MAX_RESULT_TEXT_BYTES, MAX_RESULTS_BODY_BYTES,
+    },
+    tool_types::{
+        ConversationToolRequestKey, ConversationToolResultOutcome, ConversationToolResultsReceipt,
+        ConversationToolReviewDecision, ConversationToolReviewReceipt,
+        ConversationToolReviewStatus,
+    },
 };
-
-pub(super) const TURN_PREFIX: &str = "conversation:";
-
-/// Maximum contiguous channel runs in one recorded turn.
-pub const CONVERSATION_MAX_CHECKPOINT_SEGMENTS: usize = 4096;
-
-/// Ordinal in a single conversation, encoded as a fixed-width storage key.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct ConversationTurnId(pub(super) u64);
-
-/// Client-generated identity of one submission, scoped to a project and Session.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub struct ConversationSubmissionId(String);
-
-impl ConversationSubmissionId {
-    pub fn new(value: String) -> Option<Self> {
-        (!value.is_empty()
-            && value.len() <= 128
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
-        .then_some(Self(value))
-    }
-
-    pub(super) fn record_turn(&self) -> Result<TurnId, StorageError> {
-        TurnId::new(format!("conversation-submission:{}", self.0))
-    }
-}
-
-impl ConversationTurnId {
-    /// Returns the numeric ordinal, starting at one.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-
-    pub fn from_ordinal(value: std::num::NonZeroU64) -> Self {
-        Self(value.get())
-    }
-
-    pub(super) fn storage_id(self) -> Result<TurnId, StorageError> {
-        TurnId::new(format!("{TURN_PREFIX}{:020}", self.0))
-    }
-
-    pub(super) fn from_storage_id(id: &TurnId) -> Option<Self> {
-        let value = id.as_str().strip_prefix(TURN_PREFIX)?;
-        if value.len() != 20 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        value.parse().ok().map(Self::from_ordinal)
-    }
-
-    pub(super) fn start_event_id(self) -> Result<EventId, StorageError> {
-        EventId::new(format!("{TURN_PREFIX}{:020}:00-start", self.0))
-    }
-
-    pub(super) fn finish_event_id(self) -> Result<EventId, StorageError> {
-        EventId::new(format!("{TURN_PREFIX}{:020}:01-finish", self.0))
-    }
-
-    pub(super) fn review_event_id(self) -> Result<EventId, StorageError> {
-        EventId::new(format!("{TURN_PREFIX}{:020}:02-tool-review", self.0))
-    }
-
-    pub(super) fn claim_event_id(self) -> Result<EventId, StorageError> {
-        EventId::new(format!("{TURN_PREFIX}{:020}:03-tool-claim", self.0))
-    }
-
-    pub(super) fn tool_results_event_id(self) -> Result<EventId, StorageError> {
-        EventId::new(format!("{TURN_PREFIX}{:020}:04-tool-results", self.0))
-    }
-
-    pub(super) fn uncertain_event_id(self) -> Result<EventId, StorageError> {
-        EventId::new(format!("{TURN_PREFIX}{:020}:01-uncertain", self.0))
-    }
-
-    pub(super) fn checkpoint_event_id(self, sequence: u64) -> Result<EventId, StorageError> {
-        EventId::new(format!(
-            "{TURN_PREFIX}{:020}:00-start:chunk:{sequence:020}",
-            self.0
-        ))
-    }
-}
 
 /// A user request admitted before model dispatch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,6 +40,7 @@ pub struct ConversationToolContinuationStart {
     pub source: ConversationToolRequestKey,
 }
 
+/// Origin that initiated a recorded conversation turn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConversationTurnSource {
     User(ConversationTurnStart),
@@ -170,6 +96,64 @@ impl ConversationPendingToolRequest {
 
     pub fn assistant(&self) -> &ModelGatewayMessage {
         &self.assistant
+    }
+
+    /// Snapshot the committed request identity without copying tool arguments.
+    pub fn key(&self) -> ConversationToolRequestKey {
+        ConversationToolRequestKey {
+            session: self.session.clone(),
+            turn: self.turn,
+            call_ids: self.calls.iter().map(|call| call.id.clone()).collect(),
+        }
+    }
+
+    pub fn status(&self) -> ConversationToolReviewStatus {
+        self.status
+    }
+
+    pub fn review_receipt(&self) -> Option<&ConversationToolReviewReceipt> {
+        self.review_receipt.as_ref()
+    }
+
+    pub fn results_receipt(&self) -> Option<&ConversationToolResultsReceipt> {
+        self.results_receipt.as_ref()
+    }
+
+    pub fn continuation_messages(&self) -> Option<Vec<ModelGatewayMessage>> {
+        match self.status {
+            ConversationToolReviewStatus::Rejected => self
+                .review_receipt
+                .as_ref()
+                .and_then(ConversationToolReviewReceipt::denial_messages),
+            ConversationToolReviewStatus::ResultsCommitted => self
+                .results_receipt
+                .as_ref()
+                .map(ConversationToolResultsReceipt::gateway_messages),
+            _ => None,
+        }
+    }
+
+    pub(super) fn validate_results(
+        &self,
+        receipt: &ConversationToolResultsReceipt,
+    ) -> Result<(), ConversationJournalError> {
+        if self.key() != receipt.key || self.calls.len() != receipt.results.len() {
+            return Err(ConversationJournalError::InvalidEvent(
+                "tool results do not match the claimed batch".into(),
+            ));
+        }
+        for (call, result) in self.calls.iter().zip(&receipt.results) {
+            let text = match &result.outcome {
+                ConversationToolResultOutcome::Completed(text)
+                | ConversationToolResultOutcome::Failed(text) => text,
+            };
+            if call.id != result.id || text.len() > MAX_RESULT_TEXT_BYTES {
+                return Err(ConversationJournalError::InvalidEvent(
+                    "invalid tool result identity or size".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -239,12 +223,14 @@ pub struct ConversationTurn {
     pub checkpoint_spans: Vec<ConversationCheckpointSpan>,
 }
 
+/// Stream output channel represented by a checkpoint delta.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConversationCheckpointChannel {
     Text,
     Thinking,
 }
 
+/// Contiguous byte range within a turn's accumulated channel prefix.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConversationCheckpointSpan {
     pub channel: ConversationCheckpointChannel,
@@ -409,60 +395,86 @@ pub(super) fn pending_tool_request_from_outcome(
     })
 }
 
-/// Storage, validation, or state-transition failure for a conversation journal.
-#[derive(Debug)]
-pub enum ConversationJournalError {
-    Storage(StorageError),
-    Encoding(serde_json::Error),
-    InvalidEvent(String),
-    UnfinishedTurn,
-    /// Historical terminal record lacks evidence that remote work retired.
-    LegacyOutcomeUnresolved,
-    ToolRequestPending,
-    StaleTurn,
-    SubmissionConflict,
-    UnownedTurn,
-    WrongActiveTurn,
-    OrdinalExhausted,
-    ReplayStopped,
-    ReplayInconsistent,
+pub(super) fn replay_tool_review(
+    pending: Option<&mut ConversationPendingToolRequest>,
+    event: &SessionEventRecord,
+    id: ConversationTurnId,
+) -> Result<(), ConversationJournalError> {
+    if event.causality_parent_event_id != Some(id.finish_event_id()?) {
+        return Err(ConversationJournalError::InvalidEvent(
+            "invalid tool review parent".into(),
+        ));
+    }
+    let receipt: ConversationToolReviewReceipt = serde_json::from_slice(&event.body)?;
+    let pending = pending.ok_or_else(|| {
+        ConversationJournalError::InvalidEvent("tool review without a request".into())
+    })?;
+    if pending.status != ConversationToolReviewStatus::AwaitingReview
+        || pending.key() != receipt.key
+        || pending.turn != id
+    {
+        return Err(ConversationJournalError::InvalidEvent(
+            "stale or duplicate tool review".into(),
+        ));
+    }
+    pending.status = match receipt.decision {
+        ConversationToolReviewDecision::ApproveOnce => ConversationToolReviewStatus::Approved,
+        ConversationToolReviewDecision::Reject => ConversationToolReviewStatus::Rejected,
+    };
+    pending.review_receipt = Some(receipt);
+    Ok(())
 }
 
-impl From<StorageError> for ConversationJournalError {
-    fn from(value: StorageError) -> Self {
-        Self::Storage(value)
+pub(super) fn replay_tool_claim(
+    pending: Option<&mut ConversationPendingToolRequest>,
+    event: &SessionEventRecord,
+    id: ConversationTurnId,
+) -> Result<(), ConversationJournalError> {
+    if event.causality_parent_event_id != Some(id.review_event_id()?) {
+        return Err(ConversationJournalError::InvalidEvent(
+            "invalid tool claim parent".into(),
+        ));
     }
-}
-impl From<serde_json::Error> for ConversationJournalError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Encoding(value)
+    let receipt: ConversationToolReviewReceipt = serde_json::from_slice(&event.body)?;
+    let pending = pending.ok_or_else(|| {
+        ConversationJournalError::InvalidEvent("tool claim without a request".into())
+    })?;
+    if pending.turn != id
+        || pending.status != ConversationToolReviewStatus::Approved
+        || pending.review_receipt.as_ref() != Some(&receipt)
+        || receipt.decision != ConversationToolReviewDecision::ApproveOnce
+    {
+        return Err(ConversationJournalError::InvalidEvent(
+            "stale or duplicate tool execution claim".into(),
+        ));
     }
+    pending.status = ConversationToolReviewStatus::ExecutionUncertain;
+    Ok(())
 }
-impl fmt::Display for ConversationJournalError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Storage(error) => write!(f, "conversation storage: {error}"),
-            Self::Encoding(error) => write!(f, "conversation encoding: {error}"),
-            Self::InvalidEvent(error) => write!(f, "invalid conversation event: {error}"),
-            Self::UnfinishedTurn => f.write_str("conversation has an unfinished turn"),
-            Self::LegacyOutcomeUnresolved => {
-                f.write_str("historical failure or cancellation has no remote retirement evidence")
-            }
-            Self::ToolRequestPending => f.write_str("conversation has a pending tool request"),
-            Self::StaleTurn => f.write_str("Session turn cursor is stale"),
-            Self::SubmissionConflict => {
-                f.write_str("submission ID was already used with different input")
-            }
-            Self::UnownedTurn => {
-                f.write_str("replayed unfinished turn is owned by an unknown process")
-            }
-            Self::WrongActiveTurn => f.write_str("conversation turn is not active"),
-            Self::OrdinalExhausted => f.write_str("conversation ordinal exhausted"),
-            Self::ReplayStopped => f.write_str("conversation replay stopped by visitor"),
-            Self::ReplayInconsistent => f.write_str(
-                "session events changed or were incomplete during replay; reopen the session",
-            ),
-        }
+
+pub(super) fn replay_tool_results(
+    pending: Option<&mut ConversationPendingToolRequest>,
+    event: &SessionEventRecord,
+    id: ConversationTurnId,
+) -> Result<(), ConversationJournalError> {
+    if event.causality_parent_event_id != Some(id.claim_event_id()?)
+        || event.body.len() > MAX_RESULTS_BODY_BYTES
+    {
+        return Err(ConversationJournalError::InvalidEvent(
+            "invalid tool result record".into(),
+        ));
     }
+    let receipt: ConversationToolResultsReceipt = serde_json::from_slice(&event.body)?;
+    let pending = pending.ok_or_else(|| {
+        ConversationJournalError::InvalidEvent("tool results without a request".into())
+    })?;
+    if pending.turn != id || pending.status != ConversationToolReviewStatus::ExecutionUncertain {
+        return Err(ConversationJournalError::InvalidEvent(
+            "stale or duplicate tool results".into(),
+        ));
+    }
+    pending.validate_results(&receipt)?;
+    pending.status = ConversationToolReviewStatus::ResultsCommitted;
+    pending.results_receipt = Some(receipt);
+    Ok(())
 }
-impl Error for ConversationJournalError {}

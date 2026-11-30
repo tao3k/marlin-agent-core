@@ -13,26 +13,21 @@ use marlin_agent_storage::{
 
 use super::{
     events::{self, ConversationEvent},
-    tool_review::ConversationToolReviewStatus,
+    ids::{
+        CHECKPOINT_KIND, ConversationJournalError, ConversationSubmissionId, ConversationTurnId,
+        END_KIND, MAX_CHECKPOINT_BYTES, START_KIND, SUBMISSION_KIND, THINKING_CHECKPOINT_KIND,
+        TOOL_CONTINUATION_START_KIND, TURN_PREFIX, UNCERTAIN_KIND,
+    },
+    tool_types::ConversationToolReviewStatus,
     turn::{
-        ConversationCheckpointChannel, ConversationJournalError, ConversationPendingToolRequest,
-        ConversationSubmissionId, ConversationTerminalObservation,
-        ConversationToolContinuationStart, ConversationTurn, ConversationTurnId,
+        ConversationCheckpointChannel, ConversationPendingToolRequest,
+        ConversationTerminalObservation, ConversationToolContinuationStart, ConversationTurn,
         ConversationTurnOutcome, ConversationTurnSource, ConversationTurnStart,
-        ConversationUncertaintyReason, TURN_PREFIX, pending_tool_request_from_outcome,
-        validate_checkpoint_prefix, validate_outcome,
+        ConversationUncertaintyReason, pending_tool_request_from_outcome, replay_tool_claim,
+        replay_tool_results, replay_tool_review, validate_checkpoint_prefix, validate_outcome,
     },
 };
 
-pub(super) const START_KIND: &str = "marlin.conversation.turn.started.v1";
-pub(super) const TOOL_CONTINUATION_START_KIND: &str =
-    "marlin.conversation.turn.tool-continuation.v1";
-pub(super) const END_KIND: &str = "marlin.conversation.turn.finished.v1";
-pub(super) const CHECKPOINT_KIND: &str = "marlin.conversation.turn.checkpoint.v1";
-pub(super) const THINKING_CHECKPOINT_KIND: &str = "marlin.conversation.turn.thinking-checkpoint.v1";
-pub(super) const UNCERTAIN_KIND: &str = "marlin.conversation.turn.uncertain.v1";
-pub(super) const SUBMISSION_KIND: &str = "marlin.conversation.submission.v1";
-pub(super) const MAX_CHECKPOINT_BYTES: usize = 128 * 1024;
 const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(test)]
 #[path = "../../tests/unit/authority_write.rs"]
@@ -478,9 +473,34 @@ impl<S: SessionEventStore> ConversationJournal<S> {
         observation: ConversationTerminalObservation,
         created_at_unix_ms: i64,
     ) -> Result<(), ConversationJournalError> {
-        if self.active.as_ref().map(|turn| turn.id) != Some(id) {
-            return Err(ConversationJournalError::WrongActiveTurn);
-        }
+        let outcome = self.prepare_finish_outcome(id, observation)?;
+        let event = self.record(
+            id,
+            id.finish_event_id()?,
+            END_KIND,
+            Some(id.start_event_id()?),
+            serde_json::to_vec(&outcome)?,
+            created_at_unix_ms,
+        )?;
+        write_with_authority(
+            &mut self.owns_active,
+            self.storage.append_session_event(event),
+        )
+        .await?;
+        self.apply_finished_outcome(id, outcome);
+        Ok(())
+    }
+
+    fn prepare_finish_outcome(
+        &self,
+        id: ConversationTurnId,
+        observation: ConversationTerminalObservation,
+    ) -> Result<ConversationTurnOutcome, ConversationJournalError> {
+        let active = self
+            .active
+            .as_ref()
+            .filter(|turn| turn.id == id)
+            .ok_or(ConversationJournalError::WrongActiveTurn)?;
         if !self.owns_active {
             return Err(ConversationJournalError::UnownedTurn);
         }
@@ -501,27 +521,15 @@ impl<S: SessionEventStore> ConversationJournal<S> {
             }
         };
         validate_outcome(&outcome)?;
-        validate_checkpoint_prefix(
-            &self
-                .active
-                .as_ref()
-                .expect("active turn checked above")
-                .partial_text,
-            &outcome,
-        )?;
-        let event = self.record(
-            id,
-            id.finish_event_id()?,
-            END_KIND,
-            Some(id.start_event_id()?),
-            serde_json::to_vec(&outcome)?,
-            created_at_unix_ms,
-        )?;
-        write_with_authority(
-            &mut self.owns_active,
-            self.storage.append_session_event(event),
-        )
-        .await?;
+        validate_checkpoint_prefix(&active.partial_text, &outcome)?;
+        Ok(outcome)
+    }
+
+    fn apply_finished_outcome(
+        &mut self,
+        id: ConversationTurnId,
+        outcome: ConversationTurnOutcome,
+    ) {
         let active = self.active.take().expect("active turn checked above");
         let pending_tool_request =
             pending_tool_request_from_outcome(&self.session, id, &active.start, &outcome);
@@ -539,7 +547,6 @@ impl<S: SessionEventStore> ConversationJournal<S> {
             .as_ref()
             .is_some_and(|pending| pending.status == ConversationToolReviewStatus::AwaitingReview);
         self.owns_pending_result = false;
-        Ok(())
     }
 
     /// Record a local uncertainty without declaring the turn retired.
@@ -753,7 +760,8 @@ impl<S: SessionEventStore> ConversationJournal<S> {
                 }
             }
             ConversationEvent::ToolReview(_) => {
-                self.replay_tool_review(&event, id)?;
+                replay_tool_review(self.pending_tool_request.as_mut(), &event, id)?;
+                self.owns_pending_review = true;
                 let denial = self
                     .pending_tool_request
                     .as_ref()
@@ -772,9 +780,13 @@ impl<S: SessionEventStore> ConversationJournal<S> {
                     deferred.tool_denial = Some(denial);
                 }
             }
-            ConversationEvent::ToolExecutionClaim(_) => self.replay_tool_claim(&event, id)?,
+            ConversationEvent::ToolExecutionClaim(_) => {
+                replay_tool_claim(self.pending_tool_request.as_mut(), &event, id)?;
+                self.owns_pending_review = false;
+                self.owns_pending_result = false;
+            }
             ConversationEvent::ToolResults(_) => {
-                self.replay_tool_results(&event, id)?;
+                replay_tool_results(self.pending_tool_request.as_mut(), &event, id)?;
                 let receipt = self
                     .pending_tool_request
                     .as_ref()

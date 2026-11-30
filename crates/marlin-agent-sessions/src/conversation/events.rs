@@ -13,18 +13,19 @@ use marlin_agent_storage::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    journal::{
-        CHECKPOINT_KIND, END_KIND, MAX_CHECKPOINT_BYTES, START_KIND, SUBMISSION_KIND,
-        THINKING_CHECKPOINT_KIND, TOOL_CONTINUATION_START_KIND, UNCERTAIN_KIND,
+    ids::{
+        CHECKPOINT_KIND, CLAIM_KIND, ConversationJournalError, ConversationSubmissionId,
+        ConversationTurnId, END_KIND, MAX_CHECKPOINT_BYTES, RESULTS_KIND, REVIEW_KIND, START_KIND,
+        SUBMISSION_KIND, THINKING_CHECKPOINT_KIND, TOOL_CONTINUATION_START_KIND, TURN_PREFIX,
+        UNCERTAIN_KIND,
     },
-    tool_review::{
-        self, ConversationToolResultsReceipt, ConversationToolReviewDecision,
+    tool_types::{
+        ConversationToolResultsReceipt, ConversationToolReviewDecision,
         ConversationToolReviewReceipt,
     },
     turn::{
-        ConversationCheckpointChannel, ConversationJournalError, ConversationSubmissionId,
-        ConversationToolContinuationStart, ConversationTurnId, ConversationTurnOutcome,
-        ConversationTurnSource, ConversationTurnStart, TURN_PREFIX, validate_outcome,
+        ConversationCheckpointChannel, ConversationToolContinuationStart, ConversationTurnOutcome,
+        ConversationTurnSource, ConversationTurnStart, validate_outcome,
     },
 };
 
@@ -32,6 +33,7 @@ const CANCELLATION_KIND: &str = "marlin.conversation.cancellation.v1";
 /// Raw JSON journal bodies, including escaping and completion metadata.
 const TURN_PAGE_BODY_BUDGET: NonZeroU32 = NonZeroU32::new(8 * 1024 * 1024).unwrap();
 
+/// Observed retirement outcome of local runtime tasks during turn cancellation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ConversationRetirementStatus {
     Completed,
@@ -63,6 +65,7 @@ impl ConversationCancellationEvidence {
     }
 }
 
+/// Decoded committed event belonging to one conversation turn.
 #[derive(Debug)]
 pub enum ConversationEvent {
     Started(ConversationTurnSource),
@@ -76,12 +79,14 @@ pub enum ConversationEvent {
     ToolResults(ConversationToolResultsReceipt),
 }
 
+/// Committed conversation event paired with its storage cursor.
 #[derive(Debug)]
 pub struct ConversationEventEntry {
     pub cursor: SessionEventCursor,
     pub event: ConversationEvent,
 }
 
+/// Coarse lifecycle state derived from the latest event header of a turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConversationTailState {
     Unfinished,
@@ -98,6 +103,7 @@ pub struct ConversationTail {
     pub state: ConversationTailState,
 }
 
+/// Read-only view for querying committed conversation turns, tails, and cancellation evidence.
 #[derive(Clone)]
 pub struct ConversationEventReader<S> {
     storage: S,
@@ -262,7 +268,7 @@ impl<S: SessionEventStore> ConversationEventReader<S> {
         let event_id = header.cursor.event_id();
         let start = turn.start_event_id()?;
         let state = match header.event_kind.as_str() {
-            tool_review::REVIEW_KIND
+            REVIEW_KIND
                 if *event_id == turn.review_event_id()?
                     && header.causality_parent_event_id == Some(turn.finish_event_id()?) =>
             {
@@ -280,13 +286,13 @@ impl<S: SessionEventStore> ConversationEventReader<S> {
                     _ => return Err(invalid()),
                 }
             }
-            tool_review::CLAIM_KIND
+            CLAIM_KIND
                 if *event_id == turn.claim_event_id()?
                     && header.causality_parent_event_id == Some(turn.review_event_id()?) =>
             {
                 ConversationTailState::Uncertain
             }
-            tool_review::RESULTS_KIND
+            RESULTS_KIND
                 if *event_id == turn.tool_results_event_id()?
                     && header.causality_parent_event_id == Some(turn.claim_event_id()?) =>
             {
@@ -337,33 +343,31 @@ impl<S: SessionEventStore> ConversationEventReader<S> {
             TURN_PAGE_BODY_BUDGET,
         );
         let mut page = self.storage.list_session_events_page(request).await?;
-        if page.items.len() > 1 {
-            return Err(invalid());
-        }
-        let Some(record) = page.items.pop() else {
+        let Some(record) = take_single_record(&mut page.items)? else {
             return Ok(None);
         };
-        if record.project_id != self.project || record.session_id != self.session {
-            return Err(invalid());
-        }
-        if record.turn_id != turn
-            || record.event_id != event
+        let id = self.decode_submission_turn(&turn, &event, record)?;
+        let start = self.resolve_cursor(id, id.start_event_id()?).await?;
+        verify_submission_start(id, start, user_text, after_turn).map(Some)
+    }
+
+    fn decode_submission_turn(
+        &self,
+        turn: &TurnId,
+        event: &EventId,
+        record: SessionEventRecord,
+    ) -> Result<ConversationTurnId, ConversationJournalError> {
+        if record.project_id != self.project
+            || record.session_id != self.session
+            || record.turn_id != *turn
+            || record.event_id != *event
             || record.agent_id != self.agent
             || record.event_kind != SUBMISSION_KIND
             || record.causality_parent_event_id.is_some()
         {
             return Err(invalid());
         }
-        let id: ConversationTurnId = serde_json::from_slice(&record.body)?;
-        let start = self.resolve_cursor(id, id.start_event_id()?).await?;
-        let Some(ConversationEvent::Started(start)) = start.map(|entry| entry.event) else {
-            return Err(invalid());
-        };
-        let expected_after = id.get().checked_sub(1).ok_or_else(invalid)?;
-        if start.user_text() != Some(user_text) || expected_after != after_turn {
-            return Err(ConversationJournalError::SubmissionConflict);
-        }
-        Ok(Some(id))
+        Ok(serde_json::from_slice(&record.body)?)
     }
 
     /// Resolve a supplied cursor against a committed event in this turn.
@@ -372,25 +376,8 @@ impl<S: SessionEventStore> ConversationEventReader<S> {
         id: ConversationTurnId,
         event_id: EventId,
     ) -> Result<Option<ConversationEventEntry>, ConversationJournalError> {
-        let lower = if event_id == id.start_event_id()? {
-            EventId::new("\0")?
-        } else if event_id == id.finish_event_id()? || event_id == id.uncertain_event_id()? {
-            EventId::new(format!("{TURN_PREFIX}{:020}:01", id.get()))?
-        } else if event_id == id.review_event_id()? {
-            id.finish_event_id()?
-        } else if event_id == id.claim_event_id()? {
-            id.review_event_id()?
-        } else if event_id == id.tool_results_event_id()? {
-            id.claim_event_id()?
-        } else {
-            let Some(sequence) = checkpoint_sequence(id, &event_id) else {
-                return Ok(None);
-            };
-            if sequence == 1 {
-                id.start_event_id()?
-            } else {
-                id.checkpoint_event_id(sequence - 1)?
-            }
+        let Some(lower) = cursor_lower_bound(id, &event_id)? else {
+            return Ok(None);
         };
         let after = SessionEventCursor::new(id.storage_id()?, lower);
         Ok(self
@@ -447,6 +434,58 @@ impl<S: SessionEventStore> ConversationEventReader<S> {
     }
 }
 
+fn take_single_record(
+    items: &mut Vec<SessionEventRecord>,
+) -> Result<Option<SessionEventRecord>, ConversationJournalError> {
+    if items.len() > 1 {
+        return Err(invalid());
+    }
+    Ok(items.pop())
+}
+
+fn verify_submission_start(
+    id: ConversationTurnId,
+    entry: Option<ConversationEventEntry>,
+    user_text: &str,
+    after_turn: u64,
+) -> Result<ConversationTurnId, ConversationJournalError> {
+    let Some(ConversationEvent::Started(start)) = entry.map(|entry| entry.event) else {
+        return Err(invalid());
+    };
+    let expected_after = id.get().checked_sub(1).ok_or_else(invalid)?;
+    if start.user_text() != Some(user_text) || expected_after != after_turn {
+        return Err(ConversationJournalError::SubmissionConflict);
+    }
+    Ok(id)
+}
+
+fn cursor_lower_bound(
+    id: ConversationTurnId,
+    event_id: &EventId,
+) -> Result<Option<EventId>, ConversationJournalError> {
+    let lower = if *event_id == id.start_event_id()? {
+        EventId::new("\0")?
+    } else if *event_id == id.finish_event_id()? || *event_id == id.uncertain_event_id()? {
+        EventId::new(format!("{TURN_PREFIX}{:020}:01", id.get()))?
+    } else if *event_id == id.review_event_id()? {
+        id.finish_event_id()?
+    } else if *event_id == id.claim_event_id()? {
+        id.review_event_id()?
+    } else if *event_id == id.tool_results_event_id()? {
+        id.claim_event_id()?
+    } else {
+        let Some(sequence) = checkpoint_sequence(id, event_id) else {
+            return Ok(None);
+        };
+        if sequence == 1 {
+            id.start_event_id()?
+        } else {
+            id.checkpoint_event_id(sequence - 1)?
+        }
+    };
+    Ok(Some(lower))
+}
+
 pub(super) fn decode_event(
     id: ConversationTurnId,
     record: &SessionEventRecord,
@@ -487,7 +526,7 @@ pub(super) fn decode_event(
             ConversationTurnSource::ToolResults(start),
         ));
     }
-    if record.event_kind == tool_review::REVIEW_KIND
+    if record.event_kind == REVIEW_KIND
         && record.event_id == id.review_event_id()?
         && record.causality_parent_event_id == Some(id.finish_event_id()?)
     {
@@ -497,7 +536,7 @@ pub(super) fn decode_event(
         }
         return Ok(ConversationEvent::ToolReview(receipt));
     }
-    if record.event_kind == tool_review::CLAIM_KIND
+    if record.event_kind == CLAIM_KIND
         && record.event_id == id.claim_event_id()?
         && record.causality_parent_event_id == Some(id.review_event_id()?)
     {
@@ -507,7 +546,7 @@ pub(super) fn decode_event(
         }
         return Ok(ConversationEvent::ToolExecutionClaim(receipt));
     }
-    if record.event_kind == tool_review::RESULTS_KIND
+    if record.event_kind == RESULTS_KIND
         && record.event_id == id.tool_results_event_id()?
         && record.causality_parent_event_id == Some(id.claim_event_id()?)
     {
