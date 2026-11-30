@@ -34,52 +34,76 @@ impl UnifiedSchemeBridge {
             return;
         };
         let files = self.collect_workspace_org_file_paths(&ws_canon);
-        let mut hydrated_any = false;
-        for (rel, path) in files {
-            let Ok(bytes) = read_bounded_scheme_file(&path, MAX_SCHEME_BRIDGE_FILE_BYTES) else {
-                continue;
-            };
-            let text = String::from_utf8_lossy(&bytes);
-            for (line_num, title, tid) in scan_in_progress_org_task_ids(&text) {
-                let Ok(task_id) = marlin_agent_runtime::TaskActorId::new(tid.clone()) else {
-                    continue;
-                };
-                let cursor = match cp.register_actor(crate::RegisterTaskActorRequest {
-                    task_id: task_id.clone(),
-                    title: if title.is_empty() { tid.clone() } else { title },
-                    scope_mode: marlin_agent_runtime::TaskActorScopeMode::Project,
-                }) {
-                    Ok(c) => c,
-                    Err(_) => match cp.snapshot().actors.get(&task_id) {
-                        Some(rec) => rec.cursor.clone(),
-                        None => continue,
-                    },
-                };
-                if cursor.status == marlin_agent_runtime::TaskActorStatus::OpenFocus {
-                    let seq = SCHEME_WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                    if let Ok(req_id) = marlin_agent_runtime::DispatchRequestId::new(format!(
-                        "org-rehydrate-{tid}-{seq}"
-                    )) {
-                        let _ = cp.admit_dispatch(marlin_agent_runtime::MarlinDispatchEnvelope {
-                            request_id: req_id,
-                            task_id: task_id.clone(),
-                            operation: marlin_agent_runtime::GraphDispatchOperation::ExecuteFrontier,
-                            fencing_epoch: cursor.fencing_epoch,
-                            scope_mode: cursor.scope_mode,
-                            join_node_id: None,
-                            substrate_target: marlin_agent_runtime::GraphSubstrateTarget::PureMemory,
-                        });
-                    }
-                }
-                if let Ok(mut guard) = self.org_task_bindings.lock() {
-                    guard.insert(task_id, (rel.clone(), line_num));
-                    hydrated_any = true;
-                }
-            }
-        }
+        let hydrated_any = files
+            .into_iter()
+            .fold(false, |any, (rel, path)| self.rehydrate_org_file_tasks(cp, &rel, &path) || any);
         if hydrated_any {
             self.ensure_org_task_reverse_sync_watcher();
         }
+    }
+
+    fn rehydrate_org_file_tasks(
+        &self,
+        cp: &crate::TaskActorControlPlane,
+        rel: &str,
+        path: &std::path::Path,
+    ) -> bool {
+        let Ok(bytes) = read_bounded_scheme_file(path, MAX_SCHEME_BRIDGE_FILE_BYTES) else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut hydrated_any = false;
+        for (line_num, title, tid) in scan_in_progress_org_task_ids(&text) {
+            if self.rehydrate_single_org_task(cp, rel, line_num, title, tid) {
+                hydrated_any = true;
+            }
+        }
+        hydrated_any
+    }
+
+    fn rehydrate_single_org_task(
+        &self,
+        cp: &crate::TaskActorControlPlane,
+        rel: &str,
+        line_num: usize,
+        title: String,
+        tid: String,
+    ) -> bool {
+        let Ok(task_id) = marlin_agent_runtime::TaskActorId::new(tid.clone()) else {
+            return false;
+        };
+        let cursor = match cp.register_actor(crate::RegisterTaskActorRequest {
+            task_id: task_id.clone(),
+            title: if title.is_empty() { tid.clone() } else { title },
+            scope_mode: marlin_agent_runtime::TaskActorScopeMode::Project,
+        }) {
+            Ok(c) => c,
+            Err(_) => match cp.snapshot().actors.get(&task_id) {
+                Some(rec) => rec.cursor.clone(),
+                None => return false,
+            },
+        };
+        if cursor.status == marlin_agent_runtime::TaskActorStatus::OpenFocus {
+            let seq = SCHEME_WRITE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            if let Ok(req_id) =
+                marlin_agent_runtime::DispatchRequestId::new(format!("org-rehydrate-{tid}-{seq}"))
+            {
+                let _ = cp.admit_dispatch(marlin_agent_runtime::MarlinDispatchEnvelope {
+                    request_id: req_id,
+                    task_id: task_id.clone(),
+                    operation: marlin_agent_runtime::GraphDispatchOperation::ExecuteFrontier,
+                    fencing_epoch: cursor.fencing_epoch,
+                    scope_mode: cursor.scope_mode,
+                    join_node_id: None,
+                    substrate_target: marlin_agent_runtime::GraphSubstrateTarget::PureMemory,
+                });
+            }
+        }
+        if let Ok(mut guard) = self.org_task_bindings.lock() {
+            guard.insert(task_id, (rel.to_owned(), line_num));
+            return true;
+        }
+        false
     }
 
     /// Projects live `TaskActorControlPlane` actors for `org:tasks` queries.

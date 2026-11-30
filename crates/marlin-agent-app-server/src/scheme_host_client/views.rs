@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Read-only client view projections and action enums for `marlin-app-server` gRPC APIs.
+
 use std::collections::HashMap;
 
 use crate::{
@@ -591,6 +593,7 @@ impl FleetTaskAction {
     }
 }
 
+/// Maps a wire `WorkbenchTabKindProto` discriminant to a stable display label.
 pub fn workbench_tab_kind_label(kind: i32) -> &'static str {
     match WorkbenchTabKindProto::try_from(kind) {
         Ok(WorkbenchTabKindProto::PinnedIndex) => "PinnedIndex",

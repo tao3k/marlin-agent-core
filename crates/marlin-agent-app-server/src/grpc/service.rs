@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Tonic gRPC `AppServer` service implementation for sessions, turns, and TaskActors.
+
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use marlin_agent_protocol::{

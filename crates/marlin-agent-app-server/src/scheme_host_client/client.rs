@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Typed Tonic gRPC client for `marlin-app-server` host, gate, projection, and UI RPCs.
+
 pub use tonic::{Code as GrpcCode, Status as GrpcStatus};
 use tonic::{
     Request, Status, Streaming,
@@ -39,6 +41,7 @@ use super::views::{
     GovernanceFactAction, HostStatusSnapshot,
 };
 
+/// Parses an optional bearer token into a sensitive Tonic `authorization` metadata value.
 pub fn parse_bearer_header(
     bearer_token: Option<&str>,
 ) -> Result<Option<MetadataValue<tonic::metadata::Ascii>>, String> {
