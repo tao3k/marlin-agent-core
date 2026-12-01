@@ -160,7 +160,8 @@ impl AgentHarnessRuntime {
             graph_id = request.graph.graph_id.as_str()
         );
         let task = kernel.spawn_execution(request, &self.runtime);
-        let result = match task.join().await {
+        let (join_result, events) = self.join_draining_events(task.join()).await;
+        let result = match join_result {
             Ok(result) => result,
             Err(error) => GraphLoopExecutionResult::failed(
                 RuntimePlanSnapshot {
@@ -172,7 +173,6 @@ impl AgentHarnessRuntime {
             ),
         };
         let assertion = self.assert_scenario_evidence(scenario).err();
-        let events = self.drain_ready_events();
         let duration = started_at.elapsed();
         record_result_span(&result, events.len(), duration);
         let trace_spans = span_recorder.spans();
@@ -193,26 +193,74 @@ impl AgentHarnessRuntime {
         let span_recorder = TraceRecorder::new();
         let _span_guard = span_recorder.install();
         let _harness_span = graph_loop_harness_span(scenario, &request);
-        let iteration_reports = self.join_graph_loop_controller(controller, request).await;
+        let (iteration_reports, events) = self
+            .join_graph_loop_controller_draining_events(controller, request)
+            .await;
         let trace_spans = span_recorder.spans();
 
-        self.finish_graph_loop_execution(scenario, started_at, trace_spans, iteration_reports)
+        self.finish_graph_loop_execution(
+            scenario,
+            started_at,
+            trace_spans,
+            iteration_reports,
+            events,
+        )
     }
 
-    async fn join_graph_loop_controller<C>(
-        &self,
+    async fn join_graph_loop_controller_draining_events<C>(
+        &mut self,
         controller: &C,
         request: GraphLoopRunRequest,
-    ) -> Vec<GraphLoopIterationReport>
+    ) -> (Vec<GraphLoopIterationReport>, Vec<AgentEvent>)
     where
         C: GraphLoopController,
     {
         let (run_id, graph_id) = graph_loop_request_identity(&request);
         let task = controller.spawn_loop(request, &self.runtime);
-        match task.join().await {
+        let (join_result, events) = self.join_draining_events(task.join()).await;
+        let reports = match join_result {
             Ok(iteration_reports) => iteration_reports,
             Err(error) => vec![graph_loop_join_failure_report(run_id, graph_id, error)],
+        };
+        (reports, events)
+    }
+
+    /// Concurrently drains `self.events` while awaiting `join_fut` so bounded
+    /// event channels never self-deadlock on `context.emit(...).await` during
+    /// multi-iteration Graph Loops.
+    async fn join_draining_events<F, T>(&mut self, join_fut: F) -> (T, Vec<AgentEvent>)
+    where
+        F: std::future::Future<Output = T>,
+    {
+        enum PollStep<T> {
+            Joined(T),
+            Event(Option<AgentEvent>),
         }
+
+        let mut join_fut = std::pin::pin!(join_fut);
+        let mut collected = Vec::new();
+        let output = loop {
+            let step = {
+                let mut recv_fut = std::pin::pin!(self.events.recv());
+                std::future::poll_fn(|cx| {
+                    if let std::task::Poll::Ready(res) = join_fut.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(PollStep::Joined(res));
+                    }
+                    if let std::task::Poll::Ready(ev) = recv_fut.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(PollStep::Event(ev));
+                    }
+                    std::task::Poll::Pending
+                })
+                .await
+            };
+            match step {
+                PollStep::Joined(res) => break res,
+                PollStep::Event(Some(event)) => collected.push(event),
+                PollStep::Event(None) => break join_fut.await,
+            }
+        };
+        collected.extend(self.drain_ready_events());
+        (output, collected)
     }
 
     fn finish_graph_loop_execution(
@@ -221,9 +269,9 @@ impl AgentHarnessRuntime {
         started_at: Instant,
         trace_spans: Vec<AgentTraceSpanRecord>,
         iteration_reports: Vec<GraphLoopIterationReport>,
+        events: Vec<AgentEvent>,
     ) -> AgentHarnessGraphLoopExecutionReport {
         let assertion = self.assert_scenario_evidence(scenario).err();
-        let events = self.drain_ready_events();
         let duration = started_at.elapsed();
         record_final_iteration_span(&iteration_reports, events.len(), duration);
 
@@ -697,5 +745,117 @@ impl AgentHarnessGraphLoopExecutionReport {
         self.iteration_reports
             .iter()
             .filter_map(|report| report.trace.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod deadlock_regression_tests {
+    use super::*;
+    use crate::AgentHarnessGraphBuilder;
+    use marlin_agent_kernel::{
+        GraphLoopContinuationInput, GraphLoopContinuationPlanner, GraphNodeExecutor,
+        TokioGraphLoopController, TokioGraphLoopKernel,
+    };
+    use marlin_agent_protocol::{
+        GraphLoopContinuationAction, GraphLoopContinuationDecision, GraphLoopContinuationReceipt,
+        GraphLoopEvidencePolicy, GraphLoopStopPolicy, GraphNodeExecutionReceipt,
+        GraphNodeInvocation,
+    };
+    use marlin_agent_runtime::{RuntimeContext, RuntimeEvent, RuntimeFuture};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct ChattyExecutor {
+        events_per_node: usize,
+    }
+
+    impl GraphNodeExecutor for ChattyExecutor {
+        fn execute_node(
+            &self,
+            invocation: GraphNodeInvocation,
+            context: RuntimeContext,
+        ) -> RuntimeFuture<GraphNodeExecutionReceipt> {
+            let count = self.events_per_node;
+            Box::pin(async move {
+                for idx in 0..count {
+                    let _ = context
+                        .emit(RuntimeEvent::new(
+                            "marlin.harness.regression.burst",
+                            format!("node={} idx={idx}", invocation.node_id.as_str()),
+                        ))
+                        .await;
+                }
+                GraphNodeExecutionReceipt::completed(invocation.node_id, invocation.executor)
+            })
+        }
+    }
+
+    struct MultiIterPlanner {
+        remaining: Arc<AtomicUsize>,
+    }
+
+    impl GraphLoopContinuationPlanner for MultiIterPlanner {
+        fn decide(
+            &self,
+            input: GraphLoopContinuationInput,
+        ) -> RuntimeFuture<GraphLoopContinuationDecision> {
+            let remaining = Arc::clone(&self.remaining);
+            Box::pin(async move {
+                let left = remaining.fetch_sub(1, Ordering::SeqCst);
+                let action = if left <= 1 {
+                    GraphLoopContinuationAction::Accept
+                } else {
+                    let next_graph = AgentHarnessGraphBuilder::new(format!("iter-left-{left}"))
+                        .node("chatty-node", "chatty")
+                        .build();
+                    GraphLoopContinuationAction::Rewrite {
+                        graph: next_graph,
+                        reason: "continue-burst".to_owned(),
+                    }
+                };
+                GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                    input.run_id,
+                    input.iteration_id,
+                    action,
+                ))
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn execute_graph_loop_drains_events_concurrently_without_bounded_channel_deadlock() {
+        // Event buffer of 2 with 6 iterations * 8 events = 48+ events would immediately
+        // self-deadlock if `execute_graph_loop` only drained after `task.join().await`.
+        let mut harness = AgentHarnessRuntime::new(2);
+        let initial_graph = AgentHarnessGraphBuilder::new("iter-1")
+            .node("chatty-node", "chatty")
+            .build();
+        let kernel = TokioGraphLoopKernel::new("run-deadlock-guard", initial_graph.graph_id.clone())
+            .with_executor("chatty", ChattyExecutor { events_per_node: 8 });
+        let controller = TokioGraphLoopController::new(kernel).with_continuation_planner(
+            MultiIterPlanner {
+                remaining: Arc::new(AtomicUsize::new(6)),
+            },
+        );
+        let scenario = AgentHarnessScenario::new("bounded-event-channel-deadlock-guard");
+        let run_request =
+            GraphLoopRunRequest::new(GraphLoopExecutionRequest::new("run-deadlock-guard", initial_graph))
+                .with_stop_policy(GraphLoopStopPolicy::max_iterations(10))
+                .with_evidence_policy(GraphLoopEvidencePolicy::replayable_runtime());
+
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            harness.execute_graph_loop(&scenario, &controller, run_request),
+        )
+        .await
+        .expect("execute_graph_loop must drain events concurrently and never deadlock");
+
+        assert_eq!(report.summary.iteration_count, 6);
+        assert!(
+            report.events.len() >= 48,
+            "expected all >=48 burst events to be preserved, got {}",
+            report.events.len()
+        );
     }
 }

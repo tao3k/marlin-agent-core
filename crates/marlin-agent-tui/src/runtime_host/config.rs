@@ -134,9 +134,17 @@ fn validate_tui_ui_package(pkg: &TuiUiPackageConfig) -> Result<(), String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Optional active model alias (`"default"` or any key under `[models.<alias>]`).
+    /// Switch active models in one line without commenting out TOML profiles.
+    #[serde(default)]
+    pub active_model: Option<String>,
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub model_env: Option<String>,
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub base_url_env: Option<String>,
     pub protocol: WireProtocol,
     pub credential_env: String,
     pub anthropic: Option<weaver_llm::AnthropicSettings>,
@@ -191,7 +199,11 @@ pub enum WireProtocol {
 pub struct ModelProfile {
     pub provider: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub model_env: Option<String>,
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub base_url_env: Option<String>,
     pub protocol: WireProtocol,
     pub credential_env: String,
     pub anthropic: Option<weaver_llm::AnthropicSettings>,
@@ -245,25 +257,79 @@ impl Config {
         let primary = ModelProfile {
             provider: self.provider.clone(),
             model: self.model.clone(),
+            model_env: self.model_env.clone(),
             endpoint: self.endpoint.clone(),
+            base_url_env: self.base_url_env.clone(),
             protocol: self.protocol,
             credential_env: self.credential_env.clone(),
             anthropic: self.anthropic,
         };
-        let default = primary.route(
-            ModelAlias::new(DEFAULT_MODEL_ALIAS),
-            &client,
-            &read_env,
-            true,
-        )?;
-        let identity = default.endpoint.clone();
-        let mut routes = vec![default];
-        for (name, profile) in &self.models {
-            let mut effective = profile.clone();
-            if effective.anthropic.is_none() && matches!(effective.protocol, WireProtocol::Anthropic) {
+        let requested_active = read_env("MARLIN_MODEL")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.active_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_owned());
+
+        let (default_route, named_entries): (ModelRoute, Vec<(String, ModelProfile)>) =
+            if requested_active == DEFAULT_MODEL_ALIAS {
+                let default = primary.route(
+                    ModelAlias::new(DEFAULT_MODEL_ALIAS),
+                    &client,
+                    &read_env,
+                    true,
+                )?;
+                let others = self
+                    .models
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                (default, others)
+            } else {
+                let mut active_profile = self
+                    .models
+                    .get(&requested_active)
+                    .cloned()
+                    .ok_or_else(|| format!("active_model '{requested_active}' not found in [models.*]"))?;
+                if active_profile.anthropic.is_none()
+                    && matches!(active_profile.protocol, WireProtocol::Anthropic)
+                {
+                    active_profile.anthropic = self.anthropic;
+                }
+                let default = active_profile.route(
+                    ModelAlias::new(DEFAULT_MODEL_ALIAS),
+                    &client,
+                    &read_env,
+                    true,
+                )?;
+                let mut others: Vec<(String, ModelProfile)> = self
+                    .models
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                others.push(("fallback-default".to_owned(), primary));
+                (default, others)
+            };
+
+        let identity = default_route.endpoint.clone();
+        let mut routes = vec![default_route];
+        for (name, profile) in named_entries {
+            let mut effective = profile;
+            if effective.anthropic.is_none()
+                && matches!(effective.protocol, WireProtocol::Anthropic)
+            {
                 effective.anthropic = self.anthropic;
             }
-            routes.push(effective.route(ModelAlias::new(name.clone()), &client, &read_env, false)?);
+            if let Ok(route) =
+                effective.route(ModelAlias::new(name), &client, &read_env, false)
+            {
+                routes.push(route);
+            }
         }
         Ok((identity, ModelCatalog::new(routes)?))
     }
@@ -288,16 +354,83 @@ impl ModelProfile {
             .transpose()
             .map_err(|error| format!("invalid Anthropic settings: {error}"))?
             .unwrap_or_default();
-        let (resolved_endpoint, resolved_model) = weaver_llm::resolve_direct_target(
+        let (resolved_endpoint, resolved_model) = if matches!(
             protocol,
-            self.endpoint.as_deref(),
-            self.model.as_deref(),
-            read_env,
-        )
-        .map_err(|_| match self.protocol {
-            WireProtocol::Anthropic => "model or endpoint is missing or invalid; configure them or set ANTHROPIC_MODEL and ANTHROPIC_BASE_URL".to_owned(),
-            _ => "model endpoint or model is missing or invalid".to_owned(),
-        })?;
+            Protocol::OpenAi | Protocol::OpenAiResponses
+        ) {
+            let model = self
+                .model_env
+                .as_deref()
+                .and_then(read_env)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| self.model.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| read_env("OPENAI_MODEL").filter(|s| !s.trim().is_empty()))
+                .ok_or_else(|| {
+                    "model is missing; configure `model`, `model_env`, or set OPENAI_MODEL"
+                        .to_owned()
+                })?;
+            let format_openai_base = |base: &str, env_name: &str| -> Result<String, String> {
+                let clean = base.trim().trim_end_matches('/');
+                if clean.len() > 4096 || clean.contains('?') || clean.contains('#') {
+                    return Err(format!("{env_name} is invalid"));
+                }
+                let suffix = match protocol {
+                    Protocol::OpenAi => "/chat/completions",
+                    Protocol::OpenAiResponses => "/responses",
+                    Protocol::Anthropic => "/v1/messages",
+                };
+                if clean.ends_with(suffix) {
+                    Ok(clean.to_owned())
+                } else if clean.ends_with("/v1") {
+                    Ok(format!("{clean}{suffix}"))
+                } else {
+                    Ok(format!("{clean}/v1{suffix}"))
+                }
+            };
+            let endpoint = if let Some(base_env) =
+                self.base_url_env.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                match read_env(base_env).filter(|s| !s.trim().is_empty()) {
+                    Some(base) => format_openai_base(&base, base_env)?,
+                    None => self
+                        .endpoint
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            format!("endpoint is missing; configure `endpoint` or set {base_env}")
+                        })?,
+                }
+            } else if let Some(explicit) = self.endpoint.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                explicit.to_owned()
+            } else {
+                let base = read_env("OPENAI_BASE_URL")
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        "endpoint is missing; configure `endpoint` or set OPENAI_BASE_URL"
+                            .to_owned()
+                    })?;
+                format_openai_base(&base, "OPENAI_BASE_URL")?
+            };
+            (endpoint, model)
+        } else {
+            let explicit_model = self.model.clone().or_else(|| {
+                self.model_env
+                    .as_deref()
+                    .and_then(read_env)
+                    .filter(|s| !s.trim().is_empty())
+            });
+            weaver_llm::resolve_direct_target(
+                protocol,
+                self.endpoint.as_deref(),
+                explicit_model.as_deref(),
+                read_env,
+            )
+            .map_err(|_| match self.protocol {
+                WireProtocol::Anthropic => "model or endpoint is missing or invalid; configure them or set ANTHROPIC_MODEL and ANTHROPIC_BASE_URL".to_owned(),
+                _ => "model endpoint or model is missing or invalid".to_owned(),
+            })?
+        };
         let mut identity = ModelEndpoint::new(self.provider.clone(), resolved_model);
         if alias.as_str() != DEFAULT_MODEL_ALIAS {
             identity = identity.with_alias(alias.clone());

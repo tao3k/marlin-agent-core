@@ -181,4 +181,40 @@ timeout_seconds = 30
             .is_err(),
         "SM35 V5: max_stream_bytes = usize::MAX MUST fail closed"
     );
+
+    // 6. Zero-comment multi-model TOML switching (`active_model` + `OPENAI_BASE_URL` + `OPENAI_MODEL`).
+    let multi_model_toml = r#"
+active_model = "openai"
+
+[models.openai]
+provider = "openai"
+model = "gpt-fallback"
+model_env = "OPENAI_MODEL"
+endpoint = "https://api.openai.com/v1/chat/completions"
+base_url_env = "OPENAI_BASE_URL"
+protocol = "open-ai"
+credential_env = "OPENAI_API_KEY"
+timeout_seconds = 120
+
+[models.anthropic-alt]
+provider = "anthropic"
+model = "claude-alt"
+endpoint = "https://api.anthropic.com/v1/messages"
+protocol = "anthropic"
+credential_env = "ANTHROPIC_API_KEY"
+timeout_seconds = 120
+"#;
+    let multi_cfg: LiveWeaverTomlConfig =
+        toml::from_str(multi_model_toml).expect("parse multi-model toml");
+    let route = multi_cfg
+        .resolve_route_with("default", 65_536, |var| match var {
+            "OPENAI_API_KEY" => Some("sk-local-test".to_owned()),
+            "OPENAI_BASE_URL" => Some("http://localhost:50238/v1".to_owned()),
+            "OPENAI_MODEL" => Some("gpt-6.1-terra".to_owned()),
+            _ => None,
+        })
+        .expect("active_model=openai must resolve with OPENAI_BASE_URL + OPENAI_MODEL");
+    assert_eq!(route.alias.as_str(), "openai");
+    assert_eq!(route.endpoint.provider.as_str(), "openai");
+    assert_eq!(route.endpoint.model.as_str(), "gpt-6.1-terra");
 }

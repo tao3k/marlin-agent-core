@@ -17,6 +17,9 @@ use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierBuffer, IdentifierKind, ObjectKind,
     RootedSchemeObject, SchemeScalar,
 };
+use marlin_agent_graph::{
+    MarlinDispatchEnvelope, MarlinExecutionReceipt, ReceiptReconciliationDecision, TaskActorCursor,
+};
 use marlin_agent_runtime::ModelToolDeclaration;
 use marlin_agent_search_engine::{
     HelmIndexPolicyProjection, SearchDslExecutionRequest, SearchDslSessionExecutionRequest,
@@ -25,6 +28,11 @@ use marlin_agent_search_engine::{
     execute_package_search_dsl_session_structured, project_helm_index_policy,
 };
 use marlin_agent_tooling::decode_tooling;
+use marlin_gerbil_scheme::{
+    GraphEngineDispatchProjection, decode_graph_engine_dispatch_vector,
+    decode_graph_engine_reconcile_vector, encode_graph_engine_dispatch_request,
+    encode_graph_engine_reconcile_request,
+};
 
 use super::governance::{ProjectedCedarPolicySpec, ProjectedHarnessGovernance};
 use super::runner::TrajectoryEvent;
@@ -104,6 +112,17 @@ enum SchemeVmCommand {
         session_id: SearchDslSessionId,
         reply: mpsc::SyncSender<Result<SearchDslStructuredResult, SearchPlanProjectionError>>,
     },
+    ProjectGraphEngineDispatch {
+        scheme_dir: String,
+        envelope: MarlinDispatchEnvelope,
+        reply: mpsc::SyncSender<Result<GraphEngineDispatchProjection, String>>,
+    },
+    ReconcileGraphEngineReceipt {
+        scheme_dir: String,
+        cursor: TaskActorCursor,
+        receipt: MarlinExecutionReceipt,
+        reply: mpsc::SyncSender<Result<ReceiptReconciliationDecision, String>>,
+    },
 }
 
 #[derive(Default)]
@@ -111,6 +130,8 @@ struct CachedVmExports<'a> {
     tooling: Option<(String, RootedSchemeObject<'a>)>,
     harness_suite: Option<(String, RootedSchemeObject<'a>)>,
     harness_trajectory: Option<(String, RootedSchemeObject<'a>)>,
+    graph_engine_dispatch: Option<(String, RootedSchemeObject<'a>)>,
+    graph_engine_reconcile: Option<(String, RootedSchemeObject<'a>)>,
 }
 
 fn harness_scheme_vm_sender() -> &'static mpsc::Sender<SchemeVmCommand> {
@@ -141,6 +162,12 @@ fn harness_scheme_vm_sender() -> &'static mpsc::Sender<SchemeVmCommand> {
                                 }
                                 SchemeVmCommand::ExecuteSearchDslSession { reply, .. } => {
                                     let _ = reply.send(Err(SearchPlanProjectionError::Native(msg)));
+                                }
+                                SchemeVmCommand::ProjectGraphEngineDispatch { reply, .. } => {
+                                    let _ = reply.send(Err(msg));
+                                }
+                                SchemeVmCommand::ReconcileGraphEngineReceipt { reply, .. } => {
+                                    let _ = reply.send(Err(msg));
                                 }
                             }
                         }
@@ -221,6 +248,34 @@ fn handle_vm_command<'a>(
                     "resident search index lock poisoned",
                 )),
             };
+            let _ = reply.send(outcome);
+        }
+        SchemeVmCommand::ProjectGraphEngineDispatch {
+            scheme_dir,
+            envelope,
+            reply,
+        } => {
+            let outcome = project_graph_engine_dispatch_on_vm(
+                rt,
+                &scheme_dir,
+                &envelope,
+                &mut exports.graph_engine_dispatch,
+            );
+            let _ = reply.send(outcome);
+        }
+        SchemeVmCommand::ReconcileGraphEngineReceipt {
+            scheme_dir,
+            cursor,
+            receipt,
+            reply,
+        } => {
+            let outcome = reconcile_graph_engine_receipt_on_vm(
+                rt,
+                &scheme_dir,
+                &cursor,
+                &receipt,
+                &mut exports.graph_engine_reconcile,
+            );
             let _ = reply.send(outcome);
         }
     }
@@ -390,6 +445,48 @@ fn analyze_trajectory_on_vm<'a>(
     decode_trajectory_verdict(raw)
 }
 
+fn project_graph_engine_dispatch_on_vm<'a>(
+    rt: &'a GerbilRuntime,
+    scheme_dir: &str,
+    envelope: &MarlinDispatchEnvelope,
+    slot: &mut Option<(String, RootedSchemeObject<'a>)>,
+) -> Result<GraphEngineDispatchProjection, String> {
+    let proc = resolve_cached_export(
+        rt,
+        scheme_dir,
+        ":marlin-agent-core/c-abi/graph-engine",
+        "marlin-graph-engine-dispatch-vector",
+        slot,
+    )?;
+    let input = encode_graph_engine_dispatch_request(rt, envelope).map_err(|e| e.to_string())?;
+    let raw = rt
+        .call_rooted(proc, &input)
+        .map_err(|e| format!("call marlin-graph-engine-dispatch-vector failed: {e}"))?;
+    decode_graph_engine_dispatch_vector(raw).map_err(|e| e.to_string())
+}
+
+fn reconcile_graph_engine_receipt_on_vm<'a>(
+    rt: &'a GerbilRuntime,
+    scheme_dir: &str,
+    cursor: &TaskActorCursor,
+    receipt: &MarlinExecutionReceipt,
+    slot: &mut Option<(String, RootedSchemeObject<'a>)>,
+) -> Result<ReceiptReconciliationDecision, String> {
+    let proc = resolve_cached_export(
+        rt,
+        scheme_dir,
+        ":marlin-agent-core/c-abi/graph-engine",
+        "marlin-graph-engine-reconcile-receipt-vector-abi",
+        slot,
+    )?;
+    let input =
+        encode_graph_engine_reconcile_request(rt, cursor, receipt).map_err(|e| e.to_string())?;
+    let raw = rt
+        .call_rooted(proc, &input)
+        .map_err(|e| format!("call marlin-graph-engine-reconcile-receipt-vector-abi failed: {e}"))?;
+    decode_graph_engine_reconcile_vector(raw).map_err(|e| e.to_string())
+}
+
 fn decode_sym(val: RootedSchemeObject<'_>) -> Result<String, String> {
     if val.as_ref().kind().map_err(|e| e.to_string())? != ObjectKind::Symbol {
         return Err("expected Scheme symbol".to_owned());
@@ -454,11 +551,13 @@ fn decode_harness_suite(val: RootedSchemeObject<'_>) -> Result<ProjectedHarnessS
     let root = val
         .into_collection(CollectionKind::Vector)
         .map_err(|e| e.to_string())?;
-    if root.len() == 2 && decode_sym(root.element(0).map_err(|e| e.to_string())?)? == "testing-error"
+    if root.len() == 2
+        && decode_sym(root.element(0).map_err(|e| e.to_string())?)? == "testing-error"
     {
         return Err(decode_str(root.element(1).map_err(|e| e.to_string())?)?);
     }
-    if root.len() != 3 || decode_sym(root.element(0).map_err(|e| e.to_string())?)? != "testing-suite"
+    if root.len() != 3
+        || decode_sym(root.element(0).map_err(|e| e.to_string())?)? != "testing-suite"
     {
         return Err("expected #(testing-suite id scenarios)".to_owned());
     }
@@ -563,11 +662,14 @@ fn decode_harness_suite(val: RootedSchemeObject<'_>) -> Result<ProjectedHarnessS
     })
 }
 
-fn decode_trajectory_verdict(val: RootedSchemeObject<'_>) -> Result<TemporalCausalityVerdict, String> {
+fn decode_trajectory_verdict(
+    val: RootedSchemeObject<'_>,
+) -> Result<TemporalCausalityVerdict, String> {
     let vec = val
         .into_collection(CollectionKind::Vector)
         .map_err(|e| e.to_string())?;
-    if vec.len() == 2 && decode_sym(vec.element(0).map_err(|e| e.to_string())?)? == "testing-error" {
+    if vec.len() == 2 && decode_sym(vec.element(0).map_err(|e| e.to_string())?)? == "testing-error"
+    {
         return Err(decode_str(vec.element(1).map_err(|e| e.to_string())?)?);
     }
     if vec.len() != 7
@@ -715,5 +817,46 @@ impl HarnessSchemeBridge {
                 SearchPlanProjectionError::Invalid("harness Scheme VM reply dropped")
             })?
         })
+    }
+
+    /// Admit a GraphEngine `TaskActor` dispatch envelope through `agentic-ai-lab`'s
+    /// Scheme `GraphEngine` library composed by `marlin-agent-core/scheme/graph-engine`
+    /// (`:marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-dispatch-vector`).
+    pub fn project_graph_engine_dispatch(
+        &self,
+        envelope: &MarlinDispatchEnvelope,
+    ) -> Result<GraphEngineDispatchProjection, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        harness_scheme_vm_sender()
+            .send(SchemeVmCommand::ProjectGraphEngineDispatch {
+                scheme_dir: self.scheme_dir.clone(),
+                envelope: envelope.clone(),
+                reply: tx,
+            })
+            .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;
+        rx.recv()
+            .map_err(|_| "harness Scheme VM reply dropped".to_owned())?
+    }
+
+    /// Reconcile a GraphEngine execution receipt against the live `TaskActorCursor`
+    /// (anti-split-brain monotonic `fencing_epoch` check) through `agentic-ai-lab`'s
+    /// Scheme `GraphEngine` library composed by `marlin-agent-core/scheme/graph-engine`
+    /// (`:marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-reconcile-receipt-vector-abi`).
+    pub fn reconcile_graph_engine_receipt(
+        &self,
+        cursor: &TaskActorCursor,
+        receipt: &MarlinExecutionReceipt,
+    ) -> Result<ReceiptReconciliationDecision, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        harness_scheme_vm_sender()
+            .send(SchemeVmCommand::ReconcileGraphEngineReceipt {
+                scheme_dir: self.scheme_dir.clone(),
+                cursor: cursor.clone(),
+                receipt: receipt.clone(),
+                reply: tx,
+            })
+            .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;
+        rx.recv()
+            .map_err(|_| "harness Scheme VM reply dropped".to_owned())?
     }
 }

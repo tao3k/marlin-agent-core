@@ -51,7 +51,9 @@ impl LiveWeaverWireProtocol {
 pub struct LiveWeaverModelProfile {
     pub provider: String,
     pub model: Option<String>,
+    pub model_env: Option<String>,
     pub endpoint: Option<String>,
+    pub base_url_env: Option<String>,
     pub protocol: LiveWeaverWireProtocol,
     pub credential_env: String,
     pub anthropic: Option<weaver_llm::AnthropicSettings>,
@@ -65,11 +67,22 @@ pub struct LiveWeaverModelProfile {
 /// headless harness runs and interactive hosts without duplicating credentials.
 #[derive(Clone, Debug, Deserialize)]
 pub struct LiveWeaverTomlConfig {
-    pub provider: String,
+    /// Optional active model alias (`"default"` or any key under `[models.<alias>]`).
+    /// Switch active models in one line without commenting out TOML profiles.
+    #[serde(default)]
+    pub active_model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub model_env: Option<String>,
     pub endpoint: Option<String>,
-    pub protocol: LiveWeaverWireProtocol,
-    pub credential_env: String,
+    #[serde(default)]
+    pub base_url_env: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<LiveWeaverWireProtocol>,
+    #[serde(default)]
+    pub credential_env: Option<String>,
     pub anthropic: Option<weaver_llm::AnthropicSettings>,
     #[serde(default)]
     pub models: BTreeMap<String, LiveWeaverModelProfile>,
@@ -137,8 +150,12 @@ impl LiveEvalBudget {
 impl LiveWeaverTomlConfig {
     /// Load a typed TOML route file from disk with symlink refusal and size cap.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let meta = fs::symlink_metadata(path)
-            .map_err(|err| format!("cannot inspect Weaver TOML config {}: {err}", path.display()))?;
+        let meta = fs::symlink_metadata(path).map_err(|err| {
+            format!(
+                "cannot inspect Weaver TOML config {}: {err}",
+                path.display()
+            )
+        })?;
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Err(format!(
                 "Weaver TOML config {} must be a regular non-symlink file",
@@ -190,21 +207,45 @@ impl LiveWeaverTomlConfig {
                 "Weaver max_stream_bytes={max_stream_bytes} must be within 1..={MAX_HARNESS_STREAM_BYTES}"
             ));
         }
-        let profile = if alias == "default" {
+        let effective_alias = if alias == "default" || alias.trim().is_empty() {
+            read_env("MARLIN_MODEL")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    self.active_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "default".to_owned())
+        } else {
+            alias.trim().to_owned()
+        };
+        let profile = if effective_alias == "default" {
             LiveWeaverModelProfile {
-                provider: self.provider.clone(),
+                provider: self
+                    .provider
+                    .clone()
+                    .ok_or_else(|| "top-level `provider` missing for `default` route".to_owned())?,
                 model: self.model.clone(),
+                model_env: self.model_env.clone(),
                 endpoint: self.endpoint.clone(),
-                protocol: self.protocol,
-                credential_env: self.credential_env.clone(),
+                base_url_env: self.base_url_env.clone(),
+                protocol: self
+                    .protocol
+                    .ok_or_else(|| "top-level `protocol` missing for `default` route".to_owned())?,
+                credential_env: self.credential_env.clone().ok_or_else(|| {
+                    "top-level `credential_env` missing for `default` route".to_owned()
+                })?,
                 anthropic: self.anthropic,
             }
         } else {
             let mut named = self
                 .models
-                .get(alias)
+                .get(&effective_alias)
                 .cloned()
-                .ok_or_else(|| format!("unknown model alias `{alias}` in TOML config"))?;
+                .ok_or_else(|| format!("unknown model alias `{effective_alias}` in TOML config"))?;
             if named.anthropic.is_none()
                 && matches!(named.protocol, LiveWeaverWireProtocol::Anthropic)
             {
@@ -223,17 +264,14 @@ impl LiveWeaverTomlConfig {
             .map_err(|err| format!("invalid Anthropic settings: {err}"))?
             .unwrap_or_default();
 
-        let (resolved_endpoint, resolved_model) = weaver_llm::resolve_direct_target(
-            protocol,
-            profile.endpoint.as_deref(),
-            profile.model.as_deref(),
-            &read_env,
-        )
-        .map_err(|err| format!("failed to resolve Weaver target for alias `{alias}`: {err}"))?;
+        let (resolved_endpoint, resolved_model) =
+            resolve_weaver_target_with_env(protocol, &profile, &read_env).map_err(|err| {
+                format!("failed to resolve Weaver target for alias `{effective_alias}`: {err}")
+            })?;
 
-        let model_alias = ModelAlias::new(alias.to_owned());
+        let model_alias = ModelAlias::new(effective_alias.clone());
         let mut identity = ModelEndpoint::new(profile.provider.clone(), resolved_model);
-        if alias != "default" {
+        if effective_alias != "default" {
             identity = identity.with_alias(model_alias.clone());
         }
         identity
@@ -255,14 +293,10 @@ impl LiveWeaverTomlConfig {
             .map_err(|err| format!("cannot initialize Weaver HTTP client: {err}"))?;
         let limit = NonZeroUsize::new(max_stream_bytes.max(4096))
             .expect("clamped stream output limit is non-zero");
-        let gateway = WeaverModelGateway::new(
-            client,
-            profile.provider.into(),
-            endpoint,
-            credential,
-        )
-        .with_default_options(options)
-        .with_stream_output_limit(ModelStreamOutputLimit::new(limit));
+        let gateway =
+            WeaverModelGateway::new(client, profile.provider.into(), endpoint, credential)
+                .with_default_options(options)
+                .with_stream_output_limit(ModelStreamOutputLimit::new(limit));
 
         Ok(LiveWeaverRoute {
             alias: model_alias,
@@ -272,9 +306,96 @@ impl LiveWeaverTomlConfig {
     }
 }
 
+fn normalize_openai_base_endpoint(base: &str, protocol: Protocol) -> Result<String, String> {
+    let trimmed = base.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return Err("OPENAI_BASE_URL must be 1..=4096 bytes".to_owned());
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return Err("OPENAI_BASE_URL must not contain query parameters or fragments".to_owned());
+    }
+    let clean = trimmed.trim_end_matches('/');
+    let suffix = match protocol {
+        Protocol::OpenAi => "/chat/completions",
+        Protocol::OpenAiResponses => "/responses",
+        Protocol::Anthropic => "/v1/messages",
+    };
+    if clean.ends_with(suffix) {
+        Ok(clean.to_owned())
+    } else if clean.ends_with("/v1") {
+        Ok(format!("{clean}{suffix}"))
+    } else {
+        Ok(format!("{clean}/v1{suffix}"))
+    }
+}
+
+fn resolve_weaver_target_with_env(
+    protocol: Protocol,
+    profile: &LiveWeaverModelProfile,
+    read_env: &impl Fn(&str) -> Option<String>,
+) -> Result<(String, String), String> {
+    if matches!(protocol, Protocol::OpenAi | Protocol::OpenAiResponses) {
+        let model = profile
+            .model_env
+            .as_deref()
+            .and_then(read_env)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| profile.model.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| read_env("OPENAI_MODEL").filter(|s| !s.trim().is_empty()))
+            .ok_or_else(|| {
+                "missing OpenAI model (set `model`, `model_env`, or `OPENAI_MODEL` in env)"
+                    .to_owned()
+            })?;
+        let endpoint = if let Some(base_env) =
+            profile.base_url_env.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            match read_env(base_env).filter(|s| !s.trim().is_empty()) {
+                Some(base) => normalize_openai_base_endpoint(&base, protocol)?,
+                None => profile
+                    .endpoint
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        format!(
+                            "missing OpenAI endpoint (set `endpoint` in TOML or `{base_env}` in env)"
+                        )
+                    })?,
+            }
+        } else if let Some(explicit) = profile.endpoint.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            explicit.to_owned()
+        } else {
+            let base = read_env("OPENAI_BASE_URL")
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    "missing OpenAI endpoint (set `endpoint` in TOML or `OPENAI_BASE_URL` in env)"
+                        .to_owned()
+                })?;
+            normalize_openai_base_endpoint(&base, protocol)?
+        };
+        return Ok((endpoint, model));
+    }
+    let explicit_model = profile.model.clone().or_else(|| {
+        profile
+            .model_env
+            .as_deref()
+            .and_then(read_env)
+            .filter(|s| !s.trim().is_empty())
+    });
+    weaver_llm::resolve_direct_target(
+        protocol,
+        profile.endpoint.as_deref(),
+        explicit_model.as_deref(),
+        read_env,
+    )
+    .map_err(|err| err.to_string())
+}
+
 fn validate_credential_env_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 128 {
-        return Err("credential_env must be a non-empty ASCII environment variable name".to_owned());
+        return Err(
+            "credential_env must be a non-empty ASCII environment variable name".to_owned(),
+        );
     }
     let bytes = name.as_bytes();
     if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')

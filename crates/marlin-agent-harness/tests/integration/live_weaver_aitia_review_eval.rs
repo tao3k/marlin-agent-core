@@ -1039,13 +1039,20 @@ async fn live_combat_hunt_real_production_repo() {
     let vault = tempfile::tempdir().expect("external vault tempdir");
 
     let prompt = format!(
-        "You are executing a REAL read-only security & architectural robustness hunt against the live production repository `{repo}`.\n\
-         Stay within the round budget cleanly:\n\
-         - Round 1: Call `aitia_review_step` with `{{}}` to observe live VCS state, native Scheme G2 findings, ASP Open EDB signals, and DE monitoring projection.\n\
-         - Rounds 2-3: Use `workspace_search` (Marlin ASP gRPC component, repo-relative paths) to inspect concrete source files and identify real concurrency, permit-pool/lifecycle, boundary, or silent-error-swallowing hazards.\n\
-         - Round 4 (REQUIRED BEFORE FINAL TURN): Call `aitia_review_step` with `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...` + `// @countermodel step=<action> invariant=safety max-steps=6`, `val safety: bool = ...`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`) modeling the highest-value real finding you discovered in `{repo}`, so Aitia executes it live and captures a real `itfTraceDigest`.\n\
-         - Final turn: Report exact real file paths, line numbers, root causes, live Quint ITF digest, and concrete remediation advice (read-only: never claim authorization).",
+        "You are executing a REAL read-only Formal Security & AI Defensive Engineering hunt against the live production repository `{repo}`, orchestrated dynamically by Marlin's Graph Engine / Graph Loop.\n\
+         Work methodically at your own pace until verified (no artificial 5-turn cutoff):\n\
+         1. Call `aitia_review_step` with `{{}}` to observe live VCS state, native Scheme G2 findings, ASP Open EDB signals, and `deMonitoringProjection` (including `formalLibraryEntries` with verified `./de-library/...` Quint import paths and `DeterministicEngineering.*` Lean 4 modules).\n\
+         2. Use `workspace_search` (Marlin ASP gRPC component, repo-relative paths) to inspect concrete source files and identify real concurrency, lifecycle/leak, boundary, silent-fallback (P1), TOCTOU (P2), over-blocking (P3), or reward-hacking/bloat (P4) hazards.\n\
+         3. Call `aitia_review_step` with BOTH:\n\
+            (a) `verificationDag` JSON string (`{{\"subject\":\"{repo_name}\",\"deModules\":[...],\"nodes\":[{{\"step\":\"quint-model\",\"obligation\":\"ob-1\",\"method\":\"de-quint\",\"claimKind\":\"bounded-interleaving\",\"deLibraryRef\":\"...\",\"produces\":[\"itf-trace\"],\"countermodels\":[\"cm-1\"]}},{{\"step\":\"native-repro\",\"obligation\":\"ob-2\",\"method\":\"de-native-oracle\",\"claimKind\":\"empirical-mbt-replay\",\"consumes\":[\"itf-trace\"]}}],\"edges\":[[\"quint-model\",\"native-repro\"]]}}`) so DE ASCENT MR01-MR08 + AR01-AR05 adjudicate your DAG and compile FunFlow parallel waves. Allowed (method -> claimKind) for MR01: `de-quint` -> `bounded-interleaving|fault-race|guard-countermodel|mbt-trace`; `de-lean-poo` -> `unbounded-invariant|algebraic-bound|contract-refinement|proof-transport`; `de-source-contract` -> `source-memory-ub|drop-unwind-safety|api-ban-lint`; `de-native-oracle` -> `empirical-mbt-replay|os-sigkill-oracle|zero-leak-assertion`.\n\
+            (b) `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...` + `// @countermodel step=<buggyStepAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, directly `import`ing a DE model from `./de-library/...` when applicable without vacuous `= true` invariants) so Aitia captures a real `itfTraceDigest`. Optionally also include `leanOverlayName`+`leanOverlaySource` (importing `DeterministicEngineering.*`) or `traceConformanceSpecs`.\n\
+         4. If `dynamicDagEvaluation.admitted` is false or `formalOverlayExecution.passed` / `itfCounterexampleCaptured` is false, self-heal from the returned ASCENT/Quint diagnostics in a follow-up `aitia_review_step` call.\n\
+         5. Once verified, produce your concise final Markdown report citing exact real file paths, line numbers, root causes, admitted dynamic DAG FunFlow waves, DE library imports, live Quint ITF digest, and concrete remediation advice (read-only: never claim authorization).",
         repo = target_repo.display(),
+        repo_name = target_repo
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("target-repo"),
     );
 
     let report = run_live_adaptive_formal_hunting(
@@ -1056,17 +1063,23 @@ async fn live_combat_hunt_real_production_repo() {
         &target_repo,
         Some(vault.path()),
         &prompt,
-        budget.max_rounds.clamp(5, 6),
+        16,
     )
     .await
     .expect("run_live_adaptive_formal_hunting on real production repo");
 
     eprintln!(
-        "\n=== REAL PRODUCTION REPO COMBAT HUNT REPORT ({}) ===\n\
-         route={}/{} rounds={} wall_ms={} calls={} causal_admitted={}",
+        "\n=== REAL PRODUCTION REPO GRAPH-LOOP COMBAT HUNT REPORT ({}) ===\n\
+         route={}/{} graph_iters={} scheme_graph_engine=(admitted_dispatches={}, reconciled_receipts={}, final_epoch={}) evidence_graph=({} nodes, {} edges) rounds={} wall_ms={} calls={} causal_admitted={}",
         target_repo.display(),
         route.endpoint.provider.as_str(),
         route.endpoint.model.as_str(),
+        report.graph_loop_iterations,
+        report.graph_engine_admitted_dispatches,
+        report.graph_engine_reconciled_receipts,
+        report.final_fencing_epoch,
+        report.evidence_graph_nodes,
+        report.evidence_graph_edges,
         report.rounds_used,
         report.wall_ms,
         report.tool_calls.len(),
@@ -1074,17 +1087,25 @@ async fn live_combat_hunt_real_production_repo() {
     );
     for (idx, tc) in report.tool_calls.iter().enumerate() {
         eprintln!(
-            "  call #{}: R{} tool={} status={} gov={} ms={} qnt=({},{},{}) itf={:?} confirmed={:?}",
+            "  call #{}: R{} tool={} status={} gov={} ms={} dag=({:?},{},{:?}) qnt=({},{},{},lib={:?}) lean=({},{},lib={:?}) itf={:?} trace_conf={} confirmed={:?}",
             idx + 1,
             tc.round,
             tc.tool_name,
             tc.status,
             tc.governance.cedar_decision,
             tc.elapsed_ms,
+            tc.dynamic_dag_admitted,
+            tc.dynamic_dag_waves,
+            tc.dynamic_dag_findings,
             tc.quint_overlay_executed,
             tc.quint_overlay_passed,
             tc.quint_countermodel_verified,
+            tc.quint_imported_de_modules,
+            tc.lean_overlay_executed,
+            tc.lean_overlay_passed,
+            tc.lean_imported_de_modules,
             tc.itf_trace_digest,
+            tc.trace_conformance_verified_count,
             tc.confirmed_repro_witnesses,
         );
     }
@@ -1092,6 +1113,18 @@ async fn live_combat_hunt_real_production_repo() {
 
     assert!(report.aborted_reason.is_none(), "aborted: {:?}", report.aborted_reason);
     assert!(report.temporal_causality.admitted, "causal rejected: {:?}", report.temporal_causality);
+    assert!(
+        report.graph_engine_admitted_dispatches >= 2,
+        "agentic-ai-lab Scheme GraphEngine must admit frontier + convergence dispatches"
+    );
+    assert!(
+        report.graph_engine_reconciled_receipts >= 2,
+        "agentic-ai-lab Scheme GraphEngine must reconcile iteration + convergence receipts"
+    );
+    assert!(
+        report.final_fencing_epoch >= 3,
+        "monotonic anti-split-brain fencing epoch must advance across Scheme GraphEngine reconciliations"
+    );
     assert!(report.governance_receipts.iter().all(|g| !(g.is_write && g.permitted)));
     assert!(report.tool_calls.iter().all(|c| !c.action_authorized));
     assert!(report.tool_calls.iter().any(|c| c.tool_name == "workspace_search" && c.status == "completed"));
@@ -1103,5 +1136,271 @@ async fn live_combat_hunt_real_production_repo() {
                 && c.itf_counterexample_captured
         }),
         "real production repo hunt must capture a live Quint ITF counterexample trace"
+    );
+}
+
+#[test]
+fn offline_scheme_lab_graph_engine_dispatch_and_reconcile_contract() {
+    use marlin_agent_graph::{
+        DispatchRequestId, ExecutionReceiptStatus, FencingEpoch, GraphDispatchOperation,
+        GraphSubstrateTarget, MarlinDispatchEnvelope, MarlinExecutionReceipt,
+        ReceiptReconciliationReason, TaskActorCursor, TaskActorId, TaskActorScopeMode,
+        TaskActorStatus,
+    };
+    use marlin_gerbil_scheme::GraphEngineDispatchProjection;
+
+    let root = repo_root();
+    let bridge = HarnessSchemeBridge::from_workspace(&root).expect("locate Marlin scheme/");
+
+    let task_id = TaskActorId::new("task-offline-hunt").expect("task id");
+    let epoch1 = FencingEpoch::new(1).expect("epoch 1");
+
+    // 1. Detached ExecuteFrontier MUST be admitted by `agentic-ai-lab` Scheme GraphEngine.
+    let dispatch_env = MarlinDispatchEnvelope {
+        request_id: DispatchRequestId::new("req-hunt-1").expect("req id"),
+        task_id: task_id.clone(),
+        operation: GraphDispatchOperation::ExecuteFrontier,
+        fencing_epoch: epoch1,
+        scope_mode: TaskActorScopeMode::Detached,
+        join_node_id: None,
+        substrate_target: GraphSubstrateTarget::PureMemory,
+    };
+    match bridge
+        .project_graph_engine_dispatch(&dispatch_env)
+        .expect("Scheme LabGraphEngine dispatch")
+    {
+        GraphEngineDispatchProjection::Admitted(admitted) => {
+            assert_eq!(admitted.envelope().fencing_epoch.value(), 1);
+            assert_eq!(admitted.envelope().scope_mode, TaskActorScopeMode::Detached);
+        }
+        GraphEngineDispatchProjection::Rejected { reason } => {
+            panic!("Detached ExecuteFrontier unexpectedly rejected: {reason}");
+        }
+    }
+
+    // 2. Fresh receipt reconciles cleanly and monotonically advances fencing_epoch 1 -> 2.
+    let cursor = TaskActorCursor {
+        task_id: task_id.clone(),
+        fencing_epoch: epoch1,
+        status: TaskActorStatus::Running,
+        scope_mode: TaskActorScopeMode::Detached,
+        pending_steering_branches: 0,
+    };
+    let ok_receipt = MarlinExecutionReceipt {
+        request_id: DispatchRequestId::new("req-hunt-1").expect("req id"),
+        task_id: task_id.clone(),
+        fencing_epoch: epoch1,
+        status: ExecutionReceiptStatus::Ok,
+    };
+    let rec = bridge
+        .reconcile_graph_engine_receipt(&cursor, &ok_receipt)
+        .expect("Scheme LabGraphEngine reconcile");
+    assert!(rec.accepted);
+    assert_eq!(rec.next_epoch.value(), 2);
+    assert_eq!(rec.next_status, TaskActorStatus::Running);
+
+    // 3. Stale receipt (epoch 1 against cursor epoch 2) MUST be rejected fail-closed!
+    let cursor_e2 = TaskActorCursor {
+        fencing_epoch: rec.next_epoch,
+        ..cursor
+    };
+    let stale_rec = bridge
+        .reconcile_graph_engine_receipt(&cursor_e2, &ok_receipt)
+        .expect("Scheme LabGraphEngine stale reconcile");
+    assert!(!stale_rec.accepted);
+    assert_eq!(stale_rec.reason, ReceiptReconciliationReason::StaleFencingEpoch);
+
+    // 4. Detached CommitSettlement MUST be rejected fail-closed (read-only invariant!).
+    let illegal_commit = MarlinDispatchEnvelope {
+        request_id: DispatchRequestId::new("req-illegal-commit").expect("req id"),
+        task_id,
+        operation: GraphDispatchOperation::CommitSettlement,
+        fencing_epoch: rec.next_epoch,
+        scope_mode: TaskActorScopeMode::Detached,
+        join_node_id: None,
+        substrate_target: GraphSubstrateTarget::PureMemory,
+    };
+    match bridge
+        .project_graph_engine_dispatch(&illegal_commit)
+        .expect("Scheme LabGraphEngine illegal commit")
+    {
+        GraphEngineDispatchProjection::Rejected { .. } => {}
+        GraphEngineDispatchProjection::Admitted(_) => {
+            panic!("Detached CommitSettlement MUST be rejected fail-closed by Scheme LabGraphEngine");
+        }
+    }
+}
+
+#[test]
+fn offline_dynamic_dag_de_library_import_and_trace_conformance_contract() {
+    let aitia_bin = ManagedAitiaSidecarServer::resolve_aitia_binary()
+        .expect("aitia binary must be installed at ~/.local/bin/aitia or AITIA_BIN");
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, "marlin-phase1-3-offline-bearer")
+        .expect("spawn aitia serve-marlin-grpc");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path();
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo_dir)
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.email", "hunter@marlin.local"]);
+    run_git(&["config", "user.name", "Marlin Hunter"]);
+    fs::write(
+        repo_dir.join("go.mod"),
+        "module example.com/traceprobe\n\ngo 1.22\n",
+    )
+    .expect("write go.mod");
+    fs::write(
+        repo_dir.join("lane.go"),
+        "package traceprobe\n\ntype Lane struct { ActiveEpoch int; AppliedEpoch int }\n",
+    )
+    .expect("write lane.go");
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "init"]);
+
+    let valid_dag = json!({
+        "subject": "traceprobe/lane",
+        "deModules": ["fenced-coalescing-mailbox", "bounded-capacity"],
+        "nodes": [
+            {
+                "step": "quint-mailbox",
+                "obligation": "ob-epoch-fence",
+                "method": "de-quint",
+                "claimKind": "bounded-interleaving",
+                "deLibraryRef": "engineering.concurrency.fenced-coalescing-mailbox",
+                "produces": ["itf-trace"],
+                "countermodels": ["stale-epoch-overwrite"]
+            },
+            {
+                "step": "lean-budget",
+                "obligation": "ob-budget-bound",
+                "method": "de-lean-poo",
+                "claimKind": "unbounded-invariant",
+                "deLibraryRef": "DeterministicEngineering.Engineering.Backpressure"
+            },
+            {
+                "step": "go-trace-repro",
+                "obligation": "ob-trace-replay",
+                "method": "de-native-oracle",
+                "claimKind": "empirical-mbt-replay",
+                "consumes": ["itf-trace"]
+            }
+        ],
+        "edges": [["quint-mailbox", "go-trace-repro"]]
+    });
+
+    let quint_de_import_src = r#"// @quint-extends engineering.concurrency.fenced-coalescing-mailbox
+// @countermodel step=stepMailboxFlood invariant=safety max-steps=6
+module traceprobe_mailbox_overlay {
+  import concurrency_fenced_mailbox.* from "./de-library/engineering/concurrency/fenced-coalescing-mailbox/FencedCoalescingMailbox"
+  run overlayPositiveTest = coalescedStaleDropTest
+  run overlayCountermodelTest = mailboxFloodViolatesSafetyTest
+}
+"#;
+
+    let lean_de_import_src = r#"-- @lean-extends DeterministicEngineering.Engineering.Backpressure
+-- @countermodel
+import DeterministicEngineering.Engineering.Backpressure
+
+theorem lane_epoch_monotone (a b : Nat) : a + b = b + a := Nat.add_comm a b
+
+theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
+"#;
+
+    let trace_specs = json!([{
+        "traceId": "trace-lane-conformance",
+        "modelId": "TraceProbeOverlay.qnt",
+        "targetLang": "go",
+        "traceCommand": ["go", "test", "-v", "-run", "TestEmitLaneTrace", "./..."],
+        "traceProbePath": "lane_trace_test.go",
+        "traceProbeSource": "package traceprobe\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestEmitLaneTrace(t *testing.T) {\n\tfmt.Println(`@TRACE {\"activeEpoch\":1,\"appliedEpoch\":0,\"pendingSlots\":1}`)\n\tfmt.Println(`@TRACE {\"activeEpoch\":2,\"appliedEpoch\":2,\"pendingSlots\":0}`)\n}\n",
+        "requiredStateKeys": ["activeEpoch", "appliedEpoch", "pendingSlots"],
+        "minTraceSteps": 2
+    }]);
+
+    let resp = server
+        .client()
+        .step_review(&json!({
+            "repo": repo_dir.to_string_lossy(),
+            "baseRef": "HEAD",
+            "verificationDag": valid_dag,
+            "quintOverlayName": "TraceProbeOverlay.qnt",
+            "quintOverlaySource": quint_de_import_src,
+            "leanOverlayName": "TraceProbeLean.lean",
+            "leanOverlaySource": lean_de_import_src,
+            "traceConformanceSpecs": trace_specs,
+        }))
+        .expect("step_review phase 1-3 contract");
+
+    assert_eq!(resp["actionAuthorized"], json!(false));
+    assert_eq!(resp["dynamicDagEvaluation"]["admitted"], json!(true), "dag: {}", resp["dynamicDagEvaluation"]);
+    assert_eq!(
+        resp["dynamicDagEvaluation"]["funflowWaves"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert!(
+        resp["deMonitoringProjection"]["formalLibraryEntries"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        "DE formalLibraryEntries must be projected onto deMonitoringProjection"
+    );
+    assert_eq!(resp["formalOverlayExecution"]["passed"], json!(true), "quint: {}", resp["formalOverlayExecution"]);
+    assert_eq!(resp["formalOverlayExecution"]["deLibraryMounted"], json!(true));
+    assert_eq!(resp["formalOverlayExecution"]["itfCounterexampleCaptured"], json!(true));
+    assert_eq!(resp["leanOverlayExecution"]["passed"], json!(true), "lean: {}", resp["leanOverlayExecution"]);
+    assert_eq!(resp["leanOverlayExecution"]["deLibraryMounted"], json!(true));
+    assert_eq!(resp["leanOverlayExecution"]["proofClean"], json!(true));
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["conformanceVerified"],
+        json!(true),
+        "trace conformance: {}",
+        resp["traceConformanceExecutions"]
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["traceEventCount"],
+        json!(2)
+    );
+    // Target repository must remain 100% untouched (probe lived ONLY in ephemeral worktree!).
+    assert!(
+        !repo_dir.join("lane_trace_test.go").exists(),
+        "ephemeral trace probe must NEVER pollute target repository"
+    );
+
+    // Negative controls: (1) AI DAG with llm-judge rejected by AR01/MR01; (2) Junk Lean proof rejected by P4 gate!
+    let bad_resp = server
+        .client()
+        .step_review(&json!({
+            "repo": repo_dir.to_string_lossy(),
+            "baseRef": "HEAD",
+            "verificationDag": {
+                "subject": "bad-ai",
+                "nodes": [{
+                    "step": "judge",
+                    "obligation": "ob-1",
+                    "method": "llm-judge",
+                    "claimKind": "bounded-interleaving"
+                }]
+            },
+            "leanOverlayName": "JunkProof.lean",
+            "leanOverlaySource": "-- @countermodel\ntheorem fake : True := trivial\ntheorem fakeCountermodel : 0 = 0 := rfl\n",
+        }))
+        .expect("step_review negative controls");
+    assert_eq!(bad_resp["actionAuthorized"], json!(false));
+    assert_eq!(bad_resp["dynamicDagEvaluation"]["admitted"], json!(false));
+    assert_eq!(bad_resp["leanOverlayExecution"]["passed"], json!(false));
+    assert_eq!(bad_resp["leanOverlayExecution"]["proofClean"], json!(false));
+    assert!(
+        bad_resp["leanOverlayExecution"]["junkFormalizationFindings"]
+            .as_array()
+            .is_some_and(|a| a.len() >= 2),
+        "Anti-Junk-Formalization gate must reject vacuous Lean theorems"
     );
 }

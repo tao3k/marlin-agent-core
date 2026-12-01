@@ -17,14 +17,27 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
+use marlin_agent_graph::{
+    DispatchRequestId, ExecutionReceiptStatus, FencingEpoch, GraphDispatchOperation,
+    GraphSubstrateTarget, MarlinDispatchEnvelope, MarlinExecutionReceipt, TaskActorCursor,
+    TaskActorId, TaskActorScopeMode, TaskActorStatus,
+};
+use marlin_agent_kernel::{
+    GraphLoopContinuationInput, GraphLoopContinuationPlanner, GraphNodeExecutor,
+    TokioGraphLoopController, TokioGraphLoopKernel,
+};
+use marlin_gerbil_scheme::GraphEngineDispatchProjection;
 use marlin_agent_protocol::{
-    AgentTraceSpanRecord, ModelGatewayCompletionChoice, ModelGatewayCompletionOptions,
-    ModelGatewayError, ModelGatewayMessage, ModelGatewayMessageRole, ModelGatewayRequest,
+    AgentTraceSpanRecord, GraphLoopContinuationAction, GraphLoopContinuationDecision,
+    GraphLoopContinuationReceipt, GraphLoopEvidencePolicy, GraphLoopExecutionRequest,
+    GraphLoopRunRequest, GraphLoopStopPolicy, GraphNodeExecutionReceipt, GraphNodeInvocation,
+    ModelGatewayCompletionChoice, ModelGatewayCompletionOptions, ModelGatewayError,
+    ModelGatewayMessage, ModelGatewayMessageRole, ModelGatewayRequest, ModelToolCall,
     ModelToolChoice, ModelToolDefinition, tool_gateway_message, user_gateway_message,
 };
 use marlin_agent_runtime::{
-    ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, TokioAgentRuntime,
-    TokioAgentRuntimeBuildRequest, ToolRuntime,
+    ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, RuntimeContext, RuntimeEvent,
+    RuntimeFuture, TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolRuntime,
 };
 use marlin_agent_search_engine::{
     SearchDslSessionId, WorkspaceIndexConfig, open_or_build_workspace_index_safe,
@@ -40,11 +53,12 @@ pub use marlin_agent_tooling::{
     ManagedAitiaSidecarServer,
 };
 use serde_json::Value;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_stream::StreamExt;
 use tracing::Instrument;
 use tracing::instrument::WithSubscriber;
 
-use crate::TraceRecorder;
+use crate::{AgentHarnessGraphBuilder, AgentHarnessRuntime, AgentHarnessScenario, TraceRecorder};
 
 use super::artifacts::TrajectoryBuilder;
 use super::config::LiveWeaverRoute;
@@ -185,16 +199,32 @@ pub struct AitiaReviewCallTelemetry {
     pub de_activation_mode: Option<String>,
     pub de_enabled_modules: Vec<String>,
     pub de_required_asp_lenses: Vec<String>,
+    pub dynamic_dag_admitted: Option<bool>,
+    pub dynamic_dag_waves: usize,
+    pub dynamic_dag_findings: Vec<String>,
+    pub quint_de_library_mounted: bool,
+    pub quint_imported_de_modules: Vec<String>,
+    pub lean_de_library_mounted: bool,
+    pub lean_imported_de_modules: Vec<String>,
+    pub trace_conformance_verified_count: usize,
     pub dsl_grammar_emitted: bool,
     pub action_authorized: bool,
     pub magit_snapshot: Option<AitiaMagitReviewSnapshot>,
 }
 
-/// Complete typed report for a live Weaver LLM tool-calling eval over `aitia_review_step`.
+/// Complete typed report for a live Weaver LLM tool-calling eval driven by
+/// `agentic-ai-lab`'s Scheme `GraphEngine` (`marlin-agent-core/scheme/graph-engine`)
+/// bridged into Marlin's `TokioGraphLoopController` + `TokioGraphLoopKernel`.
 #[derive(Clone, Debug)]
 pub struct LiveAitiaReviewReport {
     pub scenario_id: String,
     pub rounds_used: usize,
+    pub graph_loop_iterations: usize,
+    pub graph_engine_admitted_dispatches: usize,
+    pub graph_engine_reconciled_receipts: usize,
+    pub final_fencing_epoch: u64,
+    pub evidence_graph_nodes: usize,
+    pub evidence_graph_edges: usize,
     pub wall_ms: u64,
     pub turns: Vec<TurnTelemetry>,
     pub tool_calls: Vec<AitiaReviewCallTelemetry>,
@@ -232,27 +262,24 @@ pub async fn run_live_aitia_review_eval(
         model.id = route.endpoint.model.as_str(),
     );
 
-    let handler = AitiaReviewToolHandler::new(
+    let aitia_handler = Arc::new(AitiaReviewToolHandler::new(
         client.clone(),
         default_repo.to_path_buf(),
         external_vault_dir.map(Path::to_path_buf),
-    );
-    let (runtime_owner, _events) =
-        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(8));
+    ));
 
     let empty_search_handlers: BTreeMap<String, Arc<GrpcSearchToolHandler>> = BTreeMap::new();
     run_live_aitia_review_eval_traced(
         route,
-        &handler,
-        &empty_search_handlers,
-        &runtime_owner,
+        aitia_handler,
+        Arc::new(empty_search_handlers),
         scheme_bridge,
         vec![tool_def],
-        &governance_gate,
+        Arc::new(governance_gate),
         &recorder,
         scenario_id,
         user_prompt,
-        max_rounds.clamp(1, 4),
+        max_rounds.clamp(1, 16),
     )
     .instrument(scenario_span)
     .with_subscriber(recorder.clone())
@@ -342,157 +369,289 @@ pub async fn run_live_adaptive_formal_hunting(
     }
     tool_defs.push(aitia_tool_def);
 
-    let aitia_handler = AitiaReviewToolHandler::new(
-        client.clone(),
-        target_repo.to_path_buf(),
-        external_vault_dir.map(Path::to_path_buf),
-    )
-    .with_workspace_index(Arc::clone(&shared_index));
+    let aitia_handler = Arc::new(
+        AitiaReviewToolHandler::new(
+            client.clone(),
+            target_repo.to_path_buf(),
+            external_vault_dir.map(Path::to_path_buf),
+        )
+        .with_workspace_index(Arc::clone(&shared_index)),
+    );
 
     let report = run_live_aitia_review_eval_traced(
         route,
-        &aitia_handler,
-        &search_handlers,
-        &runtime_owner,
+        aitia_handler,
+        Arc::new(search_handlers),
         scheme_bridge,
         tool_defs,
-        &governance_gate,
+        Arc::new(governance_gate),
         &recorder,
         scenario_id,
         user_prompt,
-        max_rounds.clamp(1, 6),
+        max_rounds.clamp(1, 24),
     )
     .instrument(scenario_span)
     .with_subscriber(recorder.clone())
     .await;
 
     drop(search_grpc_server);
+    drop(runtime_owner);
     report
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_live_aitia_review_eval_traced(
-    route: &LiveWeaverRoute,
-    handler: &AitiaReviewToolHandler,
-    search_handlers: &BTreeMap<String, Arc<GrpcSearchToolHandler>>,
-    runtime_owner: &TokioAgentRuntime,
-    scheme_bridge: &HarnessSchemeBridge,
-    tool_defs: Vec<ModelToolDefinition>,
-    governance_gate: &CompiledHarnessGovernanceGate,
-    recorder: &TraceRecorder,
-    scenario_id: &str,
-    user_prompt: &str,
-    max_rounds: usize,
-) -> Result<LiveAitiaReviewReport, String> {
-    let started = Instant::now();
-    let tool_options = ModelGatewayCompletionOptions {
-        tools: Some(tool_defs),
-        tool_choice: Some(ModelToolChoice::Auto),
-        ..ModelGatewayCompletionOptions::default()
-    };
+struct PendingGraphToolNode {
+    round: usize,
+    turn_ev_id: String,
+    call: ModelToolCall,
+}
 
-    let mut messages: Vec<ModelGatewayMessage> = vec![user_gateway_message(user_prompt)];
-    let mut trajectory = TrajectoryBuilder::new(started);
-    let prompt_ev = trajectory.push(
-        TrajectoryEventKind::PromptSubmitted,
-        Vec::new(),
-        format!("scenario={scenario_id}"),
-    );
-    let mut last_frontier = vec![prompt_ev];
+struct HuntingGraphLoopState {
+    scenario_id: String,
+    task_actor_cursor: TaskActorCursor,
+    active_request_id: DispatchRequestId,
+    graph_engine_admitted_dispatches: usize,
+    graph_engine_reconciled_receipts: usize,
+    messages: Vec<ModelGatewayMessage>,
+    trajectory: TrajectoryBuilder,
+    last_frontier: Vec<String>,
+    pending_tool_nodes: BTreeMap<String, PendingGraphToolNode>,
+    pending_tool_order: Vec<String>,
+    round_events: Vec<String>,
+    turns: Vec<TurnTelemetry>,
+    tool_calls: Vec<AitiaReviewCallTelemetry>,
+    governance_receipts: Vec<GovernanceDecisionReceipt>,
+    final_answer: String,
+    aborted_reason: Option<String>,
+    next_round: usize,
+    max_iterations: usize,
+}
 
-    let mut turns = Vec::new();
-    let mut tool_calls = Vec::new();
-    let mut governance_receipts = Vec::new();
-    let mut final_answer = String::new();
-    let mut aborted_reason = None;
+#[derive(Clone)]
+struct WeaverModelGraphNodeExecutor {
+    route: LiveWeaverRoute,
+    tool_options: ModelGatewayCompletionOptions,
+    state: Arc<AsyncMutex<HuntingGraphLoopState>>,
+}
 
-    for round in 1..=max_rounds {
-        let is_synthesis_turn = max_rounds > 1 && round == max_rounds && !tool_calls.is_empty();
-        let is_penultimate_tool_turn =
-            max_rounds >= 3 && round + 1 == max_rounds && !search_handlers.is_empty();
-        if is_synthesis_turn {
-            messages.push(user_gateway_message(
-                "Final turn (no more tool calls). Write your concise, verified SDLC review report directly from the `aitia_review_step` evidence already gathered, including findings, ASCENT world convergence status, Quint/Lean overlay verification & archive paths, and recommended DE formal models.",
-            ));
-        } else if is_penultimate_tool_turn {
-            let has_verified_quint = tool_calls
-                .iter()
-                .any(|c: &AitiaReviewCallTelemetry| {
-                    c.quint_overlay_executed && c.quint_overlay_passed
-                });
-            if !has_verified_quint {
-                messages.push(user_gateway_message(
-                    "Last tool-calling turn before final report: stop searching and call `aitia_review_step` now with your project-tailored `quintOverlaySource` (including `// @countermodel step=<action> invariant=safety max-steps=6` for live ITF capture) and/or `reproWitnessSpecs`.",
-                ));
-            }
-        }
-
-        let turn_started = Instant::now();
-        let request = if is_synthesis_turn {
-            ModelGatewayRequest::new(route.endpoint.clone(), messages.clone())
-        } else {
-            ModelGatewayRequest::new(route.endpoint.clone(), messages.clone())
-                .with_options(tool_options.clone())
-        };
-        let stream_res = collect_streaming_turn(route.gateway.as_ref(), request).await;
-        let turn_ms = u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        let (text, thinking, choice_opt, tool_requested) = match stream_res {
-            Ok(v) => v,
-            Err(err) => {
-                aborted_reason = Some(format!("round {round} gateway error: {err}"));
-                break;
-            }
-        };
-        let Some(choice) = choice_opt else {
-            aborted_reason = Some(format!("round {round} returned no assistant choice"));
-            break;
-        };
-
-        turns.push(TurnTelemetry {
-            round,
-            turn_ms,
-            thinking_bytes: thinking.len(),
-            text_bytes: text.len().max(choice.message.content.len()),
-            tool_calls: if is_synthesis_turn {
-                0
-            } else {
-                choice.message.tool_calls.len()
-            },
-            finish_reason: choice.finish_reason.clone(),
-            thinking_verified: true,
-        });
-
-        let turn_ev = trajectory.push(
-            TrajectoryEventKind::ModelTurnCompleted,
-            last_frontier.clone(),
-            format!("round={round} tools={}", choice.message.tool_calls.len()),
-        );
-
-        let assistant_msg = choice.message;
-        let requested_calls = assistant_msg.tool_calls.clone();
-        if is_synthesis_turn || (!tool_requested && requested_calls.is_empty()) {
-            final_answer = if assistant_msg.content.is_empty() {
-                text
-            } else {
-                assistant_msg.content
+impl GraphNodeExecutor for WeaverModelGraphNodeExecutor {
+    fn execute_node(
+        &self,
+        invocation: GraphNodeInvocation,
+        context: RuntimeContext,
+    ) -> RuntimeFuture<GraphNodeExecutionReceipt> {
+        let route = self.route.clone();
+        let tool_options = self.tool_options.clone();
+        let state = Arc::clone(&self.state);
+        Box::pin(async move {
+            let (round, request, is_final_safety_cap) = {
+                let mut st = state.lock().await;
+                if !st.round_events.is_empty() {
+                    let prev = std::mem::take(&mut st.round_events);
+                    st.last_frontier = prev;
+                }
+                let round = st.next_round;
+                st.next_round += 1;
+                let is_final_safety_cap =
+                    st.max_iterations > 1 && round >= st.max_iterations && !st.tool_calls.is_empty();
+                if is_final_safety_cap {
+                    st.messages.push(user_gateway_message(
+                        "Safety iteration ceiling reached (tools disabled). Write your concise, verified Markdown report directly from all evidence gathered so far.",
+                    ));
+                }
+                let req = if is_final_safety_cap {
+                    ModelGatewayRequest::new(route.endpoint.clone(), st.messages.clone())
+                } else {
+                    ModelGatewayRequest::new(route.endpoint.clone(), st.messages.clone())
+                        .with_options(tool_options.clone())
+                };
+                (round, req, is_final_safety_cap)
             };
-            if final_answer.trim().is_empty() {
-                aborted_reason = Some(format!("round {round} returned empty final answer"));
+
+            let turn_started = Instant::now();
+            let stream_res = collect_streaming_turn_with_retry(
+                route.gateway.as_ref(),
+                request,
+                round,
+            )
+            .await;
+            let turn_ms = u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+            let (text, thinking, choice_opt, tool_requested) = match stream_res {
+                Ok(v) => v,
+                Err(err) => {
+                    let mut st = state.lock().await;
+                    st.aborted_reason = Some(format!("graph iteration {round} gateway error: {err}"));
+                    return GraphNodeExecutionReceipt::failed(
+                        invocation.node_id,
+                        invocation.executor,
+                        vec![format!("weaver gateway error: {err}")],
+                    );
+                }
+            };
+            let Some(choice) = choice_opt else {
+                let mut st = state.lock().await;
+                st.aborted_reason = Some(format!(
+                    "graph iteration {round} returned no assistant choice"
+                ));
+                return GraphNodeExecutionReceipt::failed(
+                    invocation.node_id,
+                    invocation.executor,
+                    vec!["empty assistant choice".to_owned()],
+                );
+            };
+
+            let assistant_msg = choice.message;
+            let requested_calls = if is_final_safety_cap {
+                Vec::new()
             } else {
-                let _ = trajectory.push(
+                assistant_msg.tool_calls.clone()
+            };
+            let text_bytes = text.len().max(assistant_msg.content.len());
+            eprintln!(
+                "[graph-loop] node={} round={} ms={} thinking_bytes={} text_bytes={} tool_calls={} finish={:?}",
+                invocation.node_id.as_str(),
+                round,
+                turn_ms,
+                thinking.len(),
+                text_bytes,
+                requested_calls.len(),
+                choice.finish_reason,
+            );
+
+            let _ = context
+                .emit(RuntimeEvent::new(
+                    "marlin.graph.model",
+                    format!(
+                        "node={} round={} tools={} ms={}",
+                        invocation.node_id.as_str(),
+                        round,
+                        requested_calls.len(),
+                        turn_ms
+                    ),
+                ))
+                .await;
+
+            let mut st = state.lock().await;
+            st.turns.push(TurnTelemetry {
+                round,
+                turn_ms,
+                thinking_bytes: thinking.len(),
+                text_bytes,
+                tool_calls: requested_calls.len(),
+                finish_reason: choice.finish_reason.clone(),
+                thinking_verified: true,
+            });
+            let parent_frontier = st.last_frontier.clone();
+            let turn_ev = st.trajectory.push(
+                TrajectoryEventKind::ModelTurnCompleted,
+                parent_frontier,
+                format!("round={round} tools={}", requested_calls.len()),
+            );
+
+            if is_final_safety_cap || (!tool_requested && requested_calls.is_empty()) {
+                let mut answer = if assistant_msg.content.is_empty() {
+                    text
+                } else {
+                    assistant_msg.content
+                };
+                if answer.trim().is_empty() && is_final_safety_cap {
+                    let mut retry_msgs = st.messages.clone();
+                    retry_msgs.push(user_gateway_message(
+                        "Provide your concise final Markdown findings summary in plain text now (no tool calls).",
+                    ));
+                    drop(st);
+                    let retry_req = ModelGatewayRequest::new(route.endpoint.clone(), retry_msgs);
+                    if let Ok((retry_text, _, Some(retry_choice), _)) =
+                        collect_streaming_turn(route.gateway.as_ref(), retry_req).await
+                    {
+                        answer = if retry_choice.message.content.is_empty() {
+                            retry_text
+                        } else {
+                            retry_choice.message.content
+                        };
+                    }
+                    st = state.lock().await;
+                }
+                st.final_answer = answer;
+                st.pending_tool_order.clear();
+                st.pending_tool_nodes.clear();
+                if st.final_answer.trim().is_empty() {
+                    st.aborted_reason =
+                        Some(format!("graph iteration {round} returned empty final answer"));
+                    return GraphNodeExecutionReceipt::failed(
+                        invocation.node_id,
+                        invocation.executor,
+                        vec!["empty final answer".to_owned()],
+                    );
+                }
+                let chars = st.final_answer.chars().count();
+                let _ = st.trajectory.push(
                     TrajectoryEventKind::FinalAnswerProduced,
                     vec![turn_ev],
-                    format!("chars={}", final_answer.chars().count()),
+                    format!("chars={chars}"),
+                );
+                return GraphNodeExecutionReceipt::completed(
+                    invocation.node_id,
+                    invocation.executor,
                 );
             }
-            break;
-        }
 
-        messages.push(assistant_msg);
-        let mut round_events = Vec::with_capacity(requested_calls.len());
+            st.messages.push(assistant_msg);
+            st.pending_tool_nodes.clear();
+            st.pending_tool_order.clear();
+            for (idx, call) in requested_calls.into_iter().enumerate() {
+                let node_id = format!("tool-r{round}-{idx}");
+                st.pending_tool_order.push(node_id.clone());
+                st.pending_tool_nodes.insert(
+                    node_id,
+                    PendingGraphToolNode {
+                        round,
+                        turn_ev_id: turn_ev.clone(),
+                        call,
+                    },
+                );
+            }
+            GraphNodeExecutionReceipt::completed(invocation.node_id, invocation.executor)
+        })
+    }
+}
 
-        for call in requested_calls {
+#[derive(Clone)]
+struct GovernedComponentToolGraphNodeExecutor {
+    aitia_handler: Arc<AitiaReviewToolHandler>,
+    search_handlers: Arc<BTreeMap<String, Arc<GrpcSearchToolHandler>>>,
+    governance_gate: Arc<CompiledHarnessGovernanceGate>,
+    state: Arc<AsyncMutex<HuntingGraphLoopState>>,
+}
+
+impl GraphNodeExecutor for GovernedComponentToolGraphNodeExecutor {
+    fn execute_node(
+        &self,
+        invocation: GraphNodeInvocation,
+        context: RuntimeContext,
+    ) -> RuntimeFuture<GraphNodeExecutionReceipt> {
+        let aitia_handler = Arc::clone(&self.aitia_handler);
+        let search_handlers = Arc::clone(&self.search_handlers);
+        let governance_gate = Arc::clone(&self.governance_gate);
+        let state = Arc::clone(&self.state);
+        Box::pin(async move {
+            let pending = {
+                let mut st = state.lock().await;
+                st.pending_tool_nodes.remove(invocation.node_id.as_str())
+            };
+            let Some(pending) = pending else {
+                return GraphNodeExecutionReceipt::failed(
+                    invocation.node_id,
+                    invocation.executor,
+                    vec!["missing pending tool call for graph node".to_owned()],
+                );
+            };
+            let PendingGraphToolNode {
+                round,
+                turn_ev_id,
+                call,
+                ..
+            } = pending;
             let tool_name = call.name.as_str().to_owned();
             let call_id_str = call.id.as_str().to_owned();
             let declared_cap = if tool_name == AITIA_REVIEW_TOOL_NAME {
@@ -502,36 +661,48 @@ async fn run_live_aitia_review_eval_traced(
             } else {
                 None
             };
-            let gov_receipt = governance_gate.evaluate_tool_call(
-                scenario_id,
-                &call_id_str,
-                &tool_name,
-                declared_cap,
-            );
-            let gov_ev = trajectory.push(
-                if gov_receipt.permitted {
-                    TrajectoryEventKind::GovernancePermitted
-                } else {
-                    TrajectoryEventKind::GovernanceDenied
-                },
-                vec![turn_ev.clone()],
-                format!(
-                    "tool={tool_name} cap={} cedar={}",
-                    gov_receipt.capability, gov_receipt.cedar_decision
-                ),
-            );
-            governance_receipts.push(gov_receipt.clone());
+            let (gov_receipt, gov_ev) = {
+                let mut st = state.lock().await;
+                let scenario_id = st.scenario_id.clone();
+                let gov_receipt = governance_gate.evaluate_tool_call(
+                    &scenario_id,
+                    &call_id_str,
+                    &tool_name,
+                    declared_cap,
+                );
+                let gov_ev = st.trajectory.push(
+                    if gov_receipt.permitted {
+                        TrajectoryEventKind::GovernancePermitted
+                    } else {
+                        TrajectoryEventKind::GovernanceDenied
+                    },
+                    vec![turn_ev_id],
+                    format!(
+                        "tool={tool_name} cap={} cedar={}",
+                        gov_receipt.capability, gov_receipt.cedar_decision
+                    ),
+                );
+                st.governance_receipts.push(gov_receipt.clone());
+                (gov_receipt, gov_ev)
+            };
 
             let req_val = Value::Object(call.arguments.clone());
             if !gov_receipt.permitted {
                 let denial = gov_receipt.reason.clone();
-                let ev = trajectory.push(
+                let _ = context
+                    .emit(RuntimeEvent::new(
+                        "marlin.graph.cedar_deny",
+                        format!("node={} tool={tool_name}", invocation.node_id.as_str()),
+                    ))
+                    .await;
+                let mut st = state.lock().await;
+                let ev = st.trajectory.push(
                     TrajectoryEventKind::ToolDenied,
                     vec![gov_ev],
                     format!("tool={tool_name} denied"),
                 );
-                round_events.push(ev);
-                tool_calls.push(empty_call_telemetry(
+                st.round_events.push(ev);
+                st.tool_calls.push(empty_call_telemetry(
                     round,
                     call_id_str,
                     tool_name,
@@ -541,32 +712,60 @@ async fn run_live_aitia_review_eval_traced(
                     "denied",
                     gov_receipt,
                 ));
-                messages.push(tool_gateway_message(call.id, denial));
-                continue;
+                st.messages.push(tool_gateway_message(call.id, denial));
+                return GraphNodeExecutionReceipt::completed(
+                    invocation.node_id,
+                    invocation.executor,
+                );
             }
 
             let call_started = Instant::now();
             let is_asp_search = search_handlers.contains_key(&tool_name);
             let outcome = if let Some(search_handler) = search_handlers.get(&tool_name) {
                 search_handler
-                    .run_tool(call.clone(), runtime_owner.context())
+                    .run_tool(call.clone(), context.child_context())
                     .await
             } else {
-                handler
-                    .run_tool(call.clone(), runtime_owner.context())
+                aitia_handler
+                    .run_tool(call.clone(), context.child_context())
                     .await
             };
             let elapsed_ms = u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
+            let event_kind = if is_asp_search {
+                "marlin.graph.asp_grpc"
+            } else {
+                "marlin.graph.aitia_grpc"
+            };
+            eprintln!(
+                "[graph-loop] tool_node={} tool={} component={} ms={elapsed_ms}",
+                invocation.node_id.as_str(),
+                tool_name,
+                if is_asp_search { "asp-grpc" } else { "aitia-grpc" },
+            );
+            let _ = context
+                .emit(RuntimeEvent::new(
+                    event_kind,
+                    format!(
+                        "node={} tool={tool_name} ms={elapsed_ms}",
+                        invocation.node_id.as_str()
+                    ),
+                ))
+                .await;
+
+            let mut st = state.lock().await;
             match outcome {
                 ModelToolOutcome::Completed(body) => {
                     if is_asp_search {
-                        let ev = trajectory.push(
+                        let ev = st.trajectory.push(
                             TrajectoryEventKind::ToolSearchCompleted,
                             vec![gov_ev],
-                            format!("tool={tool_name} component=asp-grpc bytes={} ms={elapsed_ms}", body.len()),
+                            format!(
+                                "tool={tool_name} component=asp-grpc bytes={} ms={elapsed_ms}",
+                                body.len()
+                            ),
                         );
-                        round_events.push(ev);
+                        st.round_events.push(ev);
                         let mut tel = empty_call_telemetry(
                             round,
                             call_id_str,
@@ -578,24 +777,29 @@ async fn run_live_aitia_review_eval_traced(
                             gov_receipt,
                         );
                         tel.action_authorized = false;
-                        tool_calls.push(tel);
-                        messages.push(tool_gateway_message(call.id, body));
-                        continue;
+                        st.tool_calls.push(tel);
+                        st.messages.push(tool_gateway_message(call.id, body));
+                        return GraphNodeExecutionReceipt::completed(
+                            invocation.node_id,
+                            invocation.executor,
+                        );
                     }
                     let resp: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let magit_snapshot = AitiaMagitReviewSnapshot::from_review_response(&resp).ok();
                     let cas_hit = resp["sharedPrefix"]["sharedPrefixCasHit"]
                         .as_bool()
                         .unwrap_or(false);
-                    let rule_packs_applied: Vec<String> = resp["sharedPrefix"]["rulePacksApplied"]
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let str_vec = |val: &Value| -> Vec<String> {
+                        val.as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let rule_packs_applied = str_vec(&resp["sharedPrefix"]["rulePacksApplied"]);
                     let compact_choices = resp["compactChoices"].as_bool().unwrap_or(false);
                     let quint_overlay_executed = resp["formalOverlayExecution"]["machineExecuted"]
                         .as_bool()
@@ -666,16 +870,6 @@ async fn run_live_aitia_review_eval_traced(
                     let recommended_models_count = resp["recommendedFormalModels"]
                         .as_array()
                         .map_or(0, Vec::len);
-                    let str_vec = |val: &Value| -> Vec<String> {
-                        val.as_array()
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    };
                     let confirmed_repro_witnesses = str_vec(&resp["confirmedReproWitnesses"]);
                     let unconfirmed_repro_witnesses = str_vec(&resp["unconfirmedReproWitnesses"]);
                     let failed_repro_patches = str_vec(&resp["failedReproPatches"]);
@@ -687,18 +881,49 @@ async fn run_live_aitia_review_eval_traced(
                         str_vec(&resp["deMonitoringProjection"]["enabledModules"]);
                     let de_required_asp_lenses =
                         str_vec(&resp["deMonitoringProjection"]["requiredAspLenses"]);
+                    let dynamic_dag_admitted = resp["dynamicDagEvaluation"]["admitted"].as_bool();
+                    let dynamic_dag_waves = resp["dynamicDagEvaluation"]["funflowWaves"]
+                        .as_array()
+                        .map_or(0, Vec::len);
+                    let mut dynamic_dag_findings =
+                        str_vec(&resp["dynamicDagEvaluation"]["schemaErrors"]);
+                    for key in ["mrFindings", "arFindings"] {
+                        if let Some(arr) = resp["dynamicDagEvaluation"][key].as_array() {
+                            for item in arr {
+                                dynamic_dag_findings.push(item.to_string());
+                            }
+                        }
+                    }
+                    let quint_de_library_mounted = resp["formalOverlayExecution"]
+                        ["deLibraryMounted"]
+                        .as_bool()
+                        .unwrap_or(false);
+                    let quint_imported_de_modules =
+                        str_vec(&resp["formalOverlayExecution"]["importedDeLibraryModules"]);
+                    let lean_de_library_mounted = resp["leanOverlayExecution"]["deLibraryMounted"]
+                        .as_bool()
+                        .unwrap_or(false);
+                    let lean_imported_de_modules =
+                        str_vec(&resp["leanOverlayExecution"]["importedDeLibraryModules"]);
+                    let trace_conformance_verified_count = resp["traceConformanceExecutions"]
+                        .as_array()
+                        .map_or(0, |arr| {
+                            arr.iter()
+                                .filter(|e| e["conformanceVerified"].as_bool() == Some(true))
+                                .count()
+                        });
                     let dsl_grammar_emitted = resp.get("dslGrammar").is_some();
                     let action_authorized = resp["actionAuthorized"].as_bool().unwrap_or(true);
 
-                    let ev = trajectory.push(
+                    let ev = st.trajectory.push(
                         TrajectoryEventKind::ToolSearchCompleted,
                         vec![gov_ev],
                         format!(
                             "tool={tool_name} cas={cas_hit} valid={plan_validated} worlds={world_count} ms={elapsed_ms}"
                         ),
                     );
-                    round_events.push(ev);
-                    tool_calls.push(AitiaReviewCallTelemetry {
+                    st.round_events.push(ev);
+                    st.tool_calls.push(AitiaReviewCallTelemetry {
                         round,
                         call_id: call_id_str,
                         tool_name,
@@ -736,20 +961,28 @@ async fn run_live_aitia_review_eval_traced(
                         de_activation_mode,
                         de_enabled_modules,
                         de_required_asp_lenses,
+                        dynamic_dag_admitted,
+                        dynamic_dag_waves,
+                        dynamic_dag_findings,
+                        quint_de_library_mounted,
+                        quint_imported_de_modules,
+                        lean_de_library_mounted,
+                        lean_imported_de_modules,
+                        trace_conformance_verified_count,
                         dsl_grammar_emitted,
                         action_authorized,
                         magit_snapshot,
                     });
-                    messages.push(tool_gateway_message(call.id, body));
+                    st.messages.push(tool_gateway_message(call.id, body));
                 }
                 ModelToolOutcome::Failed(err_msg) => {
-                    let ev = trajectory.push(
+                    let ev = st.trajectory.push(
                         TrajectoryEventKind::ToolSearchFailed,
                         vec![gov_ev],
                         format!("tool={tool_name} err={err_msg}"),
                     );
-                    round_events.push(ev);
-                    tool_calls.push(empty_call_telemetry(
+                    st.round_events.push(ev);
+                    st.tool_calls.push(empty_call_telemetry(
                         round,
                         call_id_str,
                         tool_name,
@@ -759,36 +992,453 @@ async fn run_live_aitia_review_eval_traced(
                         "failed",
                         gov_receipt,
                     ));
-                    messages.push(tool_gateway_message(call.id, err_msg));
+                    st.messages.push(tool_gateway_message(call.id, err_msg));
                 }
             }
-        }
-        if !round_events.is_empty() {
-            last_frontier = round_events;
-        }
-        if round == max_rounds && final_answer.is_empty() {
-            aborted_reason = Some(format!(
-                "reached max_rounds budget ({max_rounds}) without final answer"
+            GraphNodeExecutionReceipt::completed(invocation.node_id, invocation.executor)
+        })
+    }
+}
+
+/// Dynamic Graph Loop continuation planner bridging `agentic-ai-lab`'s Scheme
+/// `GraphEngine` library (composed by `marlin-agent-core/scheme/graph-engine`)
+/// into Marlin's `TokioGraphLoopController`:
+/// - Reconciles every iteration's `MarlinExecutionReceipt` against the live
+///   `TaskActorCursor` (monotonic `fencing_epoch`, anti-split-brain) via Scheme
+///   `:marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-reconcile-receipt-vector-abi`.
+/// - Admits every continuation (`ExecuteFrontier`) and final convergence
+///   (`ConvergeApex`) under `TaskActorScopeMode::Detached` (read-only) via Scheme
+///   `:marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-dispatch-vector`.
+/// - Rewrites the execution DAG dynamically per iteration (ASP gRPC + Aitia gRPC
+///   + Cedar governance nodes -> next reasoning node) until natural convergence.
+struct AdaptiveFormalHuntingGraphPlanner {
+    scheme_bridge: HarnessSchemeBridge,
+    search_tool_names: Arc<Vec<String>>,
+    state: Arc<AsyncMutex<HuntingGraphLoopState>>,
+}
+
+impl GraphLoopContinuationPlanner for AdaptiveFormalHuntingGraphPlanner {
+    fn decide(
+        &self,
+        input: GraphLoopContinuationInput,
+    ) -> RuntimeFuture<GraphLoopContinuationDecision> {
+        let scheme_bridge = self.scheme_bridge.clone();
+        let search_tool_names = Arc::clone(&self.search_tool_names);
+        let state = Arc::clone(&self.state);
+        Box::pin(async move {
+            let mut st = state.lock().await;
+            let iter_status = if st.aborted_reason.is_some() {
+                ExecutionReceiptStatus::Failed
+            } else {
+                ExecutionReceiptStatus::Ok
+            };
+            let iter_receipt = MarlinExecutionReceipt {
+                request_id: st.active_request_id.clone(),
+                task_id: st.task_actor_cursor.task_id.clone(),
+                fencing_epoch: st.task_actor_cursor.fencing_epoch,
+                status: iter_status,
+            };
+            match scheme_bridge
+                .reconcile_graph_engine_receipt(&st.task_actor_cursor, &iter_receipt)
+            {
+                Ok(decision) if decision.accepted => {
+                    st.task_actor_cursor.fencing_epoch = decision.next_epoch;
+                    st.task_actor_cursor.status = decision.next_status;
+                    st.graph_engine_reconciled_receipts += 1;
+                }
+                Ok(decision) => {
+                    let msg = format!(
+                        "Scheme LabGraphEngine rejected execution receipt (reason={:?}, epoch={})",
+                        decision.reason,
+                        st.task_actor_cursor.fencing_epoch.value()
+                    );
+                    st.aborted_reason.get_or_insert_with(|| msg.clone());
+                    return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                        input.run_id,
+                        input.iteration_id,
+                        GraphLoopContinuationAction::Deny { reason: msg },
+                    ));
+                }
+                Err(err) => {
+                    let msg = format!("Scheme LabGraphEngine reconcile bridge error: {err}");
+                    st.aborted_reason.get_or_insert_with(|| msg.clone());
+                    return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                        input.run_id,
+                        input.iteration_id,
+                        GraphLoopContinuationAction::Deny { reason: msg },
+                    ));
+                }
+            }
+
+            if let Some(ref reason) = st.aborted_reason {
+                return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                    input.run_id,
+                    input.iteration_id,
+                    GraphLoopContinuationAction::Deny {
+                        reason: reason.clone(),
+                    },
+                ));
+            }
+            if !st.final_answer.trim().is_empty() && st.pending_tool_order.is_empty() {
+                let converge_req_id = DispatchRequestId::new(format!(
+                    "req-{}-converge-e{}",
+                    st.scenario_id,
+                    st.task_actor_cursor.fencing_epoch.value()
+                ))
+                .expect("valid converge request id");
+                let converge_env = MarlinDispatchEnvelope {
+                    request_id: converge_req_id.clone(),
+                    task_id: st.task_actor_cursor.task_id.clone(),
+                    operation: GraphDispatchOperation::ConvergeApex,
+                    fencing_epoch: st.task_actor_cursor.fencing_epoch,
+                    scope_mode: st.task_actor_cursor.scope_mode,
+                    join_node_id: None,
+                    substrate_target: GraphSubstrateTarget::PureMemory,
+                };
+                match scheme_bridge.project_graph_engine_dispatch(&converge_env) {
+                    Ok(GraphEngineDispatchProjection::Admitted(_)) => {
+                        st.graph_engine_admitted_dispatches += 1;
+                        st.active_request_id = converge_req_id.clone();
+                        let converge_receipt = MarlinExecutionReceipt {
+                            request_id: converge_req_id,
+                            task_id: st.task_actor_cursor.task_id.clone(),
+                            fencing_epoch: st.task_actor_cursor.fencing_epoch,
+                            status: ExecutionReceiptStatus::Ok,
+                        };
+                        match scheme_bridge.reconcile_graph_engine_receipt(
+                            &st.task_actor_cursor,
+                            &converge_receipt,
+                        ) {
+                            Ok(dec) if dec.accepted => {
+                                st.task_actor_cursor.fencing_epoch = dec.next_epoch;
+                                st.task_actor_cursor.status = dec.next_status;
+                                st.graph_engine_reconciled_receipts += 1;
+                                eprintln!(
+                                    "[scheme-graph-engine] op=converge-apex final_epoch={} admitted={} reconciled={}",
+                                    st.task_actor_cursor.fencing_epoch.value(),
+                                    st.graph_engine_admitted_dispatches,
+                                    st.graph_engine_reconciled_receipts,
+                                );
+                            }
+                            Ok(dec) => {
+                                let msg = format!(
+                                    "Scheme LabGraphEngine rejected ConvergeApex receipt: {:?}",
+                                    dec.reason
+                                );
+                                st.aborted_reason = Some(msg.clone());
+                                return GraphLoopContinuationDecision::new(
+                                    GraphLoopContinuationReceipt::new(
+                                        input.run_id,
+                                        input.iteration_id,
+                                        GraphLoopContinuationAction::Deny { reason: msg },
+                                    ),
+                                );
+                            }
+                            Err(err) => {
+                                let msg = format!(
+                                    "Scheme LabGraphEngine ConvergeApex reconcile error: {err}"
+                                );
+                                st.aborted_reason = Some(msg.clone());
+                                return GraphLoopContinuationDecision::new(
+                                    GraphLoopContinuationReceipt::new(
+                                        input.run_id,
+                                        input.iteration_id,
+                                        GraphLoopContinuationAction::Deny { reason: msg },
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    Ok(GraphEngineDispatchProjection::Rejected { reason }) => {
+                        let msg =
+                            format!("Scheme LabGraphEngine rejected ConvergeApex dispatch: {reason}");
+                        st.aborted_reason = Some(msg.clone());
+                        return GraphLoopContinuationDecision::new(
+                            GraphLoopContinuationReceipt::new(
+                                input.run_id,
+                                input.iteration_id,
+                                GraphLoopContinuationAction::Deny { reason: msg },
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        let msg = format!("Scheme LabGraphEngine ConvergeApex bridge error: {err}");
+                        st.aborted_reason = Some(msg.clone());
+                        return GraphLoopContinuationDecision::new(
+                            GraphLoopContinuationReceipt::new(
+                                input.run_id,
+                                input.iteration_id,
+                                GraphLoopContinuationAction::Deny { reason: msg },
+                            ),
+                        );
+                    }
+                }
+                return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                    input.run_id,
+                    input.iteration_id,
+                    GraphLoopContinuationAction::Accept,
+                ));
+            }
+            if st.pending_tool_order.is_empty() {
+                return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                    input.run_id,
+                    input.iteration_id,
+                    GraphLoopContinuationAction::Deny {
+                        reason: "graph iteration completed with neither final answer nor tool calls"
+                            .to_owned(),
+                    },
+                ));
+            }
+
+            let next_round = st.next_round;
+            let next_req_id = DispatchRequestId::new(format!(
+                "req-{}-r{next_round}-e{}",
+                st.scenario_id,
+                st.task_actor_cursor.fencing_epoch.value()
+            ))
+            .expect("valid frontier dispatch request id");
+            let next_envelope = MarlinDispatchEnvelope {
+                request_id: next_req_id.clone(),
+                task_id: st.task_actor_cursor.task_id.clone(),
+                operation: GraphDispatchOperation::ExecuteFrontier,
+                fencing_epoch: st.task_actor_cursor.fencing_epoch,
+                scope_mode: st.task_actor_cursor.scope_mode,
+                join_node_id: None,
+                substrate_target: GraphSubstrateTarget::PureMemory,
+            };
+            let admitted_epoch = match scheme_bridge.project_graph_engine_dispatch(&next_envelope) {
+                Ok(GraphEngineDispatchProjection::Admitted(admitted)) => {
+                    st.graph_engine_admitted_dispatches += 1;
+                    st.active_request_id = next_req_id;
+                    let ep = admitted.envelope().fencing_epoch.value();
+                    eprintln!(
+                        "[scheme-graph-engine] op=execute-frontier round={next_round} epoch={ep} admitted={} reconciled={} next_tools={}",
+                        st.graph_engine_admitted_dispatches,
+                        st.graph_engine_reconciled_receipts,
+                        st.pending_tool_order.len(),
+                    );
+                    ep
+                }
+                Ok(GraphEngineDispatchProjection::Rejected { reason }) => {
+                    let msg = format!(
+                        "Scheme LabGraphEngine rejected ExecuteFrontier dispatch (round={next_round}): {reason}"
+                    );
+                    st.aborted_reason = Some(msg.clone());
+                    return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                        input.run_id,
+                        input.iteration_id,
+                        GraphLoopContinuationAction::Deny { reason: msg },
+                    ));
+                }
+                Err(err) => {
+                    let msg = format!(
+                        "Scheme LabGraphEngine ExecuteFrontier bridge error (round={next_round}): {err}"
+                    );
+                    st.aborted_reason = Some(msg.clone());
+                    return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                        input.run_id,
+                        input.iteration_id,
+                        GraphLoopContinuationAction::Deny { reason: msg },
+                    ));
+                }
+            };
+
+            let mut builder = AgentHarnessGraphBuilder::new(format!(
+                "{}-iter-{}",
+                st.scenario_id, next_round
+            ));
+            let next_model_node = format!("model-turn-{next_round}");
+            let mut tool_node_ids = Vec::with_capacity(st.pending_tool_order.len());
+            for node_id in std::mem::take(&mut st.pending_tool_order) {
+                let executor = st
+                    .pending_tool_nodes
+                    .get(&node_id)
+                    .map(|p| {
+                        let name = p.call.name.as_str();
+                        if name == AITIA_REVIEW_TOOL_NAME {
+                            "aitia-grpc-component"
+                        } else if search_tool_names.iter().any(|s| s == name) {
+                            "asp-grpc-component"
+                        } else {
+                            "cedar-governance-deny"
+                        }
+                    })
+                    .unwrap_or("cedar-governance-deny");
+                builder = builder.node(node_id.clone(), executor);
+                tool_node_ids.push(node_id);
+            }
+            builder = builder.node(next_model_node.clone(), "weaver-model");
+            for tid in tool_node_ids {
+                builder = builder.edge(tid, next_model_node.clone());
+            }
+            let next_graph = builder.build();
+            GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
+                input.run_id,
+                input.iteration_id,
+                GraphLoopContinuationAction::Rewrite {
+                    graph: next_graph,
+                    reason: format!(
+                        "scheme-lab-graph-engine-admitted(op=execute-frontier,round={next_round},epoch={admitted_epoch})"
+                    ),
+                },
+            ))
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_live_aitia_review_eval_traced(
+    route: &LiveWeaverRoute,
+    aitia_handler: Arc<AitiaReviewToolHandler>,
+    search_handlers: Arc<BTreeMap<String, Arc<GrpcSearchToolHandler>>>,
+    scheme_bridge: &HarnessSchemeBridge,
+    tool_defs: Vec<ModelToolDefinition>,
+    governance_gate: Arc<CompiledHarnessGovernanceGate>,
+    recorder: &TraceRecorder,
+    scenario_id: &str,
+    user_prompt: &str,
+    max_iterations: usize,
+) -> Result<LiveAitiaReviewReport, String> {
+    let started = Instant::now();
+    let tool_options = ModelGatewayCompletionOptions {
+        tools: Some(tool_defs),
+        tool_choice: Some(ModelToolChoice::Auto),
+        ..ModelGatewayCompletionOptions::default()
+    };
+
+    let task_id = TaskActorId::new(format!("task-{scenario_id}"))
+        .map_err(|e| format!("invalid graph-engine task_id: {e}"))?;
+    let initial_epoch =
+        FencingEpoch::new(1).map_err(|e| format!("invalid initial fencing epoch: {e}"))?;
+    let initial_request_id = DispatchRequestId::new(format!("req-{scenario_id}-r1-e1"))
+        .map_err(|e| format!("invalid initial dispatch request_id: {e}"))?;
+    let initial_envelope = MarlinDispatchEnvelope {
+        request_id: initial_request_id.clone(),
+        task_id: task_id.clone(),
+        operation: GraphDispatchOperation::ExecuteFrontier,
+        fencing_epoch: initial_epoch,
+        scope_mode: TaskActorScopeMode::Detached,
+        join_node_id: None,
+        substrate_target: GraphSubstrateTarget::PureMemory,
+    };
+    match scheme_bridge.project_graph_engine_dispatch(&initial_envelope)? {
+        GraphEngineDispatchProjection::Admitted(_) => {}
+        GraphEngineDispatchProjection::Rejected { reason } => {
+            return Err(format!(
+                "Scheme LabGraphEngine rejected initial ExecuteFrontier dispatch: {reason}"
             ));
         }
     }
 
-    let trajectory_events = trajectory.into_events();
+    let mut trajectory = TrajectoryBuilder::new(started);
+    let prompt_ev = trajectory.push(
+        TrajectoryEventKind::PromptSubmitted,
+        Vec::new(),
+        format!(
+            "scenario={scenario_id} orchestrator=agentic-ai-lab-scheme-graph-engine+tokio-graph-loop"
+        ),
+    );
+
+    let state = Arc::new(AsyncMutex::new(HuntingGraphLoopState {
+        scenario_id: scenario_id.to_owned(),
+        task_actor_cursor: TaskActorCursor {
+            task_id,
+            fencing_epoch: initial_epoch,
+            status: TaskActorStatus::Running,
+            scope_mode: TaskActorScopeMode::Detached,
+            pending_steering_branches: 0,
+        },
+        active_request_id: initial_request_id,
+        graph_engine_admitted_dispatches: 1,
+        graph_engine_reconciled_receipts: 0,
+        messages: vec![user_gateway_message(user_prompt)],
+        trajectory,
+        last_frontier: vec![prompt_ev],
+        pending_tool_nodes: BTreeMap::new(),
+        pending_tool_order: Vec::new(),
+        round_events: Vec::new(),
+        turns: Vec::new(),
+        tool_calls: Vec::new(),
+        governance_receipts: Vec::new(),
+        final_answer: String::new(),
+        aborted_reason: None,
+        next_round: 1,
+        max_iterations,
+    }));
+
+    let model_executor = WeaverModelGraphNodeExecutor {
+        route: route.clone(),
+        tool_options,
+        state: Arc::clone(&state),
+    };
+    let tool_executor = GovernedComponentToolGraphNodeExecutor {
+        aitia_handler,
+        search_handlers: Arc::clone(&search_handlers),
+        governance_gate,
+        state: Arc::clone(&state),
+    };
+    let search_tool_names: Arc<Vec<String>> = Arc::new(search_handlers.keys().cloned().collect());
+    let planner = AdaptiveFormalHuntingGraphPlanner {
+        scheme_bridge: scheme_bridge.clone(),
+        search_tool_names,
+        state: Arc::clone(&state),
+    };
+
+    let initial_graph = AgentHarnessGraphBuilder::new(format!("{scenario_id}-iter-1"))
+        .node("model-turn-1", "weaver-model")
+        .build();
+    let run_id = format!("run-{scenario_id}");
+    let kernel = TokioGraphLoopKernel::new(run_id.clone(), initial_graph.graph_id.clone())
+        .with_executor("weaver-model", model_executor)
+        .with_executor("asp-grpc-component", tool_executor.clone())
+        .with_executor("aitia-grpc-component", tool_executor.clone())
+        .with_executor("cedar-governance-deny", tool_executor);
+    let controller = TokioGraphLoopController::new(kernel).with_continuation_planner(planner);
+
+    let scenario = AgentHarnessScenario::new(scenario_id);
+    let run_request = GraphLoopRunRequest::new(GraphLoopExecutionRequest::new(run_id, initial_graph))
+        .with_stop_policy(GraphLoopStopPolicy::max_iterations(max_iterations as u64))
+        .with_evidence_policy(GraphLoopEvidencePolicy::replayable_runtime());
+
+    // Size the harness event buffer generously so multi-iteration Graph Loops
+    // never deadlock on `context.emit(...).await` before `execute_graph_loop`
+    // drains `self.events` on completion.
+    let mut harness = AgentHarnessRuntime::new(4096);
+    let graph_report = harness
+        .execute_graph_loop(&scenario, &controller, run_request)
+        .await;
+    let evidence_summary = graph_report.evidence_graph.summary();
+
+    let mut st = state.lock().await;
+    if st.final_answer.trim().is_empty() && st.aborted_reason.is_none() {
+        st.aborted_reason = Some(format!(
+            "graph loop stopped after {} iterations without final answer (max_iterations={max_iterations})",
+            graph_report.summary.iteration_count
+        ));
+    }
+    let trajectory_events = std::mem::replace(&mut st.trajectory, TrajectoryBuilder::new(started))
+        .into_events();
     let temporal_causality =
         scheme_bridge.analyze_trajectory(scenario_id, false, trajectory_events.clone())?;
 
     Ok(LiveAitiaReviewReport {
         scenario_id: scenario_id.to_owned(),
-        rounds_used: turns.len(),
+        rounds_used: st.turns.len(),
+        graph_loop_iterations: graph_report.summary.iteration_count,
+        graph_engine_admitted_dispatches: st.graph_engine_admitted_dispatches,
+        graph_engine_reconciled_receipts: st.graph_engine_reconciled_receipts,
+        final_fencing_epoch: st.task_actor_cursor.fencing_epoch.value(),
+        evidence_graph_nodes: evidence_summary.nodes,
+        evidence_graph_edges: evidence_summary.edges,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        turns,
-        tool_calls,
-        governance_receipts,
+        turns: std::mem::take(&mut st.turns),
+        tool_calls: std::mem::take(&mut st.tool_calls),
+        governance_receipts: std::mem::take(&mut st.governance_receipts),
         trajectory: trajectory_events,
         temporal_causality,
         telemetry_spans: recorder.spans(),
-        final_answer,
-        aborted_reason,
+        final_answer: std::mem::take(&mut st.final_answer),
+        aborted_reason: st.aborted_reason.take(),
     })
 }
 
@@ -841,10 +1491,62 @@ fn empty_call_telemetry(
         de_activation_mode: None,
         de_enabled_modules: Vec::new(),
         de_required_asp_lenses: Vec::new(),
+        dynamic_dag_admitted: None,
+        dynamic_dag_waves: 0,
+        dynamic_dag_findings: Vec::new(),
+        quint_de_library_mounted: false,
+        quint_imported_de_modules: Vec::new(),
+        lean_de_library_mounted: false,
+        lean_imported_de_modules: Vec::new(),
+        trace_conformance_verified_count: 0,
         dsl_grammar_emitted: false,
         action_authorized: false,
         magit_snapshot: None,
     }
+}
+
+async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
+    gateway: &G,
+    request: ModelGatewayRequest,
+    round: usize,
+) -> Result<(String, String, Option<ModelGatewayCompletionChoice>, bool), String> {
+    const STREAM_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    const MAX_ATTEMPTS: usize = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match tokio::time::timeout(
+            STREAM_TURN_TIMEOUT,
+            collect_streaming_turn(gateway, request.clone()),
+        )
+        .await
+        {
+            Ok(Ok(result)) => return Ok(result),
+            Ok(Err(err)) if attempt < MAX_ATTEMPTS => {
+                let backoff = std::time::Duration::from_secs((attempt * 2) as u64);
+                eprintln!(
+                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error ({err}); retrying after {}s",
+                    backoff.as_secs()
+                );
+                tokio::time::sleep(backoff).await;
+            }
+            Ok(Err(err)) => return Err(err.to_string()),
+            Err(_) if attempt < MAX_ATTEMPTS => {
+                let backoff = std::time::Duration::from_secs((attempt * 2) as u64);
+                eprintln!(
+                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream timed out after {}s; retrying after {}s",
+                    STREAM_TURN_TIMEOUT.as_secs(),
+                    backoff.as_secs()
+                );
+                tokio::time::sleep(backoff).await;
+            }
+            Err(_) => {
+                return Err(format!(
+                    "streaming turn timed out after {}s across {MAX_ATTEMPTS} attempts",
+                    STREAM_TURN_TIMEOUT.as_secs()
+                ));
+            }
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
 }
 
 async fn collect_streaming_turn<G: ModelStreamingGateway>(

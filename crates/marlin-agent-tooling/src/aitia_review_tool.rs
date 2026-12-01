@@ -48,6 +48,7 @@ const AITIA_REVIEW_ALLOWED_PARAMS: &[&str] = &[
     "repo",
     "base_ref",
     "plan_sexp",
+    "verification_dag",
     "quint_overlay_name",
     "quint_overlay_source",
     "lean_overlay_name",
@@ -56,6 +57,7 @@ const AITIA_REVIEW_ALLOWED_PARAMS: &[&str] = &[
     "open_edb_summary",
     "repro_witnesses",
     "repro_witness_specs",
+    "trace_conformance_specs",
 ];
 
 /// Canonical [`ToolCapabilityId`] (`"review"`) for read-only Aitia SDLC review tools.
@@ -1089,8 +1091,10 @@ impl AitiaReviewToolHandler {
             ("lean_overlay_name", "leanOverlayName"),
             ("lean_overlay_source", "leanOverlaySource"),
             ("open_edb_summary", "openEdbSummary"),
+            ("verification_dag", "verificationDag"),
             ("repro_witnesses", "reproWitnesses"),
             ("repro_witness_specs", "reproWitnessSpecs"),
+            ("trace_conformance_specs", "traceConformanceSpecs"),
         ] {
             if let Some(value) = admitted.get_str(param_key) {
                 obj.insert(wire_key.to_owned(), Value::String(value.to_owned()));

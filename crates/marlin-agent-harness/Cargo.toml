@@ -15,6 +15,7 @@ readme = "README.org"
 default = []
 live-weaver = [
     "dep:gerbil-scheme",
+    "dep:marlin-agent-graph",
     "dep:marlin-agent-search-engine",
     "dep:marlin-agent-stream",
     "dep:marlin-agent-tooling",
@@ -27,6 +28,7 @@ live-weaver = [
 
 [dependencies]
 gerbil-scheme = { workspace = true, optional = true }
+marlin-agent-graph = { workspace = true, optional = true }
 marlin-agent-kernel.workspace = true
 marlin-agent-harness-types.workspace = true
 marlin-agent-protocol.workspace = true
