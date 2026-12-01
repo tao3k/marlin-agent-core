@@ -206,9 +206,11 @@ pub struct AitiaReviewCallTelemetry {
     pub dynamic_dag_findings: Vec<String>,
     pub quint_de_library_mounted: bool,
     pub quint_imported_de_modules: Vec<String>,
+    pub shadow_import_only_counterexample: bool,
     pub lean_de_library_mounted: bool,
     pub lean_imported_de_modules: Vec<String>,
     pub trace_conformance_verified_count: usize,
+    pub trace_conformance_kernel_confined: bool,
     pub dsl_grammar_emitted: bool,
     pub action_authorized: bool,
     pub magit_snapshot: Option<AitiaMagitReviewSnapshot>,
@@ -904,6 +906,10 @@ impl GraphNodeExecutor for GovernedComponentToolGraphNodeExecutor {
                         .unwrap_or(false);
                     let quint_imported_de_modules =
                         str_vec(&resp["formalOverlayExecution"]["importedDeLibraryModules"]);
+                    let shadow_import_only_counterexample = resp["formalOverlayExecution"]
+                        ["shadowImportOnlyCounterexample"]
+                        .as_bool()
+                        .unwrap_or(false);
                     let lean_de_library_mounted = resp["leanOverlayExecution"]["deLibraryMounted"]
                         .as_bool()
                         .unwrap_or(false);
@@ -915,6 +921,14 @@ impl GraphNodeExecutor for GovernedComponentToolGraphNodeExecutor {
                             arr.iter()
                                 .filter(|e| e["conformanceVerified"].as_bool() == Some(true))
                                 .count()
+                        });
+                    let trace_conformance_kernel_confined = resp["traceConformanceExecutions"]
+                        .as_array()
+                        .is_some_and(|arr| {
+                            arr.iter().any(|e| {
+                                e["conformanceVerified"].as_bool() == Some(true)
+                                    && e["kernelNetworkBlocked"].as_bool() == Some(true)
+                            })
                         });
                     let dsl_grammar_emitted = resp.get("dslGrammar").is_some();
                     let action_authorized = resp["actionAuthorized"].as_bool().unwrap_or(true);
@@ -970,9 +984,11 @@ impl GraphNodeExecutor for GovernedComponentToolGraphNodeExecutor {
                         dynamic_dag_findings,
                         quint_de_library_mounted,
                         quint_imported_de_modules,
+                        shadow_import_only_counterexample,
                         lean_de_library_mounted,
                         lean_imported_de_modules,
                         trace_conformance_verified_count,
+                        trace_conformance_kernel_confined,
                         dsl_grammar_emitted,
                         action_authorized,
                         magit_snapshot,
@@ -1542,9 +1558,11 @@ fn empty_call_telemetry(
         dynamic_dag_findings: Vec::new(),
         quint_de_library_mounted: false,
         quint_imported_de_modules: Vec::new(),
+        shadow_import_only_counterexample: false,
         lean_de_library_mounted: false,
         lean_imported_de_modules: Vec::new(),
         trace_conformance_verified_count: 0,
+        trace_conformance_kernel_confined: false,
         dsl_grammar_emitted: false,
         action_authorized: false,
         magit_snapshot: None,

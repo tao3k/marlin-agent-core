@@ -1038,21 +1038,30 @@ async fn live_combat_hunt_real_production_repo() {
     let bridge = HarnessSchemeBridge::from_workspace(&root).expect("locate Marlin scheme/");
     let vault = tempfile::tempdir().expect("external vault tempdir");
 
+    let full_6_layer = env::var("MARLIN_COMBAT_FULL_6_LAYER").as_deref() == Ok("1");
+    let trace_step_guidance = if full_6_layer {
+        "            (c) `traceConformanceSpecs` JSON string array (REQUIRED for full 6-layer closure): include ONE fast native probe in the target repo's language (e.g. for Go: `traceCommand=[\"go\",\"test\",\"-v\",\"-run\",\"TestAitiaTraceProbe\",\"./<pkg>\"]`, `traceProbePath=\"<pkg>/aitia_trace_probe_test.go\"`, `traceProbeSource` emitting >=2 `@TRACE {\"key\":...}` NDJSON lines exercising the real target package's concrete types/functions, `requiredStateKeys=[...]`, `minTraceSteps=2`). Aitia executes this probe ONLY inside an isolated detached Git worktree confined by `nono --block-net` (zero target repo mutation!).\n"
+    } else {
+        "            (c) Optionally also include `leanOverlayName`+`leanOverlaySource` (importing `DeterministicEngineering.*`) or `traceConformanceSpecs`.\n"
+    };
+
     let prompt = format!(
-        "You are executing a REAL read-only Formal Security & AI Defensive Engineering hunt against the live production repository `{repo}`, orchestrated dynamically by Marlin's Graph Engine / Graph Loop.\n\
+        "You are executing a REAL read-only Formal Security & AI Defensive Engineering hunt against the live production repository `{repo}`, orchestrated dynamically by Marlin's `agentic-ai-lab` Scheme GraphEngine + TokioGraphLoopController under dual-layer GitOps Worktree + `nono` GovernedContext isolation.\n\
          Work methodically at your own pace until verified (no artificial 5-turn cutoff):\n\
          1. Call `aitia_review_step` with `{{}}` to observe live VCS state, native Scheme G2 findings, ASP Open EDB signals, and `deMonitoringProjection` (including `formalLibraryEntries` with verified `./de-library/...` Quint import paths and `DeterministicEngineering.*` Lean 4 modules).\n\
          2. Use `workspace_search` (Marlin ASP gRPC component, repo-relative paths) to inspect concrete source files and identify real concurrency, lifecycle/leak, boundary, silent-fallback (P1), TOCTOU (P2), over-blocking (P3), or reward-hacking/bloat (P4) hazards.\n\
-         3. Call `aitia_review_step` with BOTH:\n\
+         3. Call `aitia_review_step` with:\n\
             (a) `verificationDag` JSON string (`{{\"subject\":\"{repo_name}\",\"deModules\":[...],\"nodes\":[{{\"step\":\"quint-model\",\"obligation\":\"ob-1\",\"method\":\"de-quint\",\"claimKind\":\"bounded-interleaving\",\"deLibraryRef\":\"...\",\"produces\":[\"itf-trace\"],\"countermodels\":[\"cm-1\"]}},{{\"step\":\"native-repro\",\"obligation\":\"ob-2\",\"method\":\"de-native-oracle\",\"claimKind\":\"empirical-mbt-replay\",\"consumes\":[\"itf-trace\"]}}],\"edges\":[[\"quint-model\",\"native-repro\"]]}}`) so DE ASCENT MR01-MR08 + AR01-AR05 adjudicate your DAG and compile FunFlow parallel waves. Allowed (method -> claimKind) for MR01: `de-quint` -> `bounded-interleaving|fault-race|guard-countermodel|mbt-trace`; `de-lean-poo` -> `unbounded-invariant|algebraic-bound|contract-refinement|proof-transport`; `de-source-contract` -> `source-memory-ub|drop-unwind-safety|api-ban-lint`; `de-native-oracle` -> `empirical-mbt-replay|os-sigkill-oracle|zero-leak-assertion`.\n\
-            (b) `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...` + `// @countermodel step=<buggyStepAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, directly `import`ing a DE model from `./de-library/...` when applicable without vacuous `= true` invariants) so Aitia captures a real `itfTraceDigest`. Optionally also include `leanOverlayName`+`leanOverlaySource` (importing `DeterministicEngineering.*`) or `traceConformanceSpecs`.\n\
-         4. If `dynamicDagEvaluation.admitted` is false or `formalOverlayExecution.passed` / `itfCounterexampleCaptured` is false, self-heal from the returned ASCENT/Quint diagnostics in a follow-up `aitia_review_step` call.\n\
-         5. Once verified, produce your concise final Markdown report citing exact real file paths, line numbers, root causes, admitted dynamic DAG FunFlow waves, DE library imports, live Quint ITF digest, and concrete remediation advice (read-only: never claim authorization).",
+            (b) `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...` + `// @countermodel step=<buggyStepAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, directly `import`ing a DE model from `./de-library/...` when applicable without vacuous `= true` invariants; make sure your countermodel step mutates your overlay-declared `var`s so `shadowImportOnlyCounterexample` is false!) so Aitia captures a real `itfTraceDigest`.\n\
+{trace_step_guidance}\
+         4. If `dynamicDagEvaluation.admitted` is false, `formalOverlayExecution.passed`/`itfCounterexampleCaptured` is false, `shadowImportOnlyCounterexample` is true, or `traceConformanceExecutions` fails, self-heal from the returned diagnostics in a follow-up `aitia_review_step` call.\n\
+         5. Once verified, produce your concise final Markdown report citing exact real file paths, line numbers, root causes, admitted dynamic DAG FunFlow waves, DE library imports, live Quint ITF digest, trace conformance receipt (and `nono` kernel confinement), and concrete remediation advice (read-only: never claim authorization).",
         repo = target_repo.display(),
         repo_name = target_repo
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("target-repo"),
+        trace_step_guidance = trace_step_guidance,
     );
 
     let report = run_live_adaptive_formal_hunting(
@@ -1070,7 +1079,7 @@ async fn live_combat_hunt_real_production_repo() {
 
     eprintln!(
         "\n=== REAL PRODUCTION REPO GRAPH-LOOP COMBAT HUNT REPORT ({}) ===\n\
-         route={}/{} graph_iters={} scheme_graph_engine=(admitted_dispatches={}, reconciled_receipts={}, final_epoch={}) evidence_graph=({} nodes, {} edges) rounds={} wall_ms={} calls={} causal_admitted={}",
+         route={}/{} graph_iters={} scheme_graph_engine=(admitted_dispatches={}, reconciled_receipts={}, final_epoch={}) dual_layer=(worktree={:?}, nono_ctx={}) evidence_graph=({} nodes, {} edges) rounds={} wall_ms={} calls={} causal_admitted={}",
         target_repo.display(),
         route.endpoint.provider.as_str(),
         route.endpoint.model.as_str(),
@@ -1078,6 +1087,8 @@ async fn live_combat_hunt_real_production_repo() {
         report.graph_engine_admitted_dispatches,
         report.graph_engine_reconciled_receipts,
         report.final_fencing_epoch,
+        report.working_copy_provider,
+        report.governed_context_admitted,
         report.evidence_graph_nodes,
         report.evidence_graph_edges,
         report.rounds_used,
@@ -1087,7 +1098,7 @@ async fn live_combat_hunt_real_production_repo() {
     );
     for (idx, tc) in report.tool_calls.iter().enumerate() {
         eprintln!(
-            "  call #{}: R{} tool={} status={} gov={} ms={} dag=({:?},{},{:?}) qnt=({},{},{},lib={:?}) lean=({},{},lib={:?}) itf={:?} trace_conf={} confirmed={:?}",
+            "  call #{}: R{} tool={} status={} gov={} ms={} dag=({:?},{},{:?}) qnt=({},{},{},shadow={},lib={:?}) lean=({},{},lib={:?}) itf={:?} trace_conf=({},nono={}) confirmed={:?}",
             idx + 1,
             tc.round,
             tc.tool_name,
@@ -1100,12 +1111,14 @@ async fn live_combat_hunt_real_production_repo() {
             tc.quint_overlay_executed,
             tc.quint_overlay_passed,
             tc.quint_countermodel_verified,
+            tc.shadow_import_only_counterexample,
             tc.quint_imported_de_modules,
             tc.lean_overlay_executed,
             tc.lean_overlay_passed,
             tc.lean_imported_de_modules,
             tc.itf_trace_digest,
             tc.trace_conformance_verified_count,
+            tc.trace_conformance_kernel_confined,
             tc.confirmed_repro_witnesses,
         );
     }
@@ -1113,6 +1126,8 @@ async fn live_combat_hunt_real_production_repo() {
 
     assert!(report.aborted_reason.is_none(), "aborted: {:?}", report.aborted_reason);
     assert!(report.temporal_causality.admitted, "causal rejected: {:?}", report.temporal_causality);
+    assert!(report.working_copy_provider.is_some(), "GitOps working-copy provider must be admitted");
+    assert!(report.governed_context_admitted, "nono GovernedContext capsule must be admitted");
     assert!(
         report.graph_engine_admitted_dispatches >= 2,
         "agentic-ai-lab Scheme GraphEngine must admit frontier + convergence dispatches"
@@ -1134,9 +1149,26 @@ async fn live_combat_hunt_real_production_repo() {
                 && c.quint_overlay_passed
                 && c.quint_countermodel_verified
                 && c.itf_counterexample_captured
+                && (!full_6_layer || !c.shadow_import_only_counterexample)
         }),
         "real production repo hunt must capture a live Quint ITF counterexample trace"
     );
+    if full_6_layer {
+        assert!(
+            report
+                .tool_calls
+                .iter()
+                .any(|c| c.dynamic_dag_admitted == Some(true) && c.dynamic_dag_waves >= 2),
+            "full 6-layer hunt must pass DE dynamic ASCENT+FunFlow DAG admission"
+        );
+        assert!(
+            report
+                .tool_calls
+                .iter()
+                .any(|c| c.trace_conformance_verified_count >= 1),
+            "full 6-layer hunt must verify at least one live isolated-worktree @TRACE conformance probe"
+        );
+    }
 }
 
 #[test]
@@ -1475,6 +1507,16 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
         resp["traceConformanceExecutions"][0]["traceEventCount"],
         json!(2)
     );
+    if Path::new("/opt/homebrew/bin/nono").is_file() {
+        assert_eq!(
+            resp["traceConformanceExecutions"][0]["sandboxConfinement"],
+            json!("nono-kernel-block-net")
+        );
+        assert_eq!(
+            resp["traceConformanceExecutions"][0]["kernelNetworkBlocked"],
+            json!(true)
+        );
+    }
     // Target repository must remain 100% untouched (probe lived ONLY in ephemeral worktree!).
     assert!(
         !repo_dir.join("lane_trace_test.go").exists(),
