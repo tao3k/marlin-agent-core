@@ -42,6 +42,8 @@ const AITIA_REVIEW_ALLOWED_PARAMS: &[&str] = &[
     "lean_overlay_name",
     "lean_overlay_source",
     "vault_dir",
+    "open_edb_summary",
+    "repro_witnesses",
 ];
 
 /// Canonical [`ToolCapabilityId`] (`"review"`) for read-only Aitia SDLC review tools.
@@ -439,6 +441,8 @@ impl AitiaReviewToolHandler {
             ("quint_overlay_source", "quintOverlaySource"),
             ("lean_overlay_name", "leanOverlayName"),
             ("lean_overlay_source", "leanOverlaySource"),
+            ("open_edb_summary", "openEdbSummary"),
+            ("repro_witnesses", "reproWitnesses"),
         ] {
             if let Some(value) = admitted.get_str(param_key) {
                 obj.insert(wire_key.to_owned(), Value::String(value.to_owned()));
@@ -625,6 +629,9 @@ pub struct AitiaMagitOverlaySummary {
     pub machine_executed: bool,
     pub passed: bool,
     pub countermodel_verified: bool,
+    pub itf_counterexample_captured: bool,
+    pub itf_step_count: usize,
+    pub itf_trace_digest: Option<String>,
     pub stored_in_sidecar_vault: bool,
     pub resolver_digest: String,
     pub archived_overlay_path: Option<String>,
@@ -653,6 +660,10 @@ pub struct AitiaMagitReviewSnapshot {
     pub quint_overlay: Option<AitiaMagitOverlaySummary>,
     pub lean_overlay: Option<AitiaMagitOverlaySummary>,
     pub recommended_formal_models: Vec<String>,
+    pub confirmed_repro_witnesses: Vec<String>,
+    pub unconfirmed_repro_witnesses: Vec<String>,
+    pub failed_repro_patches: Vec<String>,
+    pub g2_dirty_repro_patches: Vec<String>,
     pub human_disposition_required: bool,
     pub action_authorized: bool,
 }
@@ -683,7 +694,7 @@ impl AitiaMagitReviewSnapshot {
             .as_str()
             .unwrap_or("unsatisfiable")
             .to_owned();
-        let world_count = usize::try_from(sol["worldCount"].as_u64().unwrap_or(0)).unwrap_or(0);
+        let world_count = json_u64_to_usize(&sol["worldCount"]);
         let surviving_branch = sol["worlds"]
             .as_array()
             .and_then(|arr| {
@@ -703,24 +714,20 @@ impl AitiaMagitReviewSnapshot {
             })
             .unwrap_or_default();
 
-        let findings = resp["diffFindings"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .map(|f| AitiaMagitFinding {
-                        id: f["id"].as_str().unwrap_or("").to_owned(),
-                        file: f["file"].as_str().unwrap_or("").to_owned(),
-                        line: usize::try_from(f["line"].as_u64().unwrap_or(0)).unwrap_or(0),
-                        rule: f["rule"].as_str().unwrap_or("").to_owned(),
-                        hallucination_class: f["hallucinationClass"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_owned(),
-                        detail: f["detail"].as_str().unwrap_or("").to_owned(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let findings = match resp["diffFindings"].as_array() {
+            Some(arr) => arr
+                .iter()
+                .map(|f| AitiaMagitFinding {
+                    id: f["id"].as_str().unwrap_or("").to_owned(),
+                    file: f["file"].as_str().unwrap_or("").to_owned(),
+                    line: json_u64_to_usize(&f["line"]),
+                    rule: f["rule"].as_str().unwrap_or("").to_owned(),
+                    hallucination_class: f["hallucinationClass"].as_str().unwrap_or("").to_owned(),
+                    detail: f["detail"].as_str().unwrap_or("").to_owned(),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
 
         let recommended_formal_models = resp["recommendedFormalModels"]
             .as_array()
@@ -741,6 +748,22 @@ impl AitiaMagitReviewSnapshot {
             .filter(|v| v.is_object())
             .map(|v| parse_overlay_summary(v, "lean4"));
 
+        let string_array = |key: &str| -> Vec<String> {
+            resp.get(key)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let confirmed_repro_witnesses = string_array("confirmedReproWitnesses");
+        let unconfirmed_repro_witnesses = string_array("unconfirmedReproWitnesses");
+        let failed_repro_patches = string_array("failedReproPatches");
+        let g2_dirty_repro_patches = string_array("g2DirtyReproPatches");
+
         Ok(Self {
             target_repo,
             base_ref,
@@ -756,9 +779,23 @@ impl AitiaMagitReviewSnapshot {
             quint_overlay,
             lean_overlay,
             recommended_formal_models,
+            confirmed_repro_witnesses,
+            unconfirmed_repro_witnesses,
+            failed_repro_patches,
+            g2_dirty_repro_patches,
             human_disposition_required: true,
             action_authorized: false,
         })
+    }
+}
+
+fn json_u64_to_usize(v: &Value) -> usize {
+    match v.as_u64() {
+        Some(n) => match usize::try_from(n) {
+            Ok(parsed) => parsed,
+            Err(_) => usize::MAX,
+        },
+        None => 0,
     }
 }
 
@@ -769,6 +806,9 @@ fn parse_overlay_summary(v: &Value, kind: &str) -> AitiaMagitOverlaySummary {
         machine_executed: v["machineExecuted"].as_bool().unwrap_or(false),
         passed: v["passed"].as_bool().unwrap_or(false),
         countermodel_verified: v["countermodelVerified"].as_bool().unwrap_or(false),
+        itf_counterexample_captured: v["itfCounterexampleCaptured"].as_bool().unwrap_or(false),
+        itf_step_count: json_u64_to_usize(&v["itfStepCount"]),
+        itf_trace_digest: v["itfTraceDigest"].as_str().map(str::to_owned),
         stored_in_sidecar_vault: v["storedInSidecarVault"].as_bool().unwrap_or(false),
         resolver_digest: v["resolverDigest"].as_str().unwrap_or("").to_owned(),
         archived_overlay_path: v["archivedOverlayPath"].as_str().map(str::to_owned),

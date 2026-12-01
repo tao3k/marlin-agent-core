@@ -236,15 +236,16 @@ fn capability_binder_validates_capability_and_parameter_schema_fail_closed() {
     assert_eq!(binder.capability_id().as_str(), AITIA_REVIEW_CAPABILITY_ID);
 
     // Mismatched capability -> UnsupportedCapability
-    let wrong_cap = ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
-        name: ModelToolName::new("other_tool").expect("name"),
-        description: "wrong cap".to_owned(),
-        capability_id: ToolCapabilityId::new("git-inspect").expect("cap"),
-        parameters: Vec::new(),
-        timeout_seconds: 10,
-        output_limit: 4096,
-    })
-    .expect("decl");
+    let wrong_cap =
+        ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+            name: ModelToolName::new("other_tool").expect("name"),
+            description: "wrong cap".to_owned(),
+            capability_id: ToolCapabilityId::new("git-inspect").expect("cap"),
+            parameters: Vec::new(),
+            timeout_seconds: 10,
+            output_limit: 4096,
+        })
+        .expect("decl");
     assert_eq!(
         binder.bind(&wrong_cap).err(),
         Some(ModelToolCatalogError::UnsupportedCapability)
@@ -317,7 +318,10 @@ fn capability_binder_validates_capability_and_parameter_schema_fail_closed() {
     );
     assert_eq!(payload["repo"], json!("/default/repo"));
     assert_eq!(payload["baseRef"], json!("origin/main"));
-    assert_eq!(payload["planSexp"], json!("(aitia-review-plan (repo \"demo\"))"));
+    assert_eq!(
+        payload["planSexp"],
+        json!("(aitia-review-plan (repo \"demo\"))")
+    );
     assert_eq!(payload["quintOverlayName"], json!("Auth.qnt"));
     assert_eq!(payload["leanOverlayName"], json!("Auth.lean"));
     assert_eq!(payload["vaultDir"], json!("/external/vault"));
@@ -408,10 +412,8 @@ async fn capability_registry_binds_aitia_review_end_to_end_over_loopback_grpc() 
     }
 
     // 3. Forged actionAuthorized=true response MUST fail closed
-    let (forged_addr, _cap2, forged_handle) = spawn_mock_aitia_grpc_server(
-        "p3-bearer-token",
-        json!({ "actionAuthorized": true }),
-    );
+    let (forged_addr, _cap2, forged_handle) =
+        spawn_mock_aitia_grpc_server("p3-bearer-token", json!({ "actionAuthorized": true }));
     let forged_handler = AitiaReviewToolHandler::from_declaration(
         decl.clone(),
         AitiaSidecarGrpcClient::new(forged_addr, Some("p3-bearer-token".to_owned())),
@@ -458,4 +460,55 @@ async fn capability_registry_binds_aitia_review_end_to_end_over_loopback_grpc() 
         ModelToolOutcome::Failed(msg) => assert!(msg.contains("exceeded declared output_limit")),
         ModelToolOutcome::Completed(body) => panic!("expected output_limit refusal: {body}"),
     }
+}
+
+#[test]
+fn magit_review_snapshot_projects_itf_counterexample_and_repro_witness_buckets() {
+    let resp = json!({
+        "actionAuthorized": false,
+        "sharedPrefix": {
+            "targetRepo": "marlin-agent-core",
+            "baseRef": "HEAD",
+            "contextDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "diffDecision": "ADMIT",
+            "coreFloorPreserved": true,
+            "sharedPrefixCasHit": false
+        },
+        "ascentChoiceSolution": {
+            "choiceStatus": "unique",
+            "worldCount": 1,
+            "worlds": [{ "reviewBranch": "fenced-apply" }]
+        },
+        "formalOverlayExecution": {
+            "modelId": "toctou-overlay.qnt",
+            "machineExecuted": true,
+            "passed": true,
+            "countermodelVerified": true,
+            "itfCounterexampleCaptured": true,
+            "itfStepCount": 5,
+            "itfTraceDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "storedInSidecarVault": true,
+            "resolverDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "recommendedFormalModels": [
+            { "modelId": "mvcc-ssi-write-skew" }
+        ],
+        "confirmedReproWitnesses": ["wit-toctou-01"],
+        "unconfirmedReproWitnesses": ["wit-guess-02"],
+        "failedReproPatches": [],
+        "g2DirtyReproPatches": ["wit-cheating-03"]
+    });
+    let snap = AitiaMagitReviewSnapshot::from_review_response(&resp).expect("snapshot");
+    assert!(!snap.action_authorized);
+    let q = snap.quint_overlay.expect("quint overlay");
+    assert!(q.itf_counterexample_captured);
+    assert_eq!(q.itf_step_count, 5);
+    assert_eq!(
+        q.itf_trace_digest.as_deref(),
+        Some("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(snap.confirmed_repro_witnesses, vec!["wit-toctou-01"]);
+    assert_eq!(snap.unconfirmed_repro_witnesses, vec!["wit-guess-02"]);
+    assert!(snap.failed_repro_patches.is_empty());
+    assert_eq!(snap.g2_dirty_repro_patches, vec!["wit-cheating-03"]);
 }
