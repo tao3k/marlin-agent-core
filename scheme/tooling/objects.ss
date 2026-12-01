@@ -142,10 +142,18 @@
               required?: #f)
           ToolParam.)))
 
+(def AitiaReviewReproWitnessSpecsParam
+  (seal-object!
+    (.mix (.o name: 'repro_witness_specs
+              type: 'string
+              description: "Optional JSON array of repro witness sandbox specs executed live by Aitia in isolated git worktrees and audited by native Gerbil Scheme G2."
+              required?: #f)
+          ToolParam.)))
+
 (def AitiaReviewToolDeclaration
   (seal-object!
     (.mix (.o name: 'aitia_review_step
-              description: "Execute one read-only progressive FunFlow/ASCENT SDLC review step via aitia sidecar (actionAuthorized=false). Call with empty args or repo for discovery, then submit plan_sexp, optional Quint/Lean formal overlays, ASP open_edb_summary, and concrete repro_witnesses."
+              description: "Execute one read-only progressive FunFlow/ASCENT SDLC review step via aitia sidecar (actionAuthorized=false). Call with empty args or repo for discovery, then submit plan_sexp, optional Quint/Lean formal overlays, ASP open_edb_summary, repro_witness_specs, and concrete repro_witnesses."
               capability: 'review
               governance: 'ask
               parameters: (list AitiaReviewRepoParam
@@ -157,7 +165,8 @@
                                 AitiaReviewLeanOverlaySourceParam
                                 AitiaReviewVaultDirParam
                                 AitiaReviewOpenEdbSummaryParam
-                                AitiaReviewReproWitnessesParam)
+                                AitiaReviewReproWitnessesParam
+                                AitiaReviewReproWitnessSpecsParam)
               timeout-seconds: 60
               output-bytes: 131072)
           ToolDeclaration.)))

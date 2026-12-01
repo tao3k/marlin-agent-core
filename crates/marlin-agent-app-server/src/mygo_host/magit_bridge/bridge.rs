@@ -75,6 +75,8 @@ fn confine_magit_subpath(
     Ok(canon_target)
 }
 
+type OpenEdbSummaryProvider = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
 /// Thread-safe bridge hosting a workspace's `MagitEngine`, persistent RFC 0024
 /// Lambda Aitia gRPC client (`aitia.marlin.v1.AitiaSidecarGateway`), Human-AI
 /// joint audit ledger, and cached snapshot/receipt projections.
@@ -88,6 +90,7 @@ pub struct WorkspaceMagitBridge {
     snapshot_cache: SwrCache<PathBuf, MagitSnapshot>,
     last_receipt: Arc<RwLock<Option<MagitActionReceipt>>>,
     latest_review: Arc<RwLock<Option<AitiaProgressiveReviewSnapshot>>>,
+    open_edb_summary_provider: Option<OpenEdbSummaryProvider>,
 }
 
 impl WorkspaceMagitBridge {
@@ -102,7 +105,19 @@ impl WorkspaceMagitBridge {
             snapshot_cache: SwrCache::new(MAGIT_SNAPSHOT_TTL),
             last_receipt: Arc::new(RwLock::new(None)),
             latest_review: Arc::new(RwLock::new(None)),
+            open_edb_summary_provider: None,
         }
+    }
+
+    /// Attaches an ASP `semantic-open-edb.v1` summary provider so `magit.aitia.review`
+    /// automatically attaches live concurrency/security signals to `StepReview.openEdbSummary`.
+    #[must_use]
+    pub fn with_open_edb_summary_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn(&Path) -> Option<String> + Send + Sync + 'static,
+    {
+        self.open_edb_summary_provider = Some(Arc::new(provider));
+        self
     }
 
     /// Pre-warms the default workspace `MagitSnapshot` on a background Tokio task
@@ -199,10 +214,15 @@ impl WorkspaceMagitBridge {
         let engine = MagitEngine::discover(&confined_repo)
             .await
             .map_err(|e| e.to_string())?;
+        let open_edb_summary = self
+            .open_edb_summary_provider
+            .as_ref()
+            .and_then(|provider| provider(engine.repo_root()));
         let req = AitiaStepReviewRequest {
             repo_dir: engine.repo_root().to_path_buf(),
             base_ref: "HEAD".to_owned(),
             vault_dir: confined_vault,
+            open_edb_summary,
             ..Default::default()
         };
         let review = self.aitia_client.step_review(&req).await?;

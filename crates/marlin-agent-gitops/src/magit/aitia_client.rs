@@ -49,6 +49,8 @@ pub struct AitiaStepReviewRequest {
     pub open_edb_summary: Option<String>,
     #[serde(default)]
     pub repro_witnesses: Option<String>,
+    #[serde(default)]
+    pub repro_witness_specs: Option<String>,
 }
 
 /// Read-only projection of a machine-executed Quint 0.33 or Lean 4.36 MR05
@@ -626,6 +628,9 @@ impl AitiaMarlinGrpcClient {
         if let Some(ref witnesses) = req.repro_witnesses {
             payload["reproWitnesses"] = json!(witnesses);
         }
+        if let Some(ref specs) = req.repro_witness_specs {
+            payload["reproWitnessSpecs"] = json!(specs);
+        }
         let raw = invoke_grpc_json_with_timeout(
             &addr,
             token.as_deref(),
@@ -635,6 +640,34 @@ impl AitiaMarlinGrpcClient {
         )
         .await?;
         AitiaProgressiveReviewSnapshot::from_step_review_json(&raw)
+    }
+
+    /// Calls `AitiaSidecarGateway::RunReproWitness` to execute a concrete
+    /// reproduction test in Aitia's isolated Git worktree sandbox audited by
+    /// native Gerbil Scheme G2 (`actionAuthorized == false`, `machineExecuted == true`).
+    pub async fn run_repro_witness(&self, req: &Value) -> Result<Value, String> {
+        if env::var("MARLIN_AITIA_DISABLE")
+            .ok()
+            .is_some_and(|v| v.trim() == "1")
+        {
+            return Err("disabled via MARLIN_AITIA_DISABLE=1".to_owned());
+        }
+        let (addr, token) = self.ensure_endpoint().await?;
+        let raw = invoke_grpc_json_with_timeout(
+            &addr,
+            token.as_deref(),
+            "RunReproWitness",
+            req,
+            AITIA_STEP_REVIEW_TIMEOUT,
+        )
+        .await?;
+        if raw.get("actionAuthorized").and_then(Value::as_bool) != Some(false) {
+            return Err("zero-authority invariant violated on RunReproWitness".to_owned());
+        }
+        if raw.get("machineExecuted").and_then(Value::as_bool) != Some(true) {
+            return Err("machineExecuted=true invariant violated on RunReproWitness".to_owned());
+        }
+        Ok(raw)
     }
 
     async fn ensure_endpoint(&self) -> Result<(String, Option<String>), String> {

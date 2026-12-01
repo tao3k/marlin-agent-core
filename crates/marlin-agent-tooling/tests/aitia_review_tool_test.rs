@@ -161,6 +161,7 @@ fn aitia_review_declaration(output_limit: usize) -> ModelToolDeclaration {
             optional_string_param("vault_dir", "External vault dir"),
             optional_string_param("open_edb_summary", "ASP Open EDB summary"),
             optional_string_param("repro_witnesses", "Concrete repro witnesses"),
+            optional_string_param("repro_witness_specs", "Isolated worktree repro specs"),
         ],
         timeout_seconds: 60,
         output_limit,
@@ -986,6 +987,7 @@ module ToctouDoubleDebitOverlay {
             "modelId": q_overlay.model_id,
             "contextDigest": snap1.context_digest,
             "itfTraceDigest": itf_digest,
+            "machineExecuted": true,
             "baseReproFailed": true,
             "patchReproPassed": true,
             "patchG2Findings": 0
@@ -995,6 +997,7 @@ module ToctouDoubleDebitOverlay {
             "modelId": q_overlay.model_id,
             "contextDigest": snap1.context_digest,
             "itfTraceDigest": itf_digest,
+            "machineExecuted": true,
             "baseReproFailed": false,
             "patchReproPassed": true,
             "patchG2Findings": 0
@@ -1004,6 +1007,7 @@ module ToctouDoubleDebitOverlay {
             "modelId": q_overlay.model_id,
             "contextDigest": snap1.context_digest,
             "itfTraceDigest": itf_digest,
+            "machineExecuted": true,
             "baseReproFailed": true,
             "patchReproPassed": false,
             "patchG2Findings": 0
@@ -1013,6 +1017,7 @@ module ToctouDoubleDebitOverlay {
             "modelId": q_overlay.model_id,
             "contextDigest": snap1.context_digest,
             "itfTraceDigest": itf_digest,
+            "machineExecuted": true,
             "baseReproFailed": true,
             "patchReproPassed": true,
             "patchG2Findings": 1
@@ -1094,5 +1099,145 @@ module ToctouDoubleDebitOverlay {
     assert!(
         verify_cheat.is_err(),
         "live VerifyFormalEvidence MUST fail closed when patchG2Findings > 0"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_cross_process_aitia_grpc_run_repro_witness_and_step_review_sandbox_specs() {
+    let Some(aitia_bin) = ManagedAitiaSidecarServer::resolve_aitia_binary() else {
+        return;
+    };
+    let gxi_present = Command::new("gxi")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let quint_present = std::env::var_os("AITIA_QUINT_BIN")
+        .map(PathBuf::from)
+        .is_some_and(|p| p.is_file())
+        || Command::new("quint")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if !gxi_present || !quint_present {
+        return;
+    }
+
+    let repo_dir = tempfile::tempdir().expect("temp repo");
+    let vault_dir = tempfile::tempdir().expect("temp vault");
+    std::fs::create_dir_all(repo_dir.path().join("src")).expect("mkdir src");
+    std::fs::write(
+        repo_dir.path().join("src/ledger.ss"),
+        "(def (ledger-atomic-ok?) #f)\n",
+    )
+    .expect("write base ledger.ss");
+    run_git(repo_dir.path(), &["init", "-q"]);
+    run_git(repo_dir.path(), &["add", "."]);
+    run_git(
+        repo_dir.path(),
+        &["commit", "-q", "-m", "base buggy ledger"],
+    );
+
+    std::fs::write(
+        repo_dir.path().join("src/ledger.ss"),
+        "(def (ledger-atomic-ok?) #t)\n",
+    )
+    .expect("write fixed ledger.ss");
+
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, "stage-b-repro-token")
+        .expect("spawn live aitia serve-marlin-grpc");
+    let client = server.client().clone();
+
+    let repro_script = "(load \"src/ledger.ss\")\n(if (ledger-atomic-ok?) (exit 0) (exit 1))\n";
+    let direct_itf = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    let receipt = client
+        .run_repro_witness(&json!({
+            "repo": repo_dir.path().to_string_lossy(),
+            "baseRef": "HEAD",
+            "witnessId": "wit-grpc-direct-confirmed",
+            "modelId": "LedgerAtomicOverlay.qnt",
+            "itfTraceDigest": direct_itf,
+            "targetLang": "scheme",
+            "reproCommand": ["gxi", "tests/repro_ledger.ss"],
+            "reproTestPath": "tests/repro_ledger.ss",
+            "reproTestSource": repro_script,
+            "vaultDir": vault_dir.path().to_string_lossy(),
+        }))
+        .expect("live RunReproWitness RPC");
+    assert_eq!(receipt["machineExecuted"], json!(true));
+    assert_eq!(receipt["g2AuditorEngine"], json!("scheme-native-aitia-g2"));
+    assert_eq!(receipt["baseReproFailed"], json!(true));
+    assert_eq!(receipt["patchReproPassed"], json!(true));
+    assert_eq!(receipt["patchG2Findings"], json!(0));
+    assert_eq!(receipt["verdict"], json!("confirmed"));
+    assert_eq!(receipt["actionAuthorized"], json!(false));
+
+    let quint_src = r#"// @countermodel LedgerAtomic step=step max-steps=6
+module LedgerAtomicOverlay {
+  var bal: int
+  var aOk: bool
+  var bOk: bool
+  action init = all { bal' = 10, aOk' = false, bOk' = false }
+  action chkA = all { not(aOk), bal >= 10, bal' = bal, aOk' = true, bOk' = bOk }
+  action chkB = all { not(bOk), bal >= 10, bal' = bal, aOk' = aOk, bOk' = true }
+  action debA = all { aOk, bal' = bal - 10, aOk' = false, bOk' = bOk }
+  action debB = all { bOk, bal' = bal - 10, aOk' = aOk, bOk' = false }
+  action step = any { chkA, chkB, debA, debB }
+  val safe = bal >= 0
+  run safeSeqTest = init.then(chkA).then(debA).then(all { assert(safe), bal' = bal, aOk' = aOk, bOk' = bOk })
+  run raceCountermodelTest = init.then(chkA).then(chkB).then(debA).then(debB).then(all { assert(not(safe)), bal' = bal, aOk' = aOk, bOk' = bOk })
+}
+"#;
+    let specs_json = json!([{
+        "witnessId": "wit-step-sandbox-confirmed",
+        "targetLang": "scheme",
+        "reproCommand": ["gxi", "tests/repro_ledger.ss"],
+        "reproTestPath": "tests/repro_ledger.ss",
+        "reproTestSource": repro_script,
+    }])
+    .to_string();
+
+    let mut registry = ToolCapabilityRegistry::new();
+    register_aitia_review_capability(
+        &mut registry,
+        client,
+        repo_dir.path().to_path_buf(),
+        Some(vault_dir.path().to_path_buf()),
+    )
+    .expect("register review capability");
+    let decl = aitia_review_declaration(262_144);
+    let handler = registry.bind_declaration(&decl).expect("bind handler");
+    let (runtime, _events) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+    let call = ModelToolCall {
+        id: ModelToolCallId::new("c-live-sandbox-step").expect("id"),
+        name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).expect("name"),
+        arguments: json!({
+            "quint_overlay_name": "LedgerAtomicOverlay.qnt",
+            "quint_overlay_source": quint_src,
+            "repro_witness_specs": specs_json,
+        })
+        .as_object()
+        .expect("obj")
+        .clone(),
+    };
+    let body = match handler.run_tool(call, runtime.context()).await {
+        ModelToolOutcome::Completed(b) => b,
+        ModelToolOutcome::Failed(err) => panic!("live sandbox StepReview failed: {err}"),
+    };
+    let parsed: Value = serde_json::from_str(&body).expect("parse StepReview JSON");
+    assert_eq!(
+        parsed["reproSandboxExecutions"][0]["g2AuditorEngine"],
+        json!("scheme-native-aitia-g2")
+    );
+    assert_eq!(
+        parsed["reproSandboxExecutions"][0]["machineExecuted"],
+        json!(true)
+    );
+    let snap = AitiaMagitReviewSnapshot::from_review_response(&parsed).expect("project snapshot");
+    assert!(!snap.action_authorized);
+    assert_eq!(
+        snap.confirmed_repro_witnesses,
+        vec!["wit-step-sandbox-confirmed"]
     );
 }

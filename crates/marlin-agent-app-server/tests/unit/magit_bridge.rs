@@ -335,6 +335,7 @@ module LedgerRaceOverlay {
             lean_overlay_name: None,
             open_edb_summary: Some("toctou-check-mutate,holds-lock-across-await".to_owned()),
             repro_witnesses: None,
+            repro_witness_specs: None,
         })
         .await
         .expect("Turn 1 step_progressive_review");
@@ -357,7 +358,7 @@ module LedgerRaceOverlay {
     );
 
     let witnesses = format!(
-        r#"[{{"witnessId":"wit-magit-confirmed","modelId":"LedgerRaceOverlay.qnt","contextDigest":"{ctx}","itfTraceDigest":"{itf}","baseReproFailed":true,"patchReproPassed":true,"patchG2Findings":0}},{{"witnessId":"wit-magit-g2-dirty","modelId":"LedgerRaceOverlay.qnt","contextDigest":"{ctx}","itfTraceDigest":"{itf}","baseReproFailed":true,"patchReproPassed":true,"patchG2Findings":1}}]"#,
+        r#"[{{"witnessId":"wit-magit-confirmed","modelId":"LedgerRaceOverlay.qnt","contextDigest":"{ctx}","itfTraceDigest":"{itf}","machineExecuted":true,"baseReproFailed":true,"patchReproPassed":true,"patchG2Findings":0}},{{"witnessId":"wit-magit-g2-dirty","modelId":"LedgerRaceOverlay.qnt","contextDigest":"{ctx}","itfTraceDigest":"{itf}","machineExecuted":true,"baseReproFailed":true,"patchReproPassed":true,"patchG2Findings":1}}]"#,
         ctx = turn1.context_digest,
         itf = itf_digest,
     );
@@ -374,6 +375,7 @@ module LedgerRaceOverlay {
             lean_overlay_name: None,
             open_edb_summary: Some("toctou-check-mutate".to_owned()),
             repro_witnesses: Some(witnesses),
+            repro_witness_specs: None,
         })
         .await
         .expect("Turn 2 step_progressive_review");

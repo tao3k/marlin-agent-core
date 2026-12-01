@@ -55,6 +55,7 @@ const AITIA_REVIEW_ALLOWED_PARAMS: &[&str] = &[
     "vault_dir",
     "open_edb_summary",
     "repro_witnesses",
+    "repro_witness_specs",
 ];
 
 /// Canonical [`ToolCapabilityId`] (`"review"`) for read-only Aitia SDLC review tools.
@@ -269,6 +270,20 @@ impl AitiaSidecarGrpcClient {
                 "expectedContextDigest": expected_context_digest,
             }),
         )
+    }
+
+    /// Execute a concrete reproduction witness in Aitia's isolated Git worktree
+    /// sandbox audited by native Gerbil Scheme G2 (`RunReproWitness`), failing
+    /// closed unless `actionAuthorized == false` AND `machineExecuted == true`.
+    pub fn run_repro_witness(&self, request: &Value) -> Result<Value, String> {
+        let resp = self.call_rpc("RunReproWitness", request)?;
+        if resp.get("machineExecuted").and_then(Value::as_bool) != Some(true) {
+            return Err(
+                "fail-closed invariant breach: aitia RunReproWitness did not certify machineExecuted=true"
+                    .to_owned(),
+            );
+        }
+        Ok(resp)
     }
 }
 
@@ -974,6 +989,7 @@ impl AitiaReviewToolHandler {
             ("lean_overlay_source", "leanOverlaySource"),
             ("open_edb_summary", "openEdbSummary"),
             ("repro_witnesses", "reproWitnesses"),
+            ("repro_witness_specs", "reproWitnessSpecs"),
         ] {
             if let Some(value) = admitted.get_str(param_key) {
                 obj.insert(wire_key.to_owned(), Value::String(value.to_owned()));
