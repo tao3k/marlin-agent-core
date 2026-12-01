@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-//! Production Anthropic-compatible Frontier consultation adapter, sound local
-//! `M2 -> M1` oracle promotion gate, and dynamic `R*` epoch compaction governor.
+//! Thin Anthropic-compatible Frontier HTTP/JSON transport adapter.
 //!
 //! Built strictly on official workspace libraries (`reqwest`, `serde`,
 //! `serde_json`, `url`) with fail-closed validation and zero silent fallback
@@ -12,26 +11,27 @@
 //!   `oracle_verified = false` (frontier models never self-certify as M1) and
 //!   rejects responses lacking a non-empty `"type": "text"` block (never
 //!   silently substituting `"thinking"` reasoning blocks).
-//! - [`EpochCompactionGovernor`] enforces sound `M2 -> M1` promotion only under
-//!   an explicit [`OracleVerdict::Verified`] digest and triggers Kontinuum
-//!   backbone compaction dynamically when accumulated deltas reach `R*`.
+//! - All routing, grounding, EDB partitioning, fallback trigger, and R* epoch
+//!   compaction policies live in Marlin Scheme (`scheme/policy/graph-kv-routing.ss`).
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-use super::consult_pipeline::FrontierConsultReply;
 use super::kontinuum_bridge::{
-    ClaimKind, DEFAULT_MAX_RESPONSE_BYTES, DistilledFrontierPacket, FrontierWritebackResponse,
-    KontinuumBridgeError, WritebackTier,
+    DEFAULT_MAX_RESPONSE_BYTES, DistilledFrontierPacket, KontinuumBridgeError,
 };
-use super::peer_coordinator::{
-    EpochCompactResponse, FindingId, PeerAdvisoryWritebackRequest, PeerSessionCoordinator,
-};
+
+/// Advisory reply returned by an external Frontier LLM call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontierConsultReply {
+    pub finding_value: String,
+    pub provider: String,
+    pub oracle_verified: bool,
+}
 
 pub const ENV_ANTHROPIC_BASE_URL: &str = "ANTHROPIC_BASE_URL";
 pub const ENV_ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
@@ -495,215 +495,5 @@ impl AnthropicFrontierConsultClient {
             latency_ms,
         };
         Ok((reply, usage))
-    }
-}
-
-/// Sound local oracle verdict gating `M2 -> M1` advisory promotion.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OracleVerdict {
-    /// Independently verified by a local deterministic oracle (compiler, unit
-    /// test, Lean 4 proof, or Quint trace) identified by `evidence_digest`.
-    Verified { evidence_digest: String },
-    /// Not verified locally; must remain advisory M2.
-    Unverified { reason: String },
-}
-
-/// Request to write back or promote a Frontier advisory finding under an
-/// explicit local [`OracleVerdict`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OraclePromotionRequest<'a> {
-    pub consult_epoch: u64,
-    pub finding_id: &'a FindingId,
-    pub claim_kind: &'a ClaimKind,
-    pub target_key: &'a str,
-    pub value: &'a str,
-    pub provider: &'a str,
-    pub verdict: &'a OracleVerdict,
-}
-
-/// Outcome of recording a scoped Org delta against Kontinuum's optimal period `R*`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CompactionOutcome {
-    Deferred {
-        pending_deltas: u32,
-        optimal_period: u32,
-    },
-    Compacted {
-        response: EpochCompactResponse,
-        optimal_period: u32,
-        deltas_compacted: u32,
-    },
-}
-
-/// Explicit telemetry counters for [`EpochCompactionGovernor`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GovernorMetrics {
-    pub advisories_promoted_m1: u64,
-    pub advisories_kept_m2: u64,
-    pub promotion_stale_rejected: u64,
-    pub promotion_conflict_preserved: u64,
-    pub deltas_recorded: u64,
-    pub compactions_executed: u64,
-    pub last_optimal_period: u32,
-}
-
-#[derive(Debug, Default)]
-struct GovernorState {
-    pending_deltas: u32,
-    metrics: GovernorMetrics,
-}
-
-/// Closed-loop governor enforcing sound `M2 -> M1` oracle promotion and dynamic
-/// `R*` epoch backbone compaction on Kontinuum.
-#[derive(Clone, Debug)]
-pub struct EpochCompactionGovernor {
-    coordinator: PeerSessionCoordinator,
-    state: Arc<Mutex<GovernorState>>,
-}
-
-impl EpochCompactionGovernor {
-    #[must_use]
-    pub fn new(coordinator: PeerSessionCoordinator) -> Self {
-        Self {
-            coordinator,
-            state: Arc::new(Mutex::new(GovernorState::default())),
-        }
-    }
-
-    pub fn metrics(&self) -> Result<GovernorMetrics, KontinuumBridgeError> {
-        let guard = self.state.lock().map_err(|_| {
-            KontinuumBridgeError::Protocol("epoch governor mutex poisoned".to_owned())
-        })?;
-        Ok(guard.metrics.clone())
-    }
-
-    /// Writes a Frontier advisory back to Kontinuum, admitting `M2 -> M1`
-    /// promotion ONLY when `verdict` is [`OracleVerdict::Verified`] with a
-    /// non-empty evidence digest AND Kontinuum accepts the fenced `consult_epoch`.
-    pub async fn promote_advisory_with_oracle(
-        &self,
-        req: &OraclePromotionRequest<'_>,
-    ) -> Result<FrontierWritebackResponse, KontinuumBridgeError> {
-        if req.target_key.trim().is_empty() {
-            return Err(KontinuumBridgeError::Protocol(
-                "target_key must be non-empty".to_owned(),
-            ));
-        }
-        if req.provider.trim().is_empty() {
-            return Err(KontinuumBridgeError::Protocol(
-                "provider must be non-empty".to_owned(),
-            ));
-        }
-        let oracle_verified = match req.verdict {
-            OracleVerdict::Verified { evidence_digest } => {
-                if evidence_digest.trim().is_empty() {
-                    return Err(KontinuumBridgeError::Protocol(
-                        "OracleVerdict::Verified requires non-empty evidence_digest".to_owned(),
-                    ));
-                }
-                true
-            }
-            OracleVerdict::Unverified { reason } => {
-                if reason.trim().is_empty() {
-                    return Err(KontinuumBridgeError::Protocol(
-                        "OracleVerdict::Unverified requires non-empty reason".to_owned(),
-                    ));
-                }
-                false
-            }
-        };
-
-        let resp = self
-            .coordinator
-            .writeback_advisory(&PeerAdvisoryWritebackRequest {
-                consult_epoch: req.consult_epoch,
-                finding_id: req.finding_id,
-                claim_kind: req.claim_kind,
-                target_key: req.target_key,
-                value: req.value,
-                oracle_verified,
-                provider: req.provider,
-            })
-            .await?;
-
-        let mut guard = self.state.lock().map_err(|_| {
-            KontinuumBridgeError::Protocol("epoch governor mutex poisoned".to_owned())
-        })?;
-        match resp.tier {
-            WritebackTier::M1VerifiedPromoted => {
-                guard.metrics.advisories_promoted_m1 =
-                    guard.metrics.advisories_promoted_m1.saturating_add(1);
-            }
-            WritebackTier::M2FrontierAdvisory => {
-                guard.metrics.advisories_kept_m2 =
-                    guard.metrics.advisories_kept_m2.saturating_add(1);
-            }
-            WritebackTier::RejectedStaleEpoch => {
-                guard.metrics.promotion_stale_rejected =
-                    guard.metrics.promotion_stale_rejected.saturating_add(1);
-            }
-            WritebackTier::EpistemicConflict => {
-                guard.metrics.promotion_conflict_preserved =
-                    guard.metrics.promotion_conflict_preserved.saturating_add(1);
-            }
-        }
-        Ok(resp)
-    }
-
-    /// Records one scoped Org delta, queries Kontinuum's Lean-verified optimal
-    /// period `R*`, and compacts the shared frozen backbone whenever
-    /// `pending_deltas >= R*`.
-    pub async fn record_delta_and_maybe_compact(
-        &self,
-        peers: u32,
-        backbone_tokens: u32,
-        delta_scope_tokens: u32,
-        next_backbone: &str,
-    ) -> Result<CompactionOutcome, KontinuumBridgeError> {
-        if next_backbone.trim().is_empty() {
-            return Err(KontinuumBridgeError::Protocol(
-                "next_backbone must be non-empty".to_owned(),
-            ));
-        }
-        let optimal = self
-            .coordinator
-            .optimal_epoch_period(peers, backbone_tokens, delta_scope_tokens)
-            .await?
-            .optimal_period;
-
-        let pending_now = {
-            let mut guard = self.state.lock().map_err(|_| {
-                KontinuumBridgeError::Protocol("epoch governor mutex poisoned".to_owned())
-            })?;
-            guard.pending_deltas = guard.pending_deltas.saturating_add(1);
-            guard.metrics.deltas_recorded = guard.metrics.deltas_recorded.saturating_add(1);
-            guard.metrics.last_optimal_period = optimal;
-            guard.pending_deltas
-        };
-
-        if pending_now < optimal {
-            return Ok(CompactionOutcome::Deferred {
-                pending_deltas: pending_now,
-                optimal_period: optimal,
-            });
-        }
-
-        let compact_resp = self
-            .coordinator
-            .compact_epoch_backbone(next_backbone)
-            .await?;
-
-        let mut guard = self.state.lock().map_err(|_| {
-            KontinuumBridgeError::Protocol("epoch governor mutex poisoned".to_owned())
-        })?;
-        guard.pending_deltas = guard.pending_deltas.saturating_sub(pending_now);
-        guard.metrics.compactions_executed =
-            guard.metrics.compactions_executed.saturating_add(1);
-
-        Ok(CompactionOutcome::Compacted {
-            response: compact_resp,
-            optimal_period: optimal,
-            deltas_compacted: pending_now,
-        })
     }
 }

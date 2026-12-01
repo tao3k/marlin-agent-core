@@ -31,6 +31,7 @@
         "graph-engine-c-abi-test"
         "graph-engine-governed-context-test"
         "governance-policy-test"
+        "graph-kv-routing-test"
         "agent-policy-routing-abi-projection-test"
         "ast-style-test"
         "scheme-arch-guard-test")
@@ -50,5 +51,6 @@
         marlin-graph-engine-c-abi-test
         marlin-graph-engine-governed-context-test
         marlin-governance-policy-test
+        marlin-graph-kv-routing-test
         ast-style-test
         scheme-arch-guard-test)

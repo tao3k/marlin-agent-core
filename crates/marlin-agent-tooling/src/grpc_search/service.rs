@@ -35,10 +35,8 @@ use super::kontinuum_bridge::{
     KontinuumBridgeError, KontinuumGraphKvHttpClient, ReconcileInvalidationsRequest,
     ReconcileReclaimResponse,
 };
-use super::consult_pipeline::AsyncFrontierConsultPipeline;
-use super::frontier_adapter::{AnthropicFrontierConsultClient, EpochCompactionGovernor};
-use super::grounded_executor::GroundedConsultationExecutor;
-use super::grounding_gate::VerbatimEvidenceGrounder;
+use super::frontier_adapter::AnthropicFrontierConsultClient;
+use super::graph_kv_effects::GraphKvEffectExecutor;
 use super::peer_coordinator::{BridgeDriftMetrics, PeerSessionCoordinator};
 use super::structural_drift::{WorkspaceDriftReconcileReport, WorkspaceStructuralSnapshot};
 use super::proto::search_gateway_server::SearchGateway;
@@ -230,60 +228,23 @@ impl SearchGatewayService {
         Ok(PeerSessionCoordinator::new(client.clone()))
     }
 
-    /// Returns a typed [`AsyncFrontierConsultPipeline`] bound to this service's Kontinuum bridge.
-    /// Fails closed if no bridge is configured.
-    pub fn consult_pipeline(&self) -> Result<AsyncFrontierConsultPipeline, KontinuumBridgeError> {
-        let client = self.kontinuum_bridge.as_ref().ok_or_else(|| {
-            KontinuumBridgeError::Protocol(
-                "Kontinuum bridge is not configured on SearchGatewayService".to_owned(),
-            )
-        })?;
-        Ok(AsyncFrontierConsultPipeline::new(client.clone()))
-    }
-
-    /// Returns a typed [`EpochCompactionGovernor`] enforcing sound `M2 -> M1`
-    /// oracle promotion and dynamic `R*` epoch compaction on Kontinuum.
-    /// Fails closed if no bridge is configured.
-    pub fn epoch_compaction_governor(
-        &self,
-    ) -> Result<EpochCompactionGovernor, KontinuumBridgeError> {
-        Ok(EpochCompactionGovernor::new(self.peer_coordinator()?))
-    }
-
-    /// Returns a deterministic [`VerbatimEvidenceGrounder`] that verifies local
-    /// synthesis outputs against immutable source spans and forces raw-evidence
-    /// pull-through on any missing critical fact or recall deficit.
-    #[must_use]
-    pub fn grounding_verifier(&self) -> VerbatimEvidenceGrounder {
-        VerbatimEvidenceGrounder::new()
-    }
-
-    /// Constructs a closed-loop [`GroundedConsultationExecutor`] connecting
-    /// difficulty routing, verbatim critical-fact grounding, live Frontier
-    /// consultation, Anti-LWW epoch-fenced writeback, oracle promotion, and
-    /// dynamic `R*` compaction over this service's attached Kontinuum bridge.
-    /// Fails closed if no Kontinuum bridge is attached.
-    pub fn grounded_executor(
+    /// Returns a thin native Tokio [`GraphKvEffectExecutor`] executing
+    /// Scheme-projected audit & escalation plans over this service's attached
+    /// Kontinuum bridge and `frontier` HTTP client. Fails closed if unconfigured.
+    pub fn graph_kv_effect_executor(
         &self,
         frontier: AnthropicFrontierConsultClient,
-    ) -> Result<GroundedConsultationExecutor, KontinuumBridgeError> {
-        Ok(GroundedConsultationExecutor::new(
-            self.peer_coordinator()?,
-            self.consult_pipeline()?,
-            self.epoch_compaction_governor()?,
-            self.grounding_verifier(),
-            frontier,
-        ))
+    ) -> Result<GraphKvEffectExecutor, KontinuumBridgeError> {
+        Ok(GraphKvEffectExecutor::new(self.peer_coordinator()?, frontier))
     }
 
     /// Convenience constructor reading live Frontier credentials from process
-    /// environment via [`AnthropicFrontierConsultClient::from_env`]. Fails
-    /// closed on any missing or invalid bridge or Frontier configuration.
-    pub fn grounded_executor_from_env(
+    /// environment via [`AnthropicFrontierConsultClient::from_env`].
+    pub fn graph_kv_effect_executor_from_env(
         &self,
-    ) -> Result<GroundedConsultationExecutor, KontinuumBridgeError> {
+    ) -> Result<GraphKvEffectExecutor, KontinuumBridgeError> {
         let frontier = AnthropicFrontierConsultClient::from_env()?;
-        self.grounded_executor(frontier)
+        self.graph_kv_effect_executor(frontier)
     }
 
     /// Snapshots automated structural-drift reconciliation telemetry counters.
