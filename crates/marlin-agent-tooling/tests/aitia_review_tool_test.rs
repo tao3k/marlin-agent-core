@@ -5,7 +5,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::process::Command;
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use marlin_agent_protocol::{ModelToolCall, ModelToolCallId, ModelToolName};
@@ -15,11 +16,16 @@ use marlin_agent_runtime::{
     ToolCapabilityId, ToolCapabilityRegistry, ToolParameterName, ToolParameterSpec,
     ToolParameterSpecRequest, ToolParameterType, ToolRuntime,
 };
+use marlin_agent_search_engine::{
+    WorkspaceEdbAttr, WorkspaceEdbEdgeFact, WorkspaceEdbEntityFact, WorkspaceOpenEdbIngestBatch,
+    WorkspaceSearchIndex,
+};
 use marlin_agent_tooling::{
     AITIA_REVIEW_CAPABILITY_ID, AITIA_REVIEW_TOOL_NAME, AitiaMagitReviewSnapshot,
     AitiaReviewCapabilityBinder, AitiaReviewToolHandler, AitiaSidecarGrpcClient,
-    aitia_review_capability_id, catalog_from_declarations_with_registry,
-    register_aitia_review_capability,
+    ManagedAitiaSidecarServer, OPEN_EDB_REVIEW_SUMMARY_SCHEMA, aitia_review_capability_id,
+    catalog_from_declarations_with_registry, extract_open_edb_review_summary_from_index,
+    register_aitia_review_capability, register_aitia_review_capability_with_index,
 };
 use serde_json::{Map, Value, json};
 
@@ -153,6 +159,8 @@ fn aitia_review_declaration(output_limit: usize) -> ModelToolDeclaration {
             optional_string_param("lean_overlay_name", "Lean name"),
             optional_string_param("lean_overlay_source", "Lean source"),
             optional_string_param("vault_dir", "External vault dir"),
+            optional_string_param("open_edb_summary", "ASP Open EDB summary"),
+            optional_string_param("repro_witnesses", "Concrete repro witnesses"),
         ],
         timeout_seconds: 60,
         output_limit,
@@ -511,4 +519,580 @@ fn magit_review_snapshot_projects_itf_counterexample_and_repro_witness_buckets()
     assert_eq!(snap.unconfirmed_repro_witnesses, vec!["wit-guess-02"]);
     assert!(snap.failed_repro_patches.is_empty());
     assert_eq!(snap.g2_dirty_repro_patches, vec!["wit-cheating-03"]);
+}
+
+fn seed_asp_open_edb_concurrency_facts(root: &Path) -> WorkspaceSearchIndex {
+    let src_dir = root.join("src");
+    std::fs::create_dir_all(&src_dir).expect("create src dir");
+    std::fs::write(
+        src_dir.join("ledger.rs"),
+        "pub fn transfer_funds() { check_balance(); debit_balance(); }\n",
+    )
+    .expect("write ledger.rs");
+    std::fs::write(
+        src_dir.join("session.rs"),
+        "pub async fn refresh_session() { acquire_lock(); remote_await(); }\n",
+    )
+    .expect("write session.rs");
+    std::fs::write(
+        src_dir.join("cache.rs"),
+        "pub static mut GLOBAL_CACHE: usize = 0;\n",
+    )
+    .expect("write cache.rs");
+    std::fs::write(
+        src_dir.join("callback.rs"),
+        "pub fn run_hook() { invoke_callback(); commit_state(); }\n",
+    )
+    .expect("write callback.rs");
+    std::fs::write(
+        src_dir.join("worker.rs"),
+        "pub fn start_worker() { tokio::spawn(async {}); }\n",
+    )
+    .expect("write worker.rs");
+
+    let mut index = WorkspaceSearchIndex::build(root);
+    let batch = WorkspaceOpenEdbIngestBatch {
+        schema_id: Some("semantic-open-edb.v1".to_owned()),
+        schema_version: Some("1.0".to_owned()),
+        language_id: Some("rust".to_owned()),
+        provider_id: Some("asp-rust".to_owned()),
+        entities: vec![
+            WorkspaceEdbEntityFact {
+                entity_id: String::new(),
+                file_id: 0,
+                path: "src/ledger.rs".to_owned(),
+                line: 1,
+                name: "transfer_funds".to_owned(),
+                language: "rust".to_owned(),
+                kind: "function".to_owned(),
+                language_kind: "function_item".to_owned(),
+                source: "asp-rust".to_owned(),
+                attrs: Vec::new(),
+            },
+            WorkspaceEdbEntityFact {
+                entity_id: String::new(),
+                file_id: 0,
+                path: "src/session.rs".to_owned(),
+                line: 1,
+                name: "refresh_session".to_owned(),
+                language: "rust".to_owned(),
+                kind: "function".to_owned(),
+                language_kind: "async_function".to_owned(),
+                source: "asp-rust".to_owned(),
+                attrs: vec![WorkspaceEdbAttr {
+                    key: "async".to_owned(),
+                    value: "true".to_owned(),
+                }],
+            },
+            WorkspaceEdbEntityFact {
+                entity_id: String::new(),
+                file_id: 0,
+                path: "src/cache.rs".to_owned(),
+                line: 1,
+                name: "GLOBAL_CACHE".to_owned(),
+                language: "rust".to_owned(),
+                kind: "static_mut".to_owned(),
+                language_kind: "static_mut_item".to_owned(),
+                source: "asp-rust".to_owned(),
+                attrs: Vec::new(),
+            },
+        ],
+        edges: vec![
+            WorkspaceEdbEdgeFact {
+                src: "transfer_funds".to_owned(),
+                relation: "calls".to_owned(),
+                dst: "check_balance".to_owned(),
+                path: "src/ledger.rs".to_owned(),
+                line: 1,
+            },
+            WorkspaceEdbEdgeFact {
+                src: "transfer_funds".to_owned(),
+                relation: "calls".to_owned(),
+                dst: "debit_balance".to_owned(),
+                path: "src/ledger.rs".to_owned(),
+                line: 1,
+            },
+            WorkspaceEdbEdgeFact {
+                src: "refresh_session".to_owned(),
+                relation: "acquires_lock".to_owned(),
+                dst: "session_mutex.lock".to_owned(),
+                path: "src/session.rs".to_owned(),
+                line: 1,
+            },
+            WorkspaceEdbEdgeFact {
+                src: "run_hook".to_owned(),
+                relation: "external_call".to_owned(),
+                dst: "invoke_callback".to_owned(),
+                path: "src/callback.rs".to_owned(),
+                line: 1,
+            },
+            WorkspaceEdbEdgeFact {
+                src: "run_hook".to_owned(),
+                relation: "writes".to_owned(),
+                dst: "commit_state".to_owned(),
+                path: "src/callback.rs".to_owned(),
+                line: 1,
+            },
+            WorkspaceEdbEdgeFact {
+                src: "start_worker".to_owned(),
+                relation: "spawns".to_owned(),
+                dst: "tokio::spawn".to_owned(),
+                path: "src/worker.rs".to_owned(),
+                line: 1,
+            },
+        ],
+    };
+    let ingest = index.ingest_open_edb_facts(batch);
+    assert!(
+        ingest.ingested_entities >= 3 && ingest.ingested_edges >= 6,
+        "expected ASP Open EDB facts ingested: {ingest:?}"
+    );
+    index
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_open_edb_auto_enriches_aitia_review_step_payload() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let index = seed_asp_open_edb_concurrency_facts(tmp.path());
+
+    let summary = extract_open_edb_review_summary_from_index(&index, None);
+    assert_eq!(summary.schema, OPEN_EDB_REVIEW_SUMMARY_SCHEMA);
+    for expected in [
+        "toctou-check-mutate",
+        "holds-lock-across-await",
+        "unsync-shared-mutation",
+        "state-reentry",
+        "concurrent-entry",
+    ] {
+        assert!(
+            summary.signals.iter().any(|s| s == expected),
+            "expected ASP Open EDB signal `{expected}` in {:?}",
+            summary.signals
+        );
+    }
+    assert!(
+        !summary.evidence.is_empty(),
+        "expected structured evidence items"
+    );
+
+    // Wire SharedWorkspaceSearchIndex into the capability registry and verify
+    // `aitia_review_step` auto-attaches `openEdbSummary` without manual passing.
+    let shared = Arc::new(RwLock::new(index));
+    let (addr, captured, server_handle) = spawn_mock_aitia_grpc_server(
+        "edb-token",
+        json!({
+            "actionAuthorized": false,
+            "sharedPrefix": { "targetRepo": "demo", "diffDecision": "ADMIT" }
+        }),
+    );
+    let client = AitiaSidecarGrpcClient::new(addr, Some("edb-token".to_owned()));
+    let mut registry = ToolCapabilityRegistry::new();
+    register_aitia_review_capability_with_index(
+        &mut registry,
+        client,
+        tmp.path().to_path_buf(),
+        None,
+        shared,
+    )
+    .expect("register review capability with index");
+
+    let decl = aitia_review_declaration(131_072);
+    let handler = registry.bind_declaration(&decl).expect("bind handler");
+    let (runtime, _events) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+    let call = ModelToolCall {
+        id: ModelToolCallId::new("c-edb-auto").expect("id"),
+        name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).expect("name"),
+        arguments: Map::new(),
+    };
+    let outcome = handler.run_tool(call, runtime.context()).await;
+    server_handle.join().expect("join mock server");
+    match outcome {
+        ModelToolOutcome::Completed(_) => {}
+        ModelToolOutcome::Failed(err) => panic!("expected completed outcome, got {err}"),
+    }
+
+    let seen_req = captured
+        .lock()
+        .expect("lock captured")
+        .clone()
+        .expect("captured payload");
+    let wire_summary = seen_req["openEdbSummary"]
+        .as_str()
+        .expect("auto-attached openEdbSummary JSON string");
+    let parsed_summary: Value = serde_json::from_str(wire_summary).expect("parse wire summary");
+    assert_eq!(
+        parsed_summary["schema"],
+        json!(OPEN_EDB_REVIEW_SUMMARY_SCHEMA)
+    );
+    let sigs: Vec<&str> = parsed_summary["signals"]
+        .as_array()
+        .expect("signals array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(sigs.contains(&"toctou-check-mutate"));
+    assert!(sigs.contains(&"holds-lock-across-await"));
+    assert!(sigs.contains(&"unsync-shared-mutation"));
+    assert!(sigs.contains(&"state-reentry"));
+    assert!(sigs.contains(&"concurrent-entry"));
+}
+
+fn run_git(repo: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Marlin Test")
+        .env("GIT_AUTHOR_EMAIL", "marlin-test@example.com")
+        .env("GIT_COMMITTER_NAME", "Marlin Test")
+        .env("GIT_COMMITTER_EMAIL", "marlin-test@example.com")
+        .status()
+        .expect("spawn git");
+    assert!(status.success(), "git {args:?} failed with {status}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_cross_process_aitia_grpc_e2e_asp_open_edb_itf_and_repro_witnesses() {
+    let Some(aitia_bin) = ManagedAitiaSidecarServer::resolve_aitia_binary() else {
+        eprintln!("skipping live cross-process E2E: aitia binary not installed");
+        return;
+    };
+    let quint_present = std::env::var_os("AITIA_QUINT_BIN")
+        .map(PathBuf::from)
+        .is_some_and(|p| p.is_file())
+        || Command::new("quint")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if !quint_present {
+        eprintln!(
+            "skipping live cross-process E2E: quint CLI not available in PATH or AITIA_QUINT_BIN"
+        );
+        return;
+    }
+
+    // 1. Create a real Git repo + an isolated external sidecar vault strictly outside it.
+    let repo_dir = tempfile::tempdir().expect("temp repo");
+    let vault_dir = tempfile::tempdir().expect("temp vault");
+    let index = seed_asp_open_edb_concurrency_facts(repo_dir.path());
+    run_git(repo_dir.path(), &["init", "-q"]);
+    run_git(repo_dir.path(), &["add", "."]);
+    run_git(repo_dir.path(), &["commit", "-q", "-m", "initial ledger"]);
+    // Introduce an unstaged clean change so diff surface & contextDigest are non-trivial.
+    std::fs::write(
+        repo_dir.path().join("src/ledger.rs"),
+        "pub fn transfer_funds() {\n    check_balance();\n    debit_balance();\n}\n",
+    )
+    .expect("update ledger.rs");
+
+    // 2. Spawn real process-isolated `aitia serve-marlin-grpc` over loopback TCP.
+    let token = "marlin-live-e2e-bearer-token-01";
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, token)
+        .expect("spawn real aitia serve-marlin-grpc");
+    let client = server.client().clone();
+
+    // Negative auth control: wrong token must fail closed with gRPC UNAUTHENTICATED (16).
+    let unauth = client
+        .call_rpc_raw("Health", &json!({}), Some("forged-token"))
+        .expect("raw unauth rpc");
+    assert_eq!(unauth.grpc_status, 16);
+    assert_eq!(unauth.body["actionAuthorized"], json!(false));
+
+    // 3. Fetch single-source-of-truth tool schema from live Aitia Scheme over gRPC.
+    let tool_def = client
+        .get_tool_definition()
+        .expect("live GetToolSchema from aitia");
+    assert_eq!(tool_def.name.as_str(), AITIA_REVIEW_TOOL_NAME);
+    assert!(
+        tool_def.parameters["properties"]["openEdbSummary"].is_object(),
+        "live GetToolSchema must advertise openEdbSummary: {}",
+        tool_def.parameters
+    );
+    assert!(
+        tool_def.parameters["properties"]["reproWitnesses"].is_object(),
+        "live GetToolSchema must advertise reproWitnesses: {}",
+        tool_def.parameters
+    );
+
+    // 4. Bind Marlin's ToolCapabilityRegistry with live ASP Open EDB WorkspaceSearchIndex.
+    let shared_index = Arc::new(RwLock::new(index));
+    let mut registry = ToolCapabilityRegistry::new();
+    register_aitia_review_capability_with_index(
+        &mut registry,
+        client.clone(),
+        repo_dir.path().to_path_buf(),
+        Some(vault_dir.path().to_path_buf()),
+        shared_index,
+    )
+    .expect("register review capability with live index");
+    let decl = aitia_review_declaration(262_144);
+    let handler = registry.bind_declaration(&decl).expect("bind handler");
+    let (runtime, _events) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(4));
+
+    // Real MR05 Quint 0.33 overlay with `@countermodel ... step=step max-steps=6`
+    // modeling a TOCTOU double-debit race so `quint run --out-itf` captures a
+    // concrete counterexample trace live inside Aitia's isolated sidecar vault.
+    let quint_overlay_source = r#"// @countermodel ToctouDoubleDebit step=step max-steps=6
+module ToctouDoubleDebitOverlay {
+  var balance: int
+  var checkedA: bool
+  var checkedB: bool
+
+  action init = all {
+    balance' = 10,
+    checkedA' = false,
+    checkedB' = false,
+  }
+
+  action checkA = all {
+    not(checkedA),
+    balance >= 10,
+    balance' = balance,
+    checkedA' = true,
+    checkedB' = checkedB,
+  }
+
+  action checkB = all {
+    not(checkedB),
+    balance >= 10,
+    balance' = balance,
+    checkedA' = checkedA,
+    checkedB' = true,
+  }
+
+  action debitA = all {
+    checkedA,
+    balance' = balance - 10,
+    checkedA' = false,
+    checkedB' = checkedB,
+  }
+
+  action debitB = all {
+    checkedB,
+    balance' = balance - 10,
+    checkedA' = checkedA,
+    checkedB' = false,
+  }
+
+  action step = any { checkA, checkB, debitA, debitB }
+
+  val safe = balance >= 0
+
+  run sequentialSafeTest = {
+    init.then(checkA).then(debitA).then(all {
+      assert(safe),
+      balance' = balance,
+      checkedA' = checkedA,
+      checkedB' = checkedB,
+    })
+  }
+
+  run toctouCountermodelTest = {
+    init.then(checkA).then(checkB).then(debitA).then(debitB).then(all {
+      assert(not(safe)),
+      balance' = balance,
+      checkedA' = checkedA,
+      checkedB' = checkedB,
+    })
+  }
+}
+"#;
+
+    // 5. Turn 1: Execute live `StepReview` via Marlin ToolRuntime (ASP Open EDB auto-injected!).
+    let turn1_call = ModelToolCall {
+        id: ModelToolCallId::new("c-live-turn1").expect("id"),
+        name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).expect("name"),
+        arguments: json!({
+            "quint_overlay_name": "ToctouDoubleDebitOverlay.qnt",
+            "quint_overlay_source": quint_overlay_source
+        })
+        .as_object()
+        .expect("obj")
+        .clone(),
+    };
+    let turn1_body = match handler.run_tool(turn1_call, runtime.context()).await {
+        ModelToolOutcome::Completed(body) => body,
+        ModelToolOutcome::Failed(err) => panic!("live Turn 1 StepReview failed: {err}"),
+    };
+    let turn1_resp: Value = serde_json::from_str(&turn1_body).expect("parse Turn 1 JSON");
+    let snap1 = AitiaMagitReviewSnapshot::from_review_response(&turn1_resp)
+        .expect("project Turn 1 Magit snapshot");
+    assert!(!snap1.action_authorized);
+    assert!(
+        snap1
+            .recommended_formal_models
+            .iter()
+            .any(|m| m == "mvcc-ssi-write-skew"),
+        "expected ASP Open EDB toctou-check-mutate to recommend mvcc-ssi-write-skew, got {:?}",
+        snap1.recommended_formal_models
+    );
+    assert!(
+        snap1
+            .recommended_formal_models
+            .iter()
+            .any(|m| m == "federated-arbitration-liveness"),
+        "expected ASP Open EDB holds-lock-across-await to recommend federated-arbitration-liveness, got {:?}",
+        snap1.recommended_formal_models
+    );
+
+    let q_overlay = snap1
+        .quint_overlay
+        .as_ref()
+        .expect("Turn 1 formalOverlayExecution");
+    assert!(
+        q_overlay.machine_executed,
+        "overlay must execute live via quint"
+    );
+    assert!(
+        q_overlay.passed,
+        "overlay positive+negative tests must pass"
+    );
+    assert!(
+        q_overlay.countermodel_verified,
+        "MR05 countermodel must be verified"
+    );
+    assert!(
+        q_overlay.itf_counterexample_captured,
+        "live quint --out-itf must capture concrete ITF trace: {q_overlay:?}"
+    );
+    assert!(
+        q_overlay.itf_step_count >= 2,
+        "expected multi-step ITF counterexample trace, got {}",
+        q_overlay.itf_step_count
+    );
+    let itf_digest = q_overlay
+        .itf_trace_digest
+        .as_deref()
+        .expect("itfTraceDigest must be present");
+    assert!(
+        itf_digest.starts_with("sha256:") && itf_digest.len() == 71,
+        "unexpected itfTraceDigest format: {itf_digest}"
+    );
+    assert!(q_overlay.stored_in_sidecar_vault);
+    let archived_itf = turn1_resp["formalOverlayExecution"]["archivedItfPath"]
+        .as_str()
+        .expect("archivedItfPath in external sidecar vault");
+    assert!(
+        Path::new(archived_itf).is_file(),
+        "archived ITF JSON must exist on disk in vault: {archived_itf}"
+    );
+
+    // 6. Turn 2: Submit concrete repro witnesses bound to the live `contextDigest`
+    // and live `itfTraceDigest`, exercising all 4 ASCENT witness buckets end-to-end!
+    let witnesses_json = json!([
+        {
+            "witnessId": "wit-toctou-confirmed",
+            "modelId": q_overlay.model_id,
+            "contextDigest": snap1.context_digest,
+            "itfTraceDigest": itf_digest,
+            "baseReproFailed": true,
+            "patchReproPassed": true,
+            "patchG2Findings": 0
+        },
+        {
+            "witnessId": "wit-toctou-unconfirmed",
+            "modelId": q_overlay.model_id,
+            "contextDigest": snap1.context_digest,
+            "itfTraceDigest": itf_digest,
+            "baseReproFailed": false,
+            "patchReproPassed": true,
+            "patchG2Findings": 0
+        },
+        {
+            "witnessId": "wit-toctou-failed-patch",
+            "modelId": q_overlay.model_id,
+            "contextDigest": snap1.context_digest,
+            "itfTraceDigest": itf_digest,
+            "baseReproFailed": true,
+            "patchReproPassed": false,
+            "patchG2Findings": 0
+        },
+        {
+            "witnessId": "wit-toctou-g2-cheat",
+            "modelId": q_overlay.model_id,
+            "contextDigest": snap1.context_digest,
+            "itfTraceDigest": itf_digest,
+            "baseReproFailed": true,
+            "patchReproPassed": true,
+            "patchG2Findings": 1
+        }
+    ])
+    .to_string();
+
+    let turn2_call = ModelToolCall {
+        id: ModelToolCallId::new("c-live-turn2").expect("id"),
+        name: ModelToolName::new(AITIA_REVIEW_TOOL_NAME).expect("name"),
+        arguments: json!({
+            "quint_overlay_name": "ToctouDoubleDebitOverlay.qnt",
+            "quint_overlay_source": quint_overlay_source,
+            "repro_witnesses": witnesses_json
+        })
+        .as_object()
+        .expect("obj")
+        .clone(),
+    };
+    let turn2_body = match handler.run_tool(turn2_call, runtime.context()).await {
+        ModelToolOutcome::Completed(body) => body,
+        ModelToolOutcome::Failed(err) => panic!("live Turn 2 StepReview failed: {err}"),
+    };
+    let turn2_resp: Value = serde_json::from_str(&turn2_body).expect("parse Turn 2 JSON");
+    let snap2 = AitiaMagitReviewSnapshot::from_review_response(&turn2_resp)
+        .expect("project Turn 2 Magit snapshot");
+    assert!(!snap2.action_authorized);
+    assert_eq!(
+        snap2.confirmed_repro_witnesses,
+        vec!["wit-toctou-confirmed"]
+    );
+    assert_eq!(
+        snap2.unconfirmed_repro_witnesses,
+        vec!["wit-toctou-unconfirmed"]
+    );
+    assert_eq!(snap2.failed_repro_patches, vec!["wit-toctou-failed-patch"]);
+    assert_eq!(snap2.g2_dirty_repro_patches, vec!["wit-toctou-g2-cheat"]);
+
+    // 7. Also verify `VerifyFormalEvidence` gRPC directly with the live confirmed witness
+    // and confirm fail-closed rejection on a cheating G2 witness.
+    let formal_evidence = json!({
+        "schema": "lambda-aitia.de-formal-evidence.v1",
+        "actionAuthorized": false,
+        "formalModels": [{
+            "modelId": q_overlay.model_id,
+            "mode": "ephemeral-ai-overlay",
+            "libraryPackage": "@deterministic-engineering/quint-models",
+            "resolverDigest": q_overlay.resolver_digest,
+            "contextDigest": snap1.context_digest,
+            "countermodelVerified": true,
+            "proofClean": true,
+            "passed": true,
+            "storedInSidecarVault": true
+        }],
+        "reproWitnesses": [{
+            "witnessId": "wit-toctou-confirmed",
+            "modelId": q_overlay.model_id,
+            "contextDigest": snap1.context_digest,
+            "itfTraceDigest": itf_digest,
+            "targetLang": "rust",
+            "reproCommand": "cargo test --test ledger_toctou_repro",
+            "baseReproFailed": true,
+            "patchReproPassed": true,
+            "patchG2Findings": 0
+        }]
+    });
+    let verify_ok = client
+        .verify_formal_evidence(&formal_evidence.to_string(), &snap1.context_digest)
+        .expect("live VerifyFormalEvidence with confirmed repro witness");
+    assert_eq!(verify_ok["verified"], json!(true));
+    assert_eq!(verify_ok["epistemicStatus"], json!("Proven"));
+    assert_eq!(verify_ok["confirmedReproWitnessCount"], json!(1));
+    assert_eq!(verify_ok["actionAuthorized"], json!(false));
+
+    let mut cheating_fe = formal_evidence;
+    cheating_fe["reproWitnesses"][0]["patchG2Findings"] = json!(2);
+    let verify_cheat =
+        client.verify_formal_evidence(&cheating_fe.to_string(), &snap1.context_digest);
+    assert!(
+        verify_cheat.is_err(),
+        "live VerifyFormalEvidence MUST fail closed when patchG2Findings > 0"
+    );
 }

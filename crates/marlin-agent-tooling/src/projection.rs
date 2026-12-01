@@ -11,13 +11,13 @@ use gerbil_scheme::{
     RootedSchemeObject, SchemeScalar,
 };
 use marlin_agent_protocol::ModelToolName;
-#[cfg(feature = "grpc")]
-use marlin_agent_runtime::{ModelToolHandler, ShellCapabilityBinder, ToolCapabilityBinder};
 use marlin_agent_runtime::{
     CapabilityToolDeclarationRequest, ModelToolCatalog, ModelToolCatalogError,
     ModelToolDeclaration, ToolCapabilityId, ToolCapabilityRegistry, ToolParameterName,
     ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType,
 };
+#[cfg(feature = "grpc")]
+use marlin_agent_runtime::{ModelToolHandler, ShellCapabilityBinder, ToolCapabilityBinder};
 use marlin_agent_search_engine::WorkspaceSearchIndex;
 
 /// Shared resident workspace index handle reused across TUI Helm and gRPC search.
@@ -82,11 +82,15 @@ fn boolean(value: RootedSchemeObject<'_>) -> Result<bool, ToolingProjectionError
     }
 }
 
-fn decode_parameter_type(value: RootedSchemeObject<'_>) -> Result<ToolParameterType, ToolingProjectionError> {
+fn decode_parameter_type(
+    value: RootedSchemeObject<'_>,
+) -> Result<ToolParameterType, ToolingProjectionError> {
     ToolParameterType::parse_str(&symbol(value)?).map_err(ToolingProjectionError::Invalid)
 }
 
-fn decode_enum_values(value: RootedSchemeObject<'_>) -> Result<Vec<String>, ToolingProjectionError> {
+fn decode_enum_values(
+    value: RootedSchemeObject<'_>,
+) -> Result<Vec<String>, ToolingProjectionError> {
     if matches!(native(value.as_ref().kind())?, ObjectKind::Boolean) {
         if !boolean(value)? {
             return Ok(Vec::new());
@@ -270,6 +274,24 @@ pub fn register_aitia_review_capability(
             default_repo,
             external_vault_dir,
         )))
+        .map(|_| ())
+}
+
+/// Register the read-only Aitia SDLC review capability (`"review"`) wired to
+/// Marlin's live [`SharedWorkspaceSearchIndex`] so ASP Open EDB concurrency and
+/// security signals are auto-attached to `StepReview.openEdbSummary`.
+pub fn register_aitia_review_capability_with_index(
+    registry: &mut ToolCapabilityRegistry,
+    client: crate::AitiaSidecarGrpcClient,
+    default_repo: PathBuf,
+    external_vault_dir: Option<PathBuf>,
+    workspace_index: SharedWorkspaceSearchIndex,
+) -> Result<(), ModelToolCatalogError> {
+    registry
+        .register_binder(Arc::new(
+            crate::AitiaReviewCapabilityBinder::new(client, default_repo, external_vault_dir)
+                .with_workspace_index(workspace_index),
+        ))
         .map(|_| ())
 }
 

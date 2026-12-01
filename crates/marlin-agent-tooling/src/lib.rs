@@ -18,7 +18,9 @@ pub use aitia_review_tool::{
     AITIA_REVIEW_CAPABILITY_ID, AITIA_REVIEW_TOOL_NAME, AitiaGrpcRawResponse, AitiaMagitFinding,
     AitiaMagitOverlaySummary, AitiaMagitReviewSnapshot, AitiaReviewCapabilityBinder,
     AitiaReviewToolHandler, AitiaSidecarGrpcClient, ManagedAitiaSidecarServer,
-    aitia_review_capability_id,
+    OPEN_EDB_REVIEW_SUMMARY_SCHEMA, OpenEdbReviewSummary, OpenEdbSignalEvidence,
+    aitia_review_capability_id, extract_open_edb_review_summary_from_index,
+    summarize_open_edb_review_signals,
 };
 #[cfg(feature = "grpc")]
 pub use grpc_search::{
@@ -35,6 +37,7 @@ pub use projection::{
 pub use projection::{
     SharedWorkspaceSearchIndex, ToolingProjectionError, catalog_from_declarations_with_registry,
     decode_tooling, project_linked, register_aitia_review_capability,
+    register_aitia_review_capability_with_index,
 };
 #[cfg(feature = "grpc")]
 pub use search_scheduler::{
