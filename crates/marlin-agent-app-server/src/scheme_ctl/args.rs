@@ -235,12 +235,14 @@ pub fn parse_gov_fact_action(args: &[String]) -> Result<GovernanceFactAction, St
                 .get(4)
                 .map(|raw| parse_csv_arg(raw))
                 .unwrap_or_default();
-            Ok(GovernanceFactAction::RegisterDerivation {
-                derivation_id: args[1].clone(),
-                policy_id: args[2].clone(),
-                subject_premises,
-                parent_derivations,
-            })
+            Ok(GovernanceFactAction::RegisterDerivation(
+                crate::RegisterDerivationAction {
+                    derivation_id: args[1].clone(),
+                    policy_id: args[2].clone(),
+                    subject_premises,
+                    parent_derivations,
+                },
+            ))
         }
         "check-cedar" if args.len() == 4 || args.len() == 5 => {
             let step_up_fresh = match args.get(4).map(String::as_str) {

@@ -20,7 +20,7 @@ use crate::wire::marlin::{
         WatchSessionTurnRequest, app_server_server::AppServer,
         get_session_turn_cancellation_response, session_turn_event, turn_event,
     },
-    common::v1::{ArtifactRef, CursorPageInfo, DenialCode, TypedDenial},
+    primitives::v1::{ArtifactRef, CursorPageInfo, DenialCode, TypedDenial},
     device::v1::{
         DeviceHeartbeat, DownloadArtifactRequest, DownloadArtifactResponse, IngestCaptureRequest,
         IngestCaptureResponse, OpenDeviceChannelRequest, OpenDeviceChannelResponse,

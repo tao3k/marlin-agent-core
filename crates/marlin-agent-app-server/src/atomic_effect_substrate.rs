@@ -463,16 +463,27 @@ pub struct CompositeAtomicEffectExecutor<S, G, R = DenySandboxRunner> {
     seq: AtomicU64,
 }
 
+/// Named construction configuration for [`CompositeAtomicEffectExecutor`].
+#[derive(Clone, Debug)]
+pub struct CompositeAtomicEffectConfig<S, G> {
+    pub storage: S,
+    pub gateway: G,
+    pub project_id: ProjectId,
+    pub session_id: SessionId,
+    pub agent_id: AgentId,
+}
+
 impl<S, G> CompositeAtomicEffectExecutor<S, G, DenySandboxRunner> {
     /// Constructs a leaf executor with fail-closed `DenySandboxRunner` and a live
     /// `GovernanceAdmissionGate` by default.
-    pub fn new(
-        storage: S,
-        gateway: G,
-        project_id: ProjectId,
-        session_id: SessionId,
-        agent_id: AgentId,
-    ) -> Self {
+    pub fn new(config: CompositeAtomicEffectConfig<S, G>) -> Self {
+        let CompositeAtomicEffectConfig {
+            storage,
+            gateway,
+            project_id,
+            session_id,
+            agent_id,
+        } = config;
         let pid = std::process::id();
         let boot_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)

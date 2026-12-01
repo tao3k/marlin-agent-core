@@ -11,7 +11,6 @@
 //! zero breaking `.proto` changes.
 
 use std::{
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -22,8 +21,10 @@ use std::{
 };
 
 use super::projection::{
-    parse_magit_ui_command, project_overlay_record, push_file_records, push_log_record,
-    receipt_to_trajectory_event,
+    parse_magit_ui_command, project_aitia_evidence_record, project_formal_recommendation_record,
+    project_head_record, project_overlay_record, project_receipt_record,
+    project_review_step_record, push_file_records, push_log_record, push_oplog_records,
+    push_stash_records, receipt_to_trajectory_event,
 };
 use crate::mygo_host::bridge_framework::{BridgeCommandOutcome, PackageBridge, SwrCache};
 
@@ -34,8 +35,7 @@ use marlin_agent_gitops::magit::{
 };
 
 use crate::wire::marlin::projection::v1::{
-    FileDiffEntry, GraphRecordView, GraphTrajectoryEvent, GraphVisibleSurface,
-    WorkspaceDiffSnapshot,
+    FileDiffEntry, GraphRecordView, GraphTrajectoryEvent, WorkspaceDiffSnapshot,
 };
 
 const MAGIT_SNAPSHOT_TTL: Duration = Duration::from_secs(3);
@@ -273,98 +273,13 @@ impl WorkspaceMagitBridge {
         if !cmd.starts_with("magit.") {
             return Ok(None);
         }
-
-        // Pure read-only progressive FunFlow review step (RFC 0008 / RFC 0026).
-        // Never mutates Git/jj and always preserves actionAuthorized=false.
         if cmd == "magit.aitia.review" || cmd.starts_with("magit.aitia.review ") {
-            let vault_dir = cmd
-                .strip_prefix("magit.aitia.review")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from);
-            let review = self
-                .run_progressive_review_for(None, vault_dir.as_deref())
-                .await?;
-            let snap = self.refresh_snapshot().await?;
-            let receipt = MagitActionReceipt {
-                action: "magit.aitia.review".to_owned(),
-                backend: snap.backend,
-                ok: true,
-                summary: format!(
-                    "ASCENT choice={} worlds={} admissible={} cas_hit={} open_obligations={}",
-                    review.choice_status,
-                    review.world_count,
-                    review.admissible,
-                    review.shared_prefix_cas_hit,
-                    review.open_obligations.len(),
-                ),
-                op_id_before: snap.aitia.op_id.clone(),
-                op_id_after: snap.aitia.op_id.clone(),
-                commit_sha: snap.head_sha.clone(),
-                aitia_evidence_id: format!("aitia-review:{}", review.context_digest),
-                requires_gate: review.human_disposition_required,
-            };
-            if let Ok(mut guard) = self.last_receipt.write() {
-                *guard = Some(receipt.clone());
-            }
-            let traj = receipt_to_trajectory_event(&receipt, &snap);
-            return Ok(Some((receipt, snap, traj)));
+            return self.execute_aitia_review_command(cmd).await.map(Some);
         }
-
-        // Resolve hunk-level commands against the cached (or freshly refreshed) snapshot.
-        let action = if let Some(hunk_id) = cmd.strip_prefix("magit.stage-hunk ") {
-            let hunk = self.resolve_hunk(hunk_id.trim()).await?;
-            MagitAction::StageHunk {
-                path: hunk.file_path.clone(),
-                patch: build_single_hunk_patch(&hunk),
-            }
-        } else if let Some(hunk_id) = cmd.strip_prefix("magit.unstage-hunk ") {
-            let hunk = self.resolve_hunk(hunk_id.trim()).await?;
-            MagitAction::UnstageHunk {
-                path: hunk.file_path.clone(),
-                patch: build_single_hunk_patch(&hunk),
-            }
-        } else if let Some(hunk_id) = cmd.strip_prefix("magit.discard-hunk ") {
-            let hunk = self.resolve_hunk(hunk_id.trim()).await?;
-            MagitAction::DiscardHunk {
-                path: hunk.file_path.clone(),
-                patch: build_single_hunk_patch(&hunk),
-            }
-        } else {
-            let Some(parsed) = parse_magit_ui_command(cmd)? else {
-                return Ok(None);
-            };
-            parsed
+        let Some(action) = self.resolve_magit_action(cmd).await? else {
+            return Ok(None);
         };
-
-        if let MagitAction::RecordJointAudit {
-            ref hunk_id,
-            ref actor,
-            ref verdict,
-            ref rationale,
-        } = action
-        {
-            let digest = self
-                .cached_snapshot()
-                .and_then(|s| s.aitia.aitia_report_digest);
-            if let Ok(mut guard) = self.joint_audits.write() {
-                guard.retain(|r| !(r.hunk_id == *hunk_id && r.actor == *actor));
-                if verdict != "unreviewed" {
-                    guard.push(MagitJointAuditRecord {
-                        hunk_id: hunk_id.clone(),
-                        actor: actor.clone(),
-                        verdict: verdict.clone(),
-                        rationale: rationale.clone(),
-                        context_digest: digest,
-                    });
-                    if guard.len() > MAX_JOINT_AUDITS {
-                        let excess = guard.len() - MAX_JOINT_AUDITS;
-                        guard.drain(0..excess);
-                    }
-                }
-            }
-        }
-
+        self.record_joint_audit_if_needed(&action);
         let engine = MagitEngine::discover(&self.workspace_root)
             .await
             .map_err(|e| e.to_string())?;
@@ -377,6 +292,101 @@ impl WorkspaceMagitBridge {
         Ok(Some((receipt, snap, traj)))
     }
 
+    async fn execute_aitia_review_command(
+        &self,
+        cmd: &str,
+    ) -> Result<(MagitActionReceipt, MagitSnapshot, GraphTrajectoryEvent), String> {
+        let vault_dir = cmd
+            .strip_prefix("magit.aitia.review")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let review = self
+            .run_progressive_review_for(None, vault_dir.as_deref())
+            .await?;
+        let snap = self.refresh_snapshot().await?;
+        let receipt = MagitActionReceipt {
+            action: "magit.aitia.review".to_owned(),
+            backend: snap.backend,
+            ok: true,
+            summary: format!(
+                "ASCENT choice={} worlds={} admissible={} cas_hit={} open_obligations={}",
+                review.choice_status,
+                review.world_count,
+                review.admissible,
+                review.shared_prefix_cas_hit,
+                review.open_obligations.len(),
+            ),
+            op_id_before: snap.aitia.op_id.clone(),
+            op_id_after: snap.aitia.op_id.clone(),
+            commit_sha: snap.head_sha.clone(),
+            aitia_evidence_id: format!("aitia-review:{}", review.context_digest),
+            requires_gate: review.human_disposition_required,
+        };
+        if let Ok(mut guard) = self.last_receipt.write() {
+            *guard = Some(receipt.clone());
+        }
+        let traj = receipt_to_trajectory_event(&receipt, &snap);
+        Ok((receipt, snap, traj))
+    }
+
+    async fn resolve_magit_action(&self, cmd: &str) -> Result<Option<MagitAction>, String> {
+        if let Some(hunk_id) = cmd.strip_prefix("magit.stage-hunk ") {
+            let hunk = self.resolve_hunk(hunk_id.trim()).await?;
+            return Ok(Some(MagitAction::StageHunk {
+                path: hunk.file_path.clone(),
+                patch: build_single_hunk_patch(&hunk),
+            }));
+        }
+        if let Some(hunk_id) = cmd.strip_prefix("magit.unstage-hunk ") {
+            let hunk = self.resolve_hunk(hunk_id.trim()).await?;
+            return Ok(Some(MagitAction::UnstageHunk {
+                path: hunk.file_path.clone(),
+                patch: build_single_hunk_patch(&hunk),
+            }));
+        }
+        if let Some(hunk_id) = cmd.strip_prefix("magit.discard-hunk ") {
+            let hunk = self.resolve_hunk(hunk_id.trim()).await?;
+            return Ok(Some(MagitAction::DiscardHunk {
+                path: hunk.file_path.clone(),
+                patch: build_single_hunk_patch(&hunk),
+            }));
+        }
+        parse_magit_ui_command(cmd)
+    }
+
+    fn record_joint_audit_if_needed(&self, action: &MagitAction) {
+        let MagitAction::RecordJointAudit {
+            hunk_id,
+            actor,
+            verdict,
+            rationale,
+        } = action
+        else {
+            return;
+        };
+        let digest = self
+            .cached_snapshot()
+            .and_then(|s| s.aitia.aitia_report_digest);
+        let Ok(mut guard) = self.joint_audits.write() else {
+            return;
+        };
+        guard.retain(|r| !(r.hunk_id == *hunk_id && r.actor == *actor));
+        if verdict != "unreviewed" {
+            guard.push(MagitJointAuditRecord {
+                hunk_id: hunk_id.clone(),
+                actor: actor.clone(),
+                verdict: verdict.clone(),
+                rationale: rationale.clone(),
+                context_digest: digest,
+            });
+            if guard.len() > MAX_JOINT_AUDITS {
+                let excess = guard.len() - MAX_JOINT_AUDITS;
+                guard.drain(0..excess);
+            }
+        }
+    }
+
     async fn resolve_hunk(&self, hunk_id: &str) -> Result<MagitDiffHunk, String> {
         if hunk_id.is_empty() {
             return Err("hunk command requires a non-empty hunk_id".to_owned());
@@ -385,16 +395,13 @@ impl WorkspaceMagitBridge {
             Some(s) => s,
             None => self.refresh_snapshot().await?,
         };
-        for list in [&snap.conflicts, &snap.unstaged, &snap.staged] {
-            for f in list {
-                for h in &f.hunks {
-                    if h.hunk_id == hunk_id {
-                        return Ok(h.clone());
-                    }
-                }
-            }
-        }
-        Err(format!("hunk {hunk_id:?} not found in current snapshot"))
+        [&snap.conflicts, &snap.unstaged, &snap.staged]
+            .into_iter()
+            .flat_map(|files| files.iter())
+            .flat_map(|file| file.hunks.iter())
+            .find(|hunk| hunk.hunk_id == hunk_id)
+            .cloned()
+            .ok_or_else(|| format!("hunk {hunk_id:?} not found in current snapshot"))
     }
 
     /// Projects a `MagitSnapshot` (plus optional latest mutation receipt) into
@@ -414,157 +421,11 @@ impl WorkspaceMagitBridge {
         review: Option<&AitiaProgressiveReviewSnapshot>,
     ) -> Vec<GraphRecordView> {
         let mut records = Vec::new();
-
-        // 1. Repository head, upstream, tag & REAL Lambda Aitia gRPC telemetry.
-        let mut head_facets = HashMap::new();
-        head_facets.insert("revision".to_owned(), snap.revision.to_string());
-        head_facets.insert("backend".to_owned(), snap.backend.as_str().to_owned());
-        head_facets.insert("branch".to_owned(), snap.branch.clone());
-        if let Some(ref up) = snap.upstream {
-            head_facets.insert("upstream".to_owned(), up.clone());
-        }
-        if let Some(ref tag) = snap.latest_tag {
-            head_facets.insert("latest_tag".to_owned(), tag.clone());
-        }
-        if let Some(ref sha) = snap.head_sha {
-            head_facets.insert("head_sha".to_owned(), sha.as_str().to_owned());
-        }
-        if let Some(ref cid) = snap.change_id {
-            head_facets.insert("change_id".to_owned(), cid.as_str().to_owned());
-        }
-        head_facets.insert("ahead".to_owned(), snap.ahead.to_string());
-        head_facets.insert("behind".to_owned(), snap.behind.to_string());
-        head_facets.insert(
-            "aitia_evidence_id".to_owned(),
-            snap.aitia.evidence_id.clone(),
-        );
-        head_facets.insert(
-            "aitia_online".to_owned(),
-            if snap.aitia.aitia_online {
-                "true"
-            } else {
-                "false"
-            }
-            .to_owned(),
-        );
-        head_facets.insert(
-            "aitia_decision".to_owned(),
-            snap.aitia.aitia_decision.clone(),
-        );
-        head_facets.insert(
-            "aitia_engine_owner".to_owned(),
-            snap.aitia.aitia_engine_owner.clone(),
-        );
-        if let Some(ref digest) = snap.aitia.aitia_report_digest {
-            head_facets.insert("aitia_report_digest".to_owned(), digest.clone());
-        }
-        if let Some(acyc) = snap.aitia.causal_acyclic {
-            head_facets.insert(
-                "causal_acyclic".to_owned(),
-                if acyc { "true" } else { "false" }.to_owned(),
-            );
-        }
-        head_facets.insert(
-            "aitia_total_findings".to_owned(),
-            snap.aitia.aitia_total_findings.to_string(),
-        );
-        head_facets.insert("aitia_note".to_owned(), snap.aitia.aitia_note.clone());
-        if let Some(ref op) = snap.aitia.op_id {
-            head_facets.insert("op_id".to_owned(), op.as_str().to_owned());
-        }
-        head_facets.insert(
-            "high_risk_hunks".to_owned(),
-            snap.aitia.high_risk_hunks.to_string(),
-        );
-        head_facets.insert(
-            "medium_risk_hunks".to_owned(),
-            snap.aitia.medium_risk_hunks.to_string(),
-        );
-        head_facets.insert("total_hunks".to_owned(), snap.aitia.total_hunks.to_string());
-        head_facets.insert(
-            "conflict_count".to_owned(),
-            snap.aitia.conflict_count.to_string(),
-        );
-
-        records.push(GraphRecordView {
-            record_id: format!("magit-head:r{}", snap.revision),
-            surface: GraphVisibleSurface::Workspace as i32,
-            kind: "magit.head".to_owned(),
-            title: snap.repo_name.clone(),
-            summary: snap.head_description.clone(),
-            source_path: Some(snap.repo_root.clone()),
-            start_line: None,
-            end_line: None,
-            facets: head_facets,
-        });
-
-        // 2. Latest mutation receipt.
+        records.push(project_head_record(snap));
         if let Some(r) = receipt {
-            let mut rf = HashMap::new();
-            rf.insert(
-                "ok".to_owned(),
-                if r.ok { "true" } else { "false" }.to_owned(),
-            );
-            rf.insert("aitia_evidence_id".to_owned(), r.aitia_evidence_id.clone());
-            if let Some(ref before) = r.op_id_before {
-                rf.insert("op_id_before".to_owned(), before.as_str().to_owned());
-            }
-            if let Some(ref after) = r.op_id_after {
-                rf.insert("op_id_after".to_owned(), after.as_str().to_owned());
-            }
-            records.push(GraphRecordView {
-                record_id: format!("magit-receipt:{}", r.aitia_evidence_id),
-                surface: GraphVisibleSurface::Evidence as i32,
-                kind: "magit.receipt".to_owned(),
-                title: r.action.clone(),
-                summary: r.summary.clone(),
-                source_path: Some(snap.repo_root.clone()),
-                start_line: None,
-                end_line: None,
-                facets: rf,
-            });
+            records.push(project_receipt_record(r, &snap.repo_root));
         }
-
-        // 3. Lambda Aitia causal evidence binding record.
-        let mut af = HashMap::new();
-        af.insert("backend".to_owned(), snap.aitia.backend.as_str().to_owned());
-        af.insert(
-            "aitia_online".to_owned(),
-            if snap.aitia.aitia_online {
-                "true"
-            } else {
-                "false"
-            }
-            .to_owned(),
-        );
-        af.insert("decision".to_owned(), snap.aitia.aitia_decision.clone());
-        af.insert(
-            "engine_owner".to_owned(),
-            snap.aitia.aitia_engine_owner.clone(),
-        );
-        af.insert(
-            "total_findings".to_owned(),
-            snap.aitia.aitia_total_findings.to_string(),
-        );
-        if let Some(ref digest) = snap.aitia.aitia_report_digest {
-            af.insert("report_digest".to_owned(), digest.clone());
-        }
-        records.push(GraphRecordView {
-            record_id: snap.aitia.evidence_id.clone(),
-            surface: GraphVisibleSurface::Evidence as i32,
-            kind: "aitia.evidence".to_owned(),
-            title: format!(
-                "Lambda Aitia · {} ({})",
-                snap.aitia.aitia_decision, snap.aitia.aitia_engine_owner
-            ),
-            summary: snap.aitia.aitia_note.clone(),
-            source_path: Some(snap.repo_root.clone()),
-            start_line: None,
-            end_line: None,
-            facets: af,
-        });
-
-        // 4. Changed files & parsed diff hunks with cited evidence chains.
+        records.push(project_aitia_evidence_record(snap));
         for file in snap
             .conflicts
             .iter()
@@ -574,64 +435,20 @@ impl WorkspaceMagitBridge {
         {
             push_file_records(&mut records, file);
         }
-
-        // 5. Git Stashes (`magit-insert-stashes`).
-        for (idx, st) in snap.stashes.iter().enumerate() {
-            let mut sf = HashMap::new();
-            sf.insert("reference".to_owned(), st.reference.clone());
-            sf.insert("relative_time".to_owned(), st.relative_time.clone());
-            records.push(GraphRecordView {
-                record_id: format!("magit-stash:{idx}:{}", st.reference),
-                surface: GraphVisibleSurface::Workspace as i32,
-                kind: "magit.stash".to_owned(),
-                title: st.summary.clone(),
-                summary: st.relative_time.clone(),
-                source_path: None,
-                start_line: None,
-                end_line: None,
-                facets: sf,
-            });
-        }
-
-        // 6. Unpushed & Unpulled commits (`magit-status.el`).
+        push_stash_records(&mut records, &snap.stashes);
         for (idx, entry) in snap.unpushed.iter().enumerate() {
             push_log_record(&mut records, "magit.unpushed", idx, entry);
         }
         for (idx, entry) in snap.unpulled.iter().enumerate() {
             push_log_record(&mut records, "magit.unpulled", idx, entry);
         }
-
-        // 7. Recent commits / jj changes.
         for (idx, entry) in snap.recent_log.iter().enumerate() {
             push_log_record(&mut records, "magit.log", idx, entry);
         }
-
-        // 8. Jujutsu operation log entries.
-        for (idx, op) in snap.op_log.iter().enumerate() {
-            let mut of = HashMap::new();
-            of.insert("op_id".to_owned(), op.op_id.as_str().to_owned());
-            of.insert(
-                "is_current".to_owned(),
-                if op.is_current { "true" } else { "false" }.to_owned(),
-            );
-            records.push(GraphRecordView {
-                record_id: format!("magit-op:{idx}:{}", op.op_id.as_str()),
-                surface: GraphVisibleSurface::Workspace as i32,
-                kind: "magit.oplog".to_owned(),
-                title: op.description.clone(),
-                summary: op.timestamp.clone(),
-                source_path: None,
-                start_line: None,
-                end_line: None,
-                facets: of,
-            });
-        }
-
-        // 9. Optional RFC 0008 / RFC 0026 progressive FunFlow review & formal vault overlays.
+        push_oplog_records(&mut records, &snap.op_log);
         if let Some(rev) = review {
             records.extend(Self::project_progressive_review(rev, &snap.repo_root));
         }
-
         records
     }
 
@@ -641,100 +458,19 @@ impl WorkspaceMagitBridge {
         review: &AitiaProgressiveReviewSnapshot,
         repo_root: &str,
     ) -> Vec<GraphRecordView> {
-        let mut records = Vec::new();
-        let mut rf = HashMap::new();
-        rf.insert("choice_status".to_owned(), review.choice_status.clone());
-        rf.insert("world_count".to_owned(), review.world_count.to_string());
-        rf.insert(
-            "admissible".to_owned(),
-            if review.admissible { "true" } else { "false" }.to_owned(),
-        );
-        rf.insert("action_authorized".to_owned(), "false".to_owned());
-        rf.insert(
-            "human_disposition_required".to_owned(),
-            if review.human_disposition_required {
-                "true"
-            } else {
-                "false"
-            }
-            .to_owned(),
-        );
-        rf.insert(
-            "shared_prefix_cas_hit".to_owned(),
-            if review.shared_prefix_cas_hit {
-                "true"
-            } else {
-                "false"
-            }
-            .to_owned(),
-        );
-        rf.insert("plan_format".to_owned(), review.plan_format.clone());
-        rf.insert(
-            "plan_valid".to_owned(),
-            if review.plan_valid { "true" } else { "false" }.to_owned(),
-        );
-        rf.insert(
-            "plan_acyclic".to_owned(),
-            if review.plan_acyclic { "true" } else { "false" }.to_owned(),
-        );
-        rf.insert("context_digest".to_owned(), review.context_digest.clone());
-        rf.insert(
-            "open_obligations".to_owned(),
-            review.open_obligations.join(","),
-        );
-        rf.insert(
-            "active_rule_packs".to_owned(),
-            review.active_rule_packs.join(","),
-        );
-        rf.insert(
-            "findings_count".to_owned(),
-            review.findings.len().to_string(),
-        );
-
-        records.push(GraphRecordView {
-            record_id: format!("aitia-review:{}", review.context_digest),
-            surface: GraphVisibleSurface::Evidence as i32,
-            kind: "aitia.review.step".to_owned(),
-            title: format!(
-                "Aitia FunFlow Review · {} (worlds={})",
-                review.choice_status, review.world_count
-            ),
-            summary: format!(
-                "admissible={}, actionAuthorized=false, openObligations=[{}]",
-                review.admissible,
-                review.open_obligations.join(", ")
-            ),
-            source_path: Some(repo_root.to_owned()),
-            start_line: None,
-            end_line: None,
-            facets: rf,
-        });
-
+        let mut records = vec![project_review_step_record(review, repo_root)];
         for overlay in [&review.quint_overlay, &review.lean_overlay]
             .into_iter()
             .flatten()
         {
             records.push(project_overlay_record(overlay, repo_root));
         }
-
-        for rec in &review.recommended_formal_models {
-            let mut mf = HashMap::new();
-            mf.insert("model_id".to_owned(), rec.model_id.clone());
-            mf.insert("tool".to_owned(), rec.tool.clone());
-            mf.insert("library".to_owned(), rec.library.clone());
-            records.push(GraphRecordView {
-                record_id: format!("aitia-formal-rec:{}:{}", rec.tool, rec.model_id),
-                surface: GraphVisibleSurface::Evidence as i32,
-                kind: "aitia.formal.recommendation".to_owned(),
-                title: format!("{} ({})", rec.model_id, rec.tool),
-                summary: rec.rationale.clone(),
-                source_path: Some(repo_root.to_owned()),
-                start_line: None,
-                end_line: None,
-                facets: mf,
-            });
-        }
-
+        records.extend(
+            review
+                .recommended_formal_models
+                .iter()
+                .map(|rec| project_formal_recommendation_record(rec, repo_root)),
+        );
         records
     }
 

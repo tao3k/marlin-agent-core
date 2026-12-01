@@ -460,6 +460,7 @@ impl HelmOverlay {
             self.refresh_completions();
         } else {
             self.completion_entries.clear();
+            self.completion_selected = 0;
             self.completion_mode = false;
         }
         if async_changed {
@@ -737,82 +738,35 @@ impl HelmOverlay {
         let async_query = self.parsed.async_pattern.to_lowercase();
         let active = self.active_source;
 
-        let mut grouped: Vec<(HelmSourceKind, Vec<usize>)> = vec![
-            (HelmSourceKind::Dsl, Vec::new()),
-            (HelmSourceKind::Search, Vec::new()),
-            (HelmSourceKind::Buffers, Vec::new()),
-            (HelmSourceKind::Commands, Vec::new()),
-        ];
-
-        for (raw_idx, cand) in self.all_candidates().enumerate() {
-            if active != HelmSourceKind::All && cand.source != active {
-                continue;
-            }
-            if !cand.matches_tokens(local_tokens) {
-                continue;
-            }
-            if !matches!(cand.source, HelmSourceKind::Search | HelmSourceKind::Dsl)
-                && !async_query.is_empty()
-                && !cand.display.to_lowercase().contains(&async_query)
-                && !cand.snippet.to_lowercase().contains(&async_query)
-            {
-                continue;
-            }
-            if let Some((_, bucket)) = grouped.iter_mut().find(|(kind, _)| *kind == cand.source) {
-                bucket.push(raw_idx);
-            }
-        }
+        let buckets = partition_candidates_by_source(
+            self.all_candidates(),
+            active,
+            local_tokens,
+            &async_query,
+        );
 
         let latency = self.format_latency();
         let mut filtered_indices = Vec::new();
         let mut display_rows = Vec::new();
 
-        for (source, bucket) in grouped {
+        for (source, bucket) in buckets {
             if bucket.is_empty() {
                 continue;
             }
-            let meta = match source {
-                HelmSourceKind::Search => format!("{} · {} files", latency, self.indexed_files),
-                HelmSourceKind::Dsl => {
-                    let rel = self.last_dsl_relation.as_deref().unwrap_or("answer");
-                    let mode = self
-                        .last_dsl_mode
-                        .map_or("ascent", SearchDslExecutionMode::as_str);
-                    let world_part = if self.last_dsl_mode == Some(SearchDslExecutionMode::Choice) {
-                        if self.last_budget_exhausted.is_some() {
-                            " · budget-exhausted".to_owned()
-                        } else if self.last_choice_worlds == 0 {
-                            " · UNSAT".to_owned()
-                        } else {
-                            format!(" · {} worlds (SAT)", self.last_choice_worlds)
-                        }
-                    } else {
-                        String::new()
-                    };
-                    if self.last_dsl_repairs.is_empty() {
-                        format!("{mode}:{rel}{world_part} · {latency}")
-                    } else {
-                        format!(
-                            "{mode}:{rel}{world_part} · {latency} · repaired[{}]",
-                            self.last_dsl_repairs.join(",")
-                        )
-                    }
-                }
-                _ => String::new(),
-            };
+            let meta = self.format_source_header_meta(source, &latency);
             display_rows.push(HelmDisplayRow::SourceHeader {
                 source,
                 count: bucket.len(),
                 meta,
             });
-            for raw_index in bucket {
-                let filtered_pos = filtered_indices.len();
-                filtered_indices.push(raw_index);
-                display_rows.push(HelmDisplayRow::Candidate {
-                    filtered_pos,
+            let base = filtered_indices.len();
+            filtered_indices.extend(bucket.iter().copied());
+            display_rows.extend(bucket.into_iter().enumerate().map(|(offset, raw_index)| {
+                HelmDisplayRow::Candidate {
+                    filtered_pos: base + offset,
                     raw_index,
-                });
-            }
+                }
+            }));
         }
 
         self.filtered_indices = filtered_indices;
@@ -824,13 +778,12 @@ impl HelmOverlay {
             self.selected = self.filtered_indices.len() - 1;
         }
 
-        let valid_ids: Vec<String> = self
+        let valid_ids: std::collections::HashSet<String> = self
             .filtered_indices
             .iter()
             .filter_map(|&idx| self.candidate_at(idx).map(|cand| cand.id.clone()))
             .collect();
-        self.marked_ids
-            .retain(|mid| valid_ids.iter().any(|valid| valid == mid));
+        self.marked_ids.retain(|mid| valid_ids.contains(mid));
 
         let action_len = self.available_actions().len();
         if action_len == 0 {
@@ -840,6 +793,92 @@ impl HelmOverlay {
             self.action_selected = action_len - 1;
         }
     }
+
+    fn format_source_header_meta(&self, source: HelmSourceKind, latency: &str) -> String {
+        match source {
+            HelmSourceKind::Search => format!("{latency} · {} files", self.indexed_files),
+            HelmSourceKind::Dsl => {
+                let rel = self.last_dsl_relation.as_deref().unwrap_or("answer");
+                let mode = self
+                    .last_dsl_mode
+                    .map_or("ascent", SearchDslExecutionMode::as_str);
+                let world_part = if self.last_dsl_mode == Some(SearchDslExecutionMode::Choice) {
+                    if self.last_budget_exhausted.is_some() {
+                        " · budget-exhausted".to_owned()
+                    } else if self.last_choice_worlds == 0 {
+                        " · UNSAT".to_owned()
+                    } else {
+                        format!(" · {} worlds (SAT)", self.last_choice_worlds)
+                    }
+                } else {
+                    String::new()
+                };
+                if self.last_dsl_repairs.is_empty() {
+                    format!("{mode}:{rel}{world_part} · {latency}")
+                } else {
+                    format!(
+                        "{mode}:{rel}{world_part} · {latency} · repaired[{}]",
+                        self.last_dsl_repairs.join(",")
+                    )
+                }
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+fn partition_candidates_by_source<'a>(
+    candidates: impl Iterator<Item = &'a HelmCandidate>,
+    active: HelmSourceKind,
+    local_tokens: &[String],
+    async_query: &str,
+) -> [(HelmSourceKind, Vec<usize>); 4] {
+    let [dsl_bucket, search_bucket, buffers_bucket, commands_bucket] = candidates
+        .enumerate()
+        .filter(|(_, cand)| candidate_matches_filters(cand, active, local_tokens, async_query))
+        .fold(
+            [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            |mut buckets, (raw_idx, cand)| {
+                let slot = match cand.source {
+                    HelmSourceKind::Dsl => Some(0),
+                    HelmSourceKind::Search => Some(1),
+                    HelmSourceKind::Buffers => Some(2),
+                    HelmSourceKind::Commands => Some(3),
+                    HelmSourceKind::All => None,
+                };
+                if let Some(idx) = slot {
+                    buckets[idx].push(raw_idx);
+                }
+                buckets
+            },
+        );
+
+    [
+        (HelmSourceKind::Dsl, dsl_bucket),
+        (HelmSourceKind::Search, search_bucket),
+        (HelmSourceKind::Buffers, buffers_bucket),
+        (HelmSourceKind::Commands, commands_bucket),
+    ]
+}
+
+fn candidate_matches_filters(
+    cand: &HelmCandidate,
+    active: HelmSourceKind,
+    local_tokens: &[String],
+    async_query: &str,
+) -> bool {
+    if active != HelmSourceKind::All && cand.source != active {
+        return false;
+    }
+    if !cand.matches_tokens(local_tokens) {
+        return false;
+    }
+    if matches!(cand.source, HelmSourceKind::Search | HelmSourceKind::Dsl) || async_query.is_empty()
+    {
+        return true;
+    }
+    cand.display.to_lowercase().contains(async_query)
+        || cand.snippet.to_lowercase().contains(async_query)
 }
 
 pub(super) fn last_sexp_token(text: &str) -> &str {

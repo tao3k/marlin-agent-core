@@ -19,7 +19,7 @@ use std::{
 
 use marlin_agent_app_server::mygo_host::{
     PackageBridge, WorkspaceMagitBridge, config::load_live_gateway_from_env,
-    parse_magit_ui_command, query_fs_records, run_cli_with_host_ready,
+    parse_magit_ui_command, query_fs_records, run_mygo_host_with_ready_hook,
 };
 use tokio::sync::Mutex;
 
@@ -433,7 +433,7 @@ async fn sm41_host_tls_refuses_half_config_downgrade_symlink_key_and_magit_flag_
         let (ready_tx, ready_rx) = mpsc::channel();
         let outcome = tokio::time::timeout(
             Duration::from_millis(600),
-            run_cli_with_host_ready(None, Some(ready_tx)),
+            run_mygo_host_with_ready_hook(None, Some(ready_tx)),
         )
         .await;
         assert!(
@@ -470,7 +470,7 @@ async fn sm41_host_tls_refuses_half_config_downgrade_symlink_key_and_magit_flag_
         let (ready_tx, ready_rx) = mpsc::channel();
         let outcome = tokio::time::timeout(
             Duration::from_millis(600),
-            run_cli_with_host_ready(None, Some(ready_tx)),
+            run_mygo_host_with_ready_hook(None, Some(ready_tx)),
         )
         .await;
         assert!(

@@ -33,20 +33,23 @@ impl ui_elements::UiSlotRenderer for FrameSlots<'_> {
     fn render(
         &mut self,
         frame: &mut ratatui::Frame<'_>,
-        area: Rect,
-        source: &UiSlotSource,
-        field_template: Option<&UiElement>,
-        inputs: &ui_elements::UiRenderInputs<'_>,
-        skip: usize,
+        request: ui_elements::UiSlotRenderRequest<'_>,
     ) {
-        if *source == UiSlotSource::TransientHint {
+        if *request.source == UiSlotSource::TransientHint {
             if let Some(hint) = &self.app.transient_hint {
-                ui_elements::render_with_facts(frame, area, hint, &mut Vec::new(), inputs);
+                ui_elements::render_with_facts(
+                    frame,
+                    ui_elements::UiTreeRenderRequest {
+                        area: request.area,
+                        element: hint,
+                        inputs: request.inputs,
+                    },
+                    &mut Vec::new(),
+                );
             }
             return;
         }
-        self.main
-            .render(frame, area, source, field_template, inputs, skip);
+        self.main.render(frame, request);
     }
 
     fn input(
@@ -62,16 +65,13 @@ impl ui_elements::UiSlotRenderer for FrameSlots<'_> {
     fn list(
         &mut self,
         frame: &mut ratatui::Frame<'_>,
-        area: Rect,
-        element: &UiElement,
-        inputs: &ui_elements::UiRenderInputs<'_>,
-        skip: usize,
+        request: ui_elements::UiSlotListRequest<'_>,
     ) {
-        let UiElement::List { source, .. } = element else {
+        let UiElement::List { source, .. } = request.element else {
             return;
         };
         if !matches!(source, UiListSource::Candidates | UiListSource::Extensions) {
-            self.main.list(frame, area, element, inputs, skip);
+            self.main.list(frame, request);
             return;
         }
         if *source == UiListSource::Candidates {
@@ -82,15 +82,17 @@ impl ui_elements::UiSlotRenderer for FrameSlots<'_> {
                 .map_or(self.suggestions.len(), |prompt| prompt.menu.choices.len());
             ui_elements::render_list(
                 frame,
-                area,
-                element,
-                &self.ui.theme,
-                ui_elements::UiListData {
-                    count,
-                    selected: self.selected,
-                    extent: inputs.extent,
-                    facts: inputs.facts,
-                    bindings: inputs.bindings,
+                ui_elements::UiListRenderRequest {
+                    area: request.area,
+                    template: request.element,
+                    theme: &self.ui.theme,
+                    data: ui_elements::UiListData {
+                        count,
+                        selected: self.selected,
+                        extent: request.inputs.extent,
+                        facts: request.inputs.facts,
+                        bindings: request.inputs.bindings,
+                    },
                 },
                 &mut self.app.list_state.borrow_mut(),
                 |index| {
@@ -138,15 +140,17 @@ impl ui_elements::UiSlotRenderer for FrameSlots<'_> {
                 .position(|(id, _)| *id == &self.ui.focus);
             ui_elements::render_list(
                 frame,
-                area,
-                element,
-                &self.ui.theme,
-                ui_elements::UiListData {
-                    count: self.extensions.len(),
-                    selected,
-                    extent: inputs.extent,
-                    facts: inputs.facts,
-                    bindings: inputs.bindings,
+                ui_elements::UiListRenderRequest {
+                    area: request.area,
+                    template: request.element,
+                    theme: &self.ui.theme,
+                    data: ui_elements::UiListData {
+                        count: self.extensions.len(),
+                        selected,
+                        extent: request.inputs.extent,
+                        facts: request.inputs.facts,
+                        bindings: request.inputs.bindings,
+                    },
                 },
                 &mut self.app.list_state.borrow_mut(),
                 |index| {
@@ -171,16 +175,7 @@ pub(super) struct EditorSlots<'a> {
 }
 
 impl ui_elements::UiSlotRenderer for EditorSlots<'_> {
-    fn render(
-        &mut self,
-        _: &mut ratatui::Frame<'_>,
-        _: Rect,
-        _: &UiSlotSource,
-        _: Option<&UiElement>,
-        _: &ui_elements::UiRenderInputs<'_>,
-        _: usize,
-    ) {
-    }
+    fn render(&mut self, _: &mut ratatui::Frame<'_>, _: ui_elements::UiSlotRenderRequest<'_>) {}
 
     fn input(
         &mut self,
@@ -191,10 +186,12 @@ impl ui_elements::UiSlotRenderer for EditorSlots<'_> {
     ) {
         ui_elements::render_input(
             frame,
-            area,
-            element,
-            inputs,
-            self.show_cursor,
+            ui_elements::UiInputRenderRequest {
+                area,
+                element,
+                inputs,
+                show_cursor: self.show_cursor,
+            },
             |width, height| {
                 if self.read_only {
                     None
@@ -233,30 +230,28 @@ impl ui_elements::UiSlotRenderer for MainSlots<'_> {
     fn render(
         &mut self,
         frame: &mut ratatui::Frame<'_>,
-        area: Rect,
-        source: &UiSlotSource,
-        field_template: Option<&UiElement>,
-        inputs: &ui_elements::UiRenderInputs<'_>,
-        skip: usize,
+        request: ui_elements::UiSlotRenderRequest<'_>,
     ) {
-        let content = match source {
+        let content = match request.source {
             UiSlotSource::SelectedBuffer => self.dynamic_content,
             UiSlotSource::RuntimePolicy => Some(self.app.runtime_content.as_slice()),
             UiSlotSource::FocusedExtension | UiSlotSource::TransientHint => None,
         };
-        if let (Some(content), Some(field_template)) = (content, field_template) {
-            let scroll = if *source == UiSlotSource::SelectedBuffer {
+        if let (Some(content), Some(field_template)) = (content, request.field_template) {
+            let scroll = if *request.source == UiSlotSource::SelectedBuffer {
                 self.app.static_buffer_scroll
             } else {
                 0
             };
             ui_elements::render_content(
                 frame,
-                area,
-                content,
-                field_template,
-                inputs,
-                scroll.saturating_add(skip),
+                ui_elements::UiContentRenderRequest {
+                    area: request.area,
+                    content,
+                    field_template,
+                    inputs: request.inputs,
+                    scroll: scroll.saturating_add(request.skip),
+                },
             );
         }
     }
@@ -264,28 +259,31 @@ impl ui_elements::UiSlotRenderer for MainSlots<'_> {
     fn list(
         &mut self,
         frame: &mut ratatui::Frame<'_>,
-        area: Rect,
-        element: &UiElement,
-        inputs: &ui_elements::UiRenderInputs<'_>,
-        skip: usize,
+        request: ui_elements::UiSlotListRequest<'_>,
     ) {
-        let UiElement::List { source, .. } = element else {
+        let UiElement::List { source, .. } = request.element else {
             return;
         };
+        let area = request.area;
+        let element = request.element;
+        let inputs = request.inputs;
+        let skip = request.skip;
         let app = self.app;
         let paint = |frame: &mut ratatui::Frame<'_>,
                      viewport: &super::super::viewport::TranscriptViewport| {
             ui_elements::render_list(
                 frame,
-                area,
-                element,
-                inputs.theme,
-                ui_elements::UiListData {
-                    count: viewport.lines.len(),
-                    selected: None,
-                    extent: inputs.extent,
-                    facts: inputs.facts,
-                    bindings: inputs.bindings,
+                ui_elements::UiListRenderRequest {
+                    area,
+                    template: element,
+                    theme: inputs.theme,
+                    data: ui_elements::UiListData {
+                        count: viewport.lines.len(),
+                        selected: None,
+                        extent: inputs.extent,
+                        facts: inputs.facts,
+                        bindings: inputs.bindings,
+                    },
                 },
                 &mut app.list_state.borrow_mut(),
                 |index| {

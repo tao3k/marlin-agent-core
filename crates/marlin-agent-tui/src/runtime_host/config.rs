@@ -18,7 +18,7 @@ use marlin_agent_stream::{ModelStreamOutputLimit, WeaverModelGateway};
 use serde::Deserialize;
 use weaver_llm::{Client, Endpoint, Protocol};
 
-use super::model_catalog::{DEFAULT_MODEL_ALIAS, MAX_MODEL_CHOICES, ModelCatalog, ModelRoute};
+use crate::session::{DEFAULT_MODEL_ALIAS, MAX_MODEL_CHOICES, ModelCatalog, ModelRoute};
 
 /// Hard ceiling on TUI TOML configuration file reads (SM39).
 const MAX_TUI_CONFIG_BYTES: usize = 256 * 1024;
@@ -322,7 +322,7 @@ impl ModelProfile {
             )
             .with_default_options(options)
             .with_stream_output_limit(ModelStreamOutputLimit::new(
-                std::num::NonZeroUsize::new(super::output_limit::MAX_RESPONSE_BYTES)
+                std::num::NonZeroUsize::new(crate::session::MAX_RESPONSE_BYTES)
                     .expect("positive output limit"),
             ));
             Arc::new(gateway) as Arc<dyn marlin_agent_stream::ModelStreamingGateway>

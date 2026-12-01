@@ -10,20 +10,20 @@ use super::{
     UiHost, UiKeyAction, WheelAccumulator, io, mpsc, thread,
 };
 use crate::ui_elements::{HitRegion, hit_test_command};
-use crate::{command::Command, config};
+use super::{Command, TuiUiPackageConfig};
 use marlin_agent_ui::{
     UiCommandArguments, UiCommandCapability, UiKeyMode, UiPackageCommandSource, UiPackageEvent,
 };
 use termion::input::TermReadEventsAndRaw;
 
-pub(super) fn unexpected_stdin_eof() -> io::Error {
+pub(crate) fn unexpected_stdin_eof() -> io::Error {
     io::Error::new(
         io::ErrorKind::UnexpectedEof,
         "terminal input closed unexpectedly (stdin EOF)",
     )
 }
 
-pub(super) fn exit_reason_for_input_error(error: &io::Error) -> &'static str {
+pub(crate) fn exit_reason_for_input_error(error: &io::Error) -> &'static str {
     if error.kind() == io::ErrorKind::UnexpectedEof {
         "stdin-eof"
     } else {
@@ -31,7 +31,7 @@ pub(super) fn exit_reason_for_input_error(error: &io::Error) -> &'static str {
     }
 }
 
-pub(super) fn handle_history_search_input(
+pub(crate) fn handle_history_search_input(
     app: &mut App,
     received: Result<io::Result<TerminalInput>, mpsc::RecvTimeoutError>,
 ) -> io::Result<bool> {
@@ -58,7 +58,7 @@ pub(super) fn handle_history_search_input(
     Ok(false)
 }
 
-pub(super) fn spawn_stdin_reader(
+pub(crate) fn spawn_stdin_reader(
     mouse_position: Arc<AtomicU64>,
     wheel_steps: Arc<WheelAccumulator>,
 ) -> mpsc::Receiver<io::Result<TerminalInput>> {
@@ -109,14 +109,14 @@ pub(super) fn spawn_stdin_reader(
     keys_rx
 }
 
-pub(super) fn command_menu_active(app: &App, ui: &UiHost<'_>) -> bool {
+pub(crate) fn command_menu_active(app: &App, ui: &UiHost<'_>) -> bool {
     app.command_draft.is_some()
         && app.composer.cursor_at_end()
         && ui.accepts_text(true)
         && !app.command_candidates.is_empty()
 }
 
-pub(super) fn route_terminal_key(
+pub(crate) fn route_terminal_key(
     app: &mut App,
     ui: &mut UiHost<'_>,
     key: Key,
@@ -127,7 +127,7 @@ pub(super) fn route_terminal_key(
     action
 }
 
-pub(super) fn release_interrupted_key_sequence(
+pub(crate) fn release_interrupted_key_sequence(
     app: &mut App,
     ui: &mut UiHost<'_>,
     input: Option<&TerminalInput>,
@@ -150,7 +150,7 @@ fn sync_key_feedback(app: &mut App, ui: &UiHost<'_>) {
     app.set_key_hint(ui.keypad_hint(app.key_mode), ui.transient_hint());
 }
 
-pub(super) fn apply_editor_mode(app: &mut App, ui: &mut UiHost<'_>, mode: UiKeyMode) {
+pub(crate) fn apply_editor_mode(app: &mut App, ui: &mut UiHost<'_>, mode: UiKeyMode) {
     match mode {
         UiKeyMode::Normal => {
             if app.key_mode == UiKeyMode::Insert {
@@ -166,7 +166,7 @@ pub(super) fn apply_editor_mode(app: &mut App, ui: &mut UiHost<'_>, mode: UiKeyM
     }
 }
 
-pub(super) fn browse_menu(
+pub(crate) fn browse_menu(
     app: &mut App,
     ui: &UiHost<'_>,
     direction: UiBrowseDirection,
@@ -190,7 +190,7 @@ pub(super) fn browse_menu(
 }
 
 /// Prepare a painted command for submission, or select a list row.
-pub(super) fn route_frame_click(
+pub(crate) fn route_frame_click(
     app: &mut App,
     ui: &mut UiHost<'_>,
     regions: &[HitRegion],
@@ -264,7 +264,7 @@ fn select_clicked_list_row(app: &mut App, ui: &mut UiHost<'_>, x: u16, y: u16) {
     }
 }
 
-pub(super) fn apply_ui_request(app: &mut App, ui: &mut UiHost<'_>) {
+pub(crate) fn apply_ui_request(app: &mut App, ui: &mut UiHost<'_>) {
     if let Some(name) = app.command_history_request.take()
         && let Err(error) = ui.dispatch(UiEvent::RecordCommand(name))
     {
@@ -298,10 +298,10 @@ pub(super) fn apply_ui_request(app: &mut App, ui: &mut UiHost<'_>) {
     }
 }
 
-pub(super) fn stage_ui_package(
+pub(crate) fn stage_ui_package(
     app: &mut App,
     ui: &mut UiHost<'_>,
-    pending: &mut Option<config::TuiUiPackageConfig>,
+    pending: &mut Option<TuiUiPackageConfig>,
 ) -> bool {
     let Some(package) = pending.take() else {
         return false;
@@ -320,7 +320,7 @@ pub(super) fn stage_ui_package(
     )
 }
 
-pub(super) fn activate_deferred_command(
+pub(crate) fn activate_deferred_command(
     app: &mut App,
     ui: &mut UiHost<'_>,
     source: UiPackageCommandSource,
@@ -367,7 +367,7 @@ fn apply_package_event(app: &mut App, ui: &mut UiHost<'_>, event: UiPackageEvent
 /// Handle one terminal input event while the interactive Helm overlay is open.
 /// Returns `Ok(true)` if the user explicitly requested exit (`Ctrl-q`), or
 /// `Err(UnexpectedEof)` when the terminal input stream disconnects.
-pub(super) fn handle_helm_input(
+pub(crate) fn handle_helm_input(
     app: &mut App,
     ui: &mut UiHost<'_>,
     runtime: &tokio::runtime::Handle,
@@ -536,7 +536,7 @@ pub(super) fn handle_helm_input(
     Ok(false)
 }
 
-pub(super) fn apply_wheel_scroll(
+pub(crate) fn apply_wheel_scroll(
     app: &mut App,
     ui: &UiHost<'_>,
     painted_regions: &[super::super::ui_elements::HitRegion],

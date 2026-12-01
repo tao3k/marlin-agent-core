@@ -101,7 +101,9 @@ impl HelmParsedInput {
         };
         let mut pattern_parts = Vec::new();
         let mut languages = Vec::new();
+        let mut seen_languages = std::collections::HashSet::new();
         let mut documents = Vec::new();
+        let mut seen_documents = std::collections::HashSet::new();
         let mut path_prefix = None;
         let mut extension = None;
         let mut symbol = None;
@@ -109,11 +111,11 @@ impl HelmParsedInput {
 
         for token in async_raw.split_whitespace() {
             if let Some(val) = token.strip_prefix("@lang:") {
-                if !val.is_empty() && !languages.iter().any(|item| item == val) {
+                if !val.is_empty() && seen_languages.insert(val) {
                     languages.push(val.to_owned());
                 }
             } else if let Some(val) = token.strip_prefix("@doc:") {
-                if !val.is_empty() && !documents.iter().any(|item| item == val) {
+                if !val.is_empty() && seen_documents.insert(val) {
                     documents.push(val.to_owned());
                 }
             } else if let Some(val) = token.strip_prefix("@prefix:") {
@@ -280,19 +282,19 @@ fn find_matching_choice_witness<'a>(
     row: &SearchDslStructuredRow,
     result: &'a SearchDslStructuredResult,
 ) -> Option<(usize, &'a SearchDslChoiceWitness)> {
-    for world in &result.choice_worlds {
-        let prefix = format!("[W#{}] ", world.world_index);
-        if !row.display.starts_with(&prefix) {
-            continue;
-        }
-        let matched = world.witnesses.iter().find(|w| {
-            w.fact.len() == row.cells.len() + 1 && w.fact.iter().skip(1).eq(row.cells.iter())
-        });
-        if let Some(witness) = matched {
-            return Some((world.world_index, witness));
-        }
-    }
-    None
+    let world_index = row
+        .display
+        .strip_prefix("[W#")
+        .and_then(|rest| rest.split_once("] "))
+        .and_then(|(digits, _)| digits.parse::<usize>().ok())?;
+    let world = result
+        .choice_worlds
+        .iter()
+        .find(|w| w.world_index == world_index)?;
+    let witness = world.witnesses.iter().find(|w| {
+        w.fact.len() == row.cells.len() + 1 && w.fact.iter().skip(1).eq(row.cells.iter())
+    })?;
+    Some((world.world_index, witness))
 }
 
 fn append_choice_witness_preview(

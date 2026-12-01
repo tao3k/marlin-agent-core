@@ -841,7 +841,7 @@ impl App {
         }
     }
 
-    pub(super) fn set_effective_scroll(&mut self, value: usize) {
+    pub(crate) fn set_effective_scroll(&mut self, value: usize) {
         let preview = self.preview_buffer();
         if preview.is_none()
             && let Some(view) = self.workspace.view_mut()

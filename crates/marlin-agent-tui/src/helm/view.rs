@@ -12,7 +12,8 @@ use marlin_agent_ui::{UiBackground, UiElement, UiSize, UiTemplateSpan, UiTemplat
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
-use super::{HelmCandidate, HelmDisplayRow, HelmOverlay};
+use super::overlay::HelmOverlay;
+use super::types::{HelmCandidate, HelmDisplayRow};
 
 /// Computes the bottom-split Emacs window rectangle for Helm, leaving the top
 /// conversation view unobstructed.
@@ -91,19 +92,20 @@ pub(crate) fn hit_test_helm_mode_tab(
     }
     let width = usize::from(area.width);
     let rel_x = usize::from(x.saturating_sub(area.x));
-    let mut cursor = UnicodeWidthStr::width("━━ ");
-    for (idx, preset) in presets.iter().enumerate() {
-        let label = format!("[{}]", preset.tab);
-        let tab_w = UnicodeWidthStr::width(label.as_str());
-        if cursor + tab_w + 1 > width {
-            break;
-        }
-        if rel_x >= cursor && rel_x < cursor + tab_w {
-            return Some(idx);
-        }
-        cursor += tab_w + 1;
-    }
-    None
+    let start_cursor = UnicodeWidthStr::width("━━ ");
+    presets
+        .iter()
+        .enumerate()
+        .scan(start_cursor, |cursor, (idx, preset)| {
+            let tab_w = UnicodeWidthStr::width(preset.tab.as_str()) + 2;
+            let start = *cursor;
+            if start + tab_w + 1 > width {
+                return None;
+            }
+            *cursor += tab_w + 1;
+            Some((idx, start, start + tab_w))
+        })
+        .find_map(|(idx, start, end)| (rel_x >= start && rel_x < end).then_some(idx))
 }
 
 fn project_top_divider(helm: &HelmOverlay, width: u16) -> UiElement {
@@ -144,25 +146,32 @@ fn project_top_divider(helm: &HelmOverlay, width: u16) -> UiElement {
 
     let mut spans = vec![span("━━ ", UiTone::Accent, false)];
     let mut used = UnicodeWidthStr::width("━━ ");
-    for (idx, preset) in helm.search_presets.iter().enumerate() {
-        let is_active = helm.preset_cursor == Some(idx);
-        let tab = format!("[{}]", preset.tab);
-        let tab_w = UnicodeWidthStr::width(tab.as_str());
-        if used + tab_w + 1 > width {
-            break;
-        }
-        spans.push(span(
-            tab,
-            if is_active {
-                UiTone::Accent
-            } else {
-                UiTone::Muted
-            },
-            is_active,
-        ));
-        spans.push(span(" ", UiTone::Muted, false));
-        used += tab_w + 1;
+    let preset_tabs: Vec<(usize, String, usize)> = helm
+        .search_presets
+        .iter()
+        .enumerate()
+        .scan(used, |acc, (idx, preset)| {
+            let tab = format!("[{}]", preset.tab);
+            let tab_w = UnicodeWidthStr::width(tab.as_str());
+            if *acc + tab_w + 1 > width {
+                return None;
+            }
+            *acc += tab_w + 1;
+            Some((idx, tab, *acc))
+        })
+        .collect();
+    if let Some((_, _, final_used)) = preset_tabs.last() {
+        used = *final_used;
     }
+    spans.extend(preset_tabs.into_iter().flat_map(|(idx, tab, _)| {
+        let is_active = helm.preset_cursor == Some(idx);
+        let tone = if is_active {
+            UiTone::Accent
+        } else {
+            UiTone::Muted
+        };
+        [span(tab, tone, is_active), span(" ", UiTone::Muted, false)]
+    }));
     let hint = "M-1..5 ";
     let hint_w = UnicodeWidthStr::width(hint);
     if width >= used + hint_w + 2 {
@@ -244,6 +253,8 @@ fn project_grouped_candidates(helm: &HelmOverlay, width: u16, height: u16) -> Ui
         &helm.display_rows,
     );
     let needles = helm.parsed.highlight_needles();
+    let marked_set: std::collections::HashSet<&str> =
+        helm.marked_ids.iter().map(String::as_str).collect();
 
     let mut rows = Vec::with_capacity(visible_rows);
     for row in helm.display_rows.iter().skip(offset).take(visible_rows) {
@@ -266,7 +277,7 @@ fn project_grouped_candidates(helm: &HelmOverlay, width: u16, height: u16) -> Ui
             } => {
                 if let Some(cand) = helm.candidate_at(*raw_index) {
                     let is_selected = *filtered_pos == helm.selected;
-                    let is_marked = helm.marked_ids.iter().any(|mid| mid == &cand.id);
+                    let is_marked = marked_set.contains(cand.id.as_str());
                     rows.push(project_candidate_row(
                         cand,
                         is_selected,
@@ -791,36 +802,41 @@ fn cursor_viewport_window(
         cursor_col.saturating_sub(max_width.saturating_sub(3))
     };
     let left_ellipsis = win_start_col > 0;
-    let mut col = 0usize;
-    let mut slice_start = text.len();
-    for (byte_idx, ch) in text.char_indices() {
-        if col >= win_start_col {
-            slice_start = byte_idx;
-            break;
-        }
-        col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-    }
-    slice_start = slice_start.min(cursor);
+    let slice_start = byte_index_at_column(text, win_start_col).min(cursor);
     let inner_budget = max_width
         .saturating_sub(usize::from(left_ellipsis) + 1)
         .max(1);
-    let mut used = 0usize;
-    let mut slice_end = slice_start;
-    for (rel_idx, ch) in text[slice_start..].char_indices() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + cw > inner_budget {
-            break;
-        }
-        used += cw;
-        slice_end = slice_start + rel_idx + ch.len_utf8();
-    }
-    if slice_end < cursor {
-        slice_end = cursor;
-    }
+    let slice_end = (slice_start + byte_prefix_within_width(&text[slice_start..], inner_budget))
+        .max(cursor);
     let right_ellipsis = slice_end < text.len();
     let visible = &text[slice_start..slice_end];
     let rel_cursor = cursor.saturating_sub(slice_start).min(visible.len());
     (left_ellipsis, visible, rel_cursor, right_ellipsis)
+}
+
+fn byte_index_at_column(text: &str, target_col: usize) -> usize {
+    text.char_indices()
+        .scan(0usize, |col, (byte_idx, ch)| {
+            let start_col = *col;
+            *col += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            Some((start_col, byte_idx))
+        })
+        .find_map(|(start_col, byte_idx)| (start_col >= target_col).then_some(byte_idx))
+        .unwrap_or(text.len())
+}
+
+fn byte_prefix_within_width(text: &str, budget: usize) -> usize {
+    text.char_indices()
+        .scan(0usize, |used, (rel_idx, ch)| {
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if *used + cw > budget {
+                return None;
+            }
+            *used += cw;
+            Some(rel_idx + ch.len_utf8())
+        })
+        .last()
+        .unwrap_or(0)
 }
 
 fn compute_display_offset(
@@ -908,17 +924,10 @@ fn clip_width(text: &str, max_width: usize) -> String {
     if UnicodeWidthStr::width(text) <= max_width {
         return text.to_owned();
     }
-    let mut out = String::new();
-    let mut w = 0usize;
     let limit = max_width.saturating_sub(1);
-    for ch in text.chars() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if w + cw > limit {
-            break;
-        }
-        out.push(ch);
-        w += cw;
-    }
+    let end = byte_prefix_within_width(text, limit);
+    let mut out = String::with_capacity(end + '…'.len_utf8());
+    out.push_str(&text[..end]);
     out.push('…');
     out
 }

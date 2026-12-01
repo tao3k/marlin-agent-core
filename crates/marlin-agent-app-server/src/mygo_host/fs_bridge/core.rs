@@ -23,7 +23,7 @@ use std::{
 
 use crate::wire::marlin::projection::v1::{GraphRecordView, GraphVisibleSurface};
 
-use super::common::{
+use super::confinement::{
     MAX_DIR_ENTRIES, MAX_READ_BYTES, canonical_or_self, cmp_ignore_ascii_case,
     confine_workspace_path,
 };
@@ -78,73 +78,128 @@ pub fn query_fs_records(
     query: &str,
     default_root: &Path,
 ) -> Option<Result<Vec<GraphRecordView>, String>> {
-    let q = query.trim();
+    let parsed = parse_fs_query(query.trim())?;
+    Some(execute_fs_query(parsed, default_root))
+}
+
+enum FsQuery<'a> {
+    Ls {
+        dir: &'a str,
+    },
+    ProjectFiles {
+        root: &'a str,
+        force_refresh: bool,
+        filter_query: Option<&'a str>,
+    },
+    Grep {
+        root: &'a str,
+        pattern: &'a str,
+    },
+    Imenu {
+        root: &'a str,
+        pattern: &'a str,
+    },
+    Projects {
+        root: &'a str,
+        force_refresh: bool,
+    },
+    Bookmarks,
+    BookmarkSet {
+        spec: &'a str,
+    },
+    BookmarkDel {
+        name: &'a str,
+    },
+    Read {
+        path: &'a str,
+    },
+}
+
+fn parse_root_and_filter(rest: &str) -> (&str, Option<&str>) {
+    let (root_part, filter_query) = match rest.split_once("?q=") {
+        Some((r, fq)) => (r, Some(fq.trim()).filter(|s| !s.is_empty())),
+        None => (rest, None),
+    };
+    let root = root_part.strip_prefix('@').map(str::trim).unwrap_or("");
+    (root, filter_query)
+}
+
+fn parse_fs_query(q: &str) -> Option<FsQuery<'_>> {
     if let Some(rest) = q.strip_prefix("fs:ls") {
-        let arg = rest.strip_prefix('@').map(str::trim).unwrap_or("");
-        return Some(list_directory_records(arg, default_root));
+        let dir = rest.strip_prefix('@').map(str::trim).unwrap_or("");
+        return Some(FsQuery::Ls { dir });
     }
     if let Some(rest) = q.strip_prefix("fs:project-files") {
-        let (force_refresh, after_bang) = match rest.strip_prefix('!') {
-            Some(r) => (true, r),
-            None => (false, rest),
-        };
-        let (root_part, filter_query) = match after_bang.split_once("?q=") {
-            Some((r, fq)) => (r, Some(fq.trim())),
-            None => (after_bang, None),
-        };
-        let arg = root_part.strip_prefix('@').map(str::trim).unwrap_or("");
-        return Some(list_project_file_records(
-            arg,
-            default_root,
+        let (force_refresh, after_bang) = rest
+            .strip_prefix('!')
+            .map_or((false, rest), |r| (true, r));
+        let (root, filter_query) = parse_root_and_filter(after_bang);
+        return Some(FsQuery::ProjectFiles {
+            root,
             force_refresh,
-            filter_query.filter(|s| !s.is_empty()),
-        ));
+            filter_query,
+        });
     }
     if let Some(rest) = q.strip_prefix("fs:grep") {
-        let (root_part, pattern) = match rest.split_once("?q=") {
-            Some((r, pat)) => (r, pat.trim()),
-            None => (rest, ""),
-        };
-        let arg = root_part.strip_prefix('@').map(str::trim).unwrap_or("");
-        return Some(grep_project_records(arg, default_root, pattern));
+        let (root, pattern) = parse_root_and_filter(rest);
+        return Some(FsQuery::Grep {
+            root,
+            pattern: pattern.unwrap_or(""),
+        });
     }
     if let Some(rest) = q.strip_prefix("fs:imenu") {
-        let (root_part, pattern) = match rest.split_once("?q=") {
-            Some((r, pat)) => (r, pat.trim()),
-            None => (rest, ""),
-        };
-        let arg = root_part.strip_prefix('@').map(str::trim).unwrap_or("");
-        return Some(imenu_symbol_records(arg, default_root, pattern));
+        let (root, pattern) = parse_root_and_filter(rest);
+        return Some(FsQuery::Imenu {
+            root,
+            pattern: pattern.unwrap_or(""),
+        });
     }
     if let Some(rest) = q.strip_prefix("fs:projects") {
-        let (force_refresh, after_bang) = match rest.strip_prefix('!') {
-            Some(r) => (true, r),
-            None => (false, rest),
-        };
-        let arg = after_bang.strip_prefix('@').map(str::trim).unwrap_or("");
-        return Some(list_known_project_records(arg, default_root, force_refresh));
+        let (force_refresh, after_bang) = rest
+            .strip_prefix('!')
+            .map_or((false, rest), |r| (true, r));
+        let root = after_bang.strip_prefix('@').map(str::trim).unwrap_or("");
+        return Some(FsQuery::Projects {
+            root,
+            force_refresh,
+        });
     }
     if q == "fs:bookmarks" {
-        return Some(list_bookmark_records(&default_bookmarks_path(), default_root));
+        return Some(FsQuery::Bookmarks);
     }
     if let Some(spec) = q.strip_prefix("fs:bookmark-set@") {
-        return Some(set_bookmark_record(
-            &default_bookmarks_path(),
-            spec.trim(),
-            default_root,
-        ));
+        return Some(FsQuery::BookmarkSet { spec: spec.trim() });
     }
     if let Some(name) = q.strip_prefix("fs:bookmark-del@") {
-        return Some(delete_bookmark_record(
-            &default_bookmarks_path(),
-            name.trim(),
-            default_root,
-        ));
+        return Some(FsQuery::BookmarkDel { name: name.trim() });
     }
-    if let Some(path_arg) = q.strip_prefix("fs:read@") {
-        return Some(read_file_record(path_arg.trim(), default_root));
+    q.strip_prefix("fs:read@")
+        .map(|path| FsQuery::Read { path: path.trim() })
+}
+
+fn execute_fs_query(query: FsQuery<'_>, default_root: &Path) -> Result<Vec<GraphRecordView>, String> {
+    match query {
+        FsQuery::Ls { dir } => list_directory_records(dir, default_root),
+        FsQuery::ProjectFiles {
+            root,
+            force_refresh,
+            filter_query,
+        } => list_project_file_records(root, default_root, force_refresh, filter_query),
+        FsQuery::Grep { root, pattern } => grep_project_records(root, default_root, pattern),
+        FsQuery::Imenu { root, pattern } => imenu_symbol_records(root, default_root, pattern),
+        FsQuery::Projects {
+            root,
+            force_refresh,
+        } => list_known_project_records(root, default_root, force_refresh),
+        FsQuery::Bookmarks => list_bookmark_records(&default_bookmarks_path(), default_root),
+        FsQuery::BookmarkSet { spec } => {
+            set_bookmark_record(&default_bookmarks_path(), spec, default_root)
+        }
+        FsQuery::BookmarkDel { name } => {
+            delete_bookmark_record(&default_bookmarks_path(), name, default_root)
+        }
+        FsQuery::Read { path } => read_file_record(path, default_root),
     }
-    None
 }
 
 fn list_directory_records(

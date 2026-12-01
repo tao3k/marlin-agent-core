@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use termion::event::Key;
 
 #[cfg(all(test, not(feature = "linked-ui")))]
-use super::ui_fixture::{test_frame, test_layout};
+use crate::ui_fixture::{test_frame, test_layout};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum UiKeyAction {
@@ -753,19 +753,21 @@ fn admit_terminal_view(view: &UiWorkbench) -> Result<(), UiProjectionError> {
     {
         return Err(UiProjectionError::Invalid("invalid main presentation"));
     }
-    let admitted_command = |name: &UiCommandName| {
-        view.commands().iter().any(|command| {
-            &command.name == name
-                && matches!(
-                    command.arguments,
-                    marlin_agent_ui::UiCommandArguments::None
-                        | marlin_agent_ui::UiCommandArguments::Optional
-                )
+    let admitted_commands: HashSet<&UiCommandName> = view
+        .commands()
+        .iter()
+        .filter(|command| {
+            matches!(
+                command.arguments,
+                marlin_agent_ui::UiCommandArguments::None
+                    | marlin_agent_ui::UiCommandArguments::Optional
+            )
         })
-    };
+        .map(|command| &command.name)
+        .collect();
     for binding in &view.keymap {
         let valid = match &binding.command {
-            UiKeyCommand::Invoke(name) => admitted_command(name),
+            UiKeyCommand::Invoke(name) => admitted_commands.contains(name),
             _ => true,
         };
         if !valid {
@@ -774,37 +776,55 @@ fn admit_terminal_view(view: &UiWorkbench) -> Result<(), UiProjectionError> {
             ));
         }
     }
+    let transient_command_targets: HashSet<&str> = view
+        .commands()
+        .iter()
+        .filter(|command| {
+            command.capability == marlin_agent_ui::UiCommandCapability::EnterTransient
+        })
+        .filter_map(|command| command.value.as_deref())
+        .collect();
+    let transient_ids: HashSet<&str> = view
+        .transients
+        .iter()
+        .map(|transient| transient.id.as_str())
+        .collect();
     if view.transients.iter().any(|transient| {
         transient.heads.iter().any(|head| {
             head.command
                 .as_ref()
-                .is_some_and(|name| !admitted_command(name))
-        }) || !view.commands().iter().any(|command| {
-            command.capability == marlin_agent_ui::UiCommandCapability::EnterTransient
-                && command.value.as_deref() == Some(transient.id.as_str())
-        })
+                .is_some_and(|name| !admitted_commands.contains(name))
+        }) || !transient_command_targets.contains(transient.id.as_str())
     }) || view.commands().iter().any(|command| {
         command.capability == marlin_agent_ui::UiCommandCapability::EnterTransient
-            && !view
-                .transients
-                .iter()
-                .any(|transient| Some(transient.id.as_str()) == command.value.as_deref())
+            && !command
+                .value
+                .as_deref()
+                .is_some_and(|id| transient_ids.contains(id))
     }) {
         return Err(UiProjectionError::Invalid(
             "transient catalog and command descriptors diverge",
         ));
     }
+    let extension_buffers: HashSet<&str> = view
+        .regions
+        .iter()
+        .filter_map(|region| match region {
+            marlin_agent_ui::UiRegion::Extension {
+                id,
+                focusable: false,
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
     if view.frame.windows.len() != 1
         || view.frame.id.as_str() != "main"
         || view.frame.selected_window.as_str() != "main"
         || view.frame.minibuffer.as_str() != "minibuffer"
         || view.frame.buffers.iter().any(|buffer| {
             !matches!(buffer.as_str(), "conversation" | "messages" | "processes")
-                && !view.regions.iter().any(|region| {
-                    matches!(region,
-                    marlin_agent_ui::UiRegion::Extension { id, focusable: false, .. }
-                        if id.as_str() == buffer.as_str())
-                })
+                && !extension_buffers.contains(buffer.as_str())
         })
         || view.frame.selected_buffer().is_none()
     {
@@ -812,6 +832,12 @@ fn admit_terminal_view(view: &UiWorkbench) -> Result<(), UiProjectionError> {
             "unsupported terminal frame binding",
         ));
     }
+    let frame_buffers: HashSet<&str> = view
+        .frame
+        .buffers
+        .iter()
+        .map(|buffer| buffer.as_str())
+        .collect();
     for command in view.commands() {
         if !Command::admit(command) {
             return Err(UiProjectionError::Invalid(
@@ -819,11 +845,10 @@ fn admit_terminal_view(view: &UiWorkbench) -> Result<(), UiProjectionError> {
             ));
         }
         if command.capability == marlin_agent_ui::UiCommandCapability::SelectBuffer
-            && !view
-                .frame
-                .buffers
-                .iter()
-                .any(|buffer| Some(buffer.as_str()) == command.value.as_deref())
+            && !command
+                .value
+                .as_deref()
+                .is_some_and(|target| frame_buffers.contains(target))
         {
             return Err(UiProjectionError::Invalid(
                 "command selects an unavailable buffer",
@@ -851,5 +876,5 @@ fn admit_transition(
 }
 
 #[cfg(all(test, not(feature = "linked-ui")))]
-#[path = "../tests/unit/ui_host_source.rs"]
+#[path = "../../tests/unit/ui_host_source.rs"]
 mod tests;

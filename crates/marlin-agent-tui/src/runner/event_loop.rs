@@ -4,29 +4,39 @@
 
 //! Terminal event loop and process entry.
 
-use super::{
-    App, Arc, AtomicU64, FrameSchedule, HistorySearch, Instant, Key, MessageEvent, MessageSeverity,
-    MessageSource, Ordering, REPLY_BATCH_LIMIT, REPLY_QUEUE_BYTES, REPLY_QUEUE_ITEMS,
-    RUNTIME_EVENT_BATCH_LIMIT, RuntimeEdgePolicy, RuntimeStreamGateway, ScrollAnchor, SessionId,
-    SignalMonitor, TerminalInput, TerminalOwner, TranscriptViewportCache, UiBrowseDirection,
-    UiHost, UiKeyAction, UiOpenFacts, WheelAccumulator, config, draw_with_snapshot, frame_snapshot,
-    io, mouse_over_minibuffer, mpsc, publish_error, reply_channel,
-};
-use marlin_agent_ui::{UiEditorAction, UiPackageCommandSource};
 use std::{
     env,
-    io::{IsTerminal, Write},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
-use super::runtime_probe::RuntimeProbe;
-use super::tool_review::{open_tool_review, poll_tool_review, submit_tool_review};
-use super::ui_events::{
-    activate_deferred_command, apply_editor_mode, apply_ui_request, apply_wheel_scroll,
-    browse_menu, command_menu_active, exit_reason_for_input_error, handle_helm_input,
-    handle_history_search_input, release_interrupted_key_sequence, route_frame_click,
-    route_terminal_key, spawn_stdin_reader, stage_ui_package, unexpected_stdin_eof,
+use super::input_dispatch::{InputDispatchContext, InputLoopControl, dispatch_terminal_input};
+use super::terminal_owner::TerminalOwner;
+use crate::{
+    app::{
+        App, MessageEvent, MessageSeverity, MessageSource, REPLY_BATCH_LIMIT, REPLY_QUEUE_BYTES,
+        REPLY_QUEUE_ITEMS, RUNTIME_EVENT_BATCH_LIMIT, RuntimeProbe, activate_deferred_command,
+        apply_ui_request, apply_wheel_scroll, exit_reason_for_input_error, handle_helm_input,
+        handle_history_search_input, open_tool_review, poll_tool_review, publish_error,
+        release_interrupted_key_sequence, route_frame_click, spawn_stdin_reader, stage_ui_package,
+    },
+    input::{TerminalInput, WheelAccumulator},
+    render::{draw_with_snapshot, frame_snapshot, mouse_over_minibuffer},
+    runtime_host::{
+        Config, FrameSchedule, HistorySearch, SignalMonitor, UiHost, reply_channel,
+    },
+    session::RuntimeStreamGateway,
+    viewport::{ScrollAnchor, TranscriptViewportCache},
 };
+use marlin_agent_runtime::{RuntimeEdgePolicy, TokioAgentRuntime};
+use marlin_agent_storage::SessionId;
+use marlin_agent_ui::{UiOpenFacts, UiPackageCommandSource};
+use termion::event::Key;
 
 pub(super) fn run(
     path: PathBuf,
@@ -41,7 +51,7 @@ pub(super) fn run(
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("marlin-tui requires a terminal on stdin and stdout".into());
     }
-    let config = config::Config::load(&path)?;
+    let config = Config::load(&path)?;
     #[cfg(feature = "linked-ui")]
     let git_context_approval = config
         .git_context
@@ -59,7 +69,7 @@ pub(super) fn run(
     trace_startup("configuration");
     let _ = writeln!(io::stderr(), "Starting interface…");
     #[cfg(feature = "linked-ui")]
-    let scheme_runtime = super::super::linked_ui::initialize()?;
+    let scheme_runtime = crate::linked_ui::initialize()?;
     #[cfg(not(feature = "linked-ui"))]
     let scheme_runtime = gerbil_scheme::GerbilRuntime::initialize()?;
     trace_startup("Scheme VM");
@@ -75,14 +85,13 @@ pub(super) fn run(
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .max(4);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(worker_threads)
-        .enable_all()
-        .build()?;
+    let runtime = TokioAgentRuntime::build_multi_thread_tokio_runtime(
+        std::num::NonZeroUsize::new(worker_threads),
+    )?;
     trace_startup("Tokio runtime");
     #[cfg(feature = "linked-ui")]
     let (artifact_layout, artifact_layout_error) =
-        match super::asp_supervisor::discover_workspace_artifact_layout(
+        match crate::app::asp_supervisor::discover_workspace_artifact_layout(
             &scheme_runtime,
             &runtime,
             &directory,
@@ -128,7 +137,7 @@ pub(super) fn run(
     let ui_module = unsafe {
         marlin_agent_ui::UiModule::resolve_linked(
             &scheme_runtime,
-            super::super::linked_ui::exports(),
+            crate::linked_ui::exports(),
         )?
     };
     #[cfg(not(feature = "linked-ui"))]
@@ -171,7 +180,7 @@ pub(super) fn run(
     let reconciliation_outcome = owner.reconcile_persisted_processes();
     #[cfg(feature = "linked-ui")]
     let (search_dsl_runner, mut search_dsl_mailbox) =
-        super::super::linked_ui::search_dsl_async_channel();
+        crate::linked_ui::search_dsl_async_channel();
     #[cfg(feature = "linked-ui")]
     let bound_tools = super::startup::build_tool_catalog(super::startup::ToolCatalogRequest {
         scheme_runtime: &scheme_runtime,
@@ -222,7 +231,7 @@ pub(super) fn run(
     #[cfg(feature = "linked-ui")]
     let launch_checkout = directory.clone();
     let mut worktree_probe = Some(app.runtime_owner.spawn_on(&runtime, async move {
-        super::envrc::project(&directory).await
+        crate::app::envrc::project(&directory).await
     }));
     let mut envrc_status = None;
     app.transcript_policy = Some(ui.view().layout.transcript_policy.clone());
@@ -314,7 +323,7 @@ pub(super) fn run(
     let mut exit_reason = "unknown";
     #[cfg(feature = "linked-ui")]
     let mut git_context: Option<super::git_context::GitContext<'_>> = None;
-    let mut asp_supervisor: Option<super::asp_supervisor::AspGatewaySupervisor> = None;
+    let mut asp_supervisor: Option<crate::app::asp_supervisor::AspGatewaySupervisor> = None;
     let result = (|| -> io::Result<()> {
         loop {
             if let Some(branch) = app.worktree_switch.take() {
@@ -423,7 +432,7 @@ pub(super) fn run(
                 let binding = runtime.block_on(probe.join()).ok().flatten();
                 if let Some(binding) = &binding {
                     let _entered = runtime.enter();
-                    super::envrc::submit(
+                    crate::app::envrc::submit(
                         &app.runtime_owner,
                         &scheme_runtime,
                         binding,
@@ -434,7 +443,7 @@ pub(super) fn run(
                 // mistake an undiscovered environment for an absent file.
                 envrc_discovery.complete(binding);
             }
-            let envrc_changed = super::envrc::report_changes(&mut app, &mut envrc_status);
+            let envrc_changed = crate::app::envrc::report_changes(&mut app, &mut envrc_status);
             let sessions_changed = app.poll_sessions();
             let workspace_health_changed = if let Some(report) = app.workspace.poll_health() {
                 use marlin_agent_runtime::process::ProcessHealthCondition;
@@ -459,7 +468,7 @@ pub(super) fn run(
                 false
             };
             let preview_buffer = app.preview_buffer();
-            let processes_changed = matches!(preview_buffer.as_ref().unwrap_or(&app.buffer_view), super::BufferView::Named(id) if id.as_str() == "processes")
+            let processes_changed = matches!(preview_buffer.as_ref().unwrap_or(&app.buffer_view), crate::app::BufferView::Named(id) if id.as_str() == "processes")
                 && app.refresh_process_content();
             let workspace_changed = if let Some(result) = app.workspace.poll() {
                 match result {
@@ -584,7 +593,7 @@ pub(super) fn run(
                 app.minibuffer_drawn(drawn);
                 if first_frame_elapsed.is_none() {
                     first_frame_elapsed = Some(startup.elapsed());
-                    asp_supervisor = super::asp_supervisor::bootstrap_first_frame_search_and_asp(
+                    asp_supervisor = crate::app::asp_supervisor::bootstrap_first_frame_search_and_asp(
                         &mut app,
                         #[cfg(feature = "linked-ui")]
                         &scheme_runtime,
@@ -614,7 +623,7 @@ pub(super) fn run(
             } else if app
                 .helm
                 .as_ref()
-                .is_some_and(super::HelmOverlay::is_indexing)
+                .is_some_and(crate::helm::HelmOverlay::is_indexing)
             {
                 schedule
                     .wait_duration(Instant::now())
@@ -630,7 +639,7 @@ pub(super) fn run(
                 {
                     schedule.mark_dirty();
                 }
-                if super::super::linked_ui::service_helm_dsl(&scheme_runtime, &mut app) {
+                if crate::linked_ui::service_helm_dsl(&scheme_runtime, &mut app) {
                     schedule.mark_dirty();
                 }
             }
@@ -724,225 +733,30 @@ pub(super) fn run(
                     }
                 }
             }
-            if let Ok(Ok(TerminalInput::Key(key))) = &received {
-                if let Some(prompt) = app.tool_review_prompt.as_mut() {
-                    match key {
-                        Key::Up => prompt.selected = prompt.selected.saturating_sub(1),
-                        Key::Down => {
-                            prompt.selected =
-                                (prompt.selected + 1).min(prompt.menu.choices.len() - 1)
-                        }
-                        Key::PageUp => {
-                            prompt.scroll = prompt.scroll.saturating_sub(size.1.saturating_sub(4))
-                        }
-                        Key::PageDown => {
-                            prompt.scroll = prompt.scroll.saturating_add(size.1.saturating_sub(4))
-                        }
-                        Key::Char('\n') => submit_tool_review(&mut app, &runtime),
-                        Key::Ctrl('q') => {
-                            exit_reason = "ctrl-q";
-                            break;
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
-                let menu_active = command_menu_active(&app, &ui);
-                if menu_active && matches!(key, Key::Up | Key::Down) {
-                    let direction = if *key == Key::Up {
-                        UiBrowseDirection::Previous
-                    } else {
-                        UiBrowseDirection::Next
-                    };
-                    browse_menu(&mut app, &ui, direction, 1);
-                    continue;
-                }
-                if *key == Key::Char('\t') && menu_active {
-                    let completed = app
-                        .selected_command()
-                        .and_then(|name| {
-                            ui.complete_selected_command(&app.command_candidates, name)
-                        })
-                        .or_else(|| {
-                            ui.complete_command(
-                                &app.command_lookup_query(),
-                                &app.command_candidates,
-                            )
-                        });
-                    if let Some(completed) = completed {
-                        app.accept_command_completion(&completed);
-                    }
-                    app.command_selection = None;
-                    app.command_selection_locked = false;
-                    continue;
-                }
-                if *key == Key::Char('\n') && menu_active {
-                    match ui.accept_command(
-                        &app.command_lookup_query(),
-                        &app.command_candidates,
-                        app.selected_command(),
-                    ) {
-                        Ok(Some(completed)) => {
-                            if app.accept_command_completion(&completed)
-                                && activate_deferred_command(
-                                    &mut app,
-                                    &mut ui,
-                                    UiPackageCommandSource::Command,
-                                )
-                            {
-                                app.submit(&gateway, &runtime, &reply_tx);
-                                apply_ui_request(&mut app, &mut ui);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => publish_error(
-                            &mut app,
-                            MessageSource::Ui,
-                            "Command menu failed",
-                            &error,
-                        ),
-                    }
-                    continue;
-                }
-                let mut routed = route_terminal_key(&mut app, &mut ui, *key);
-                if ui_package.is_some()
-                    && app.command_draft.is_none()
-                    && (ui.has_undefined_key_sequence()
-                        || (matches!(routed, Ok(UiKeyAction::Unhandled))
-                            && matches!(key, Key::Alt(_))))
-                    && stage_ui_package(&mut app, &mut ui, &mut ui_package)
-                {
-                    // The built-in map has already declined the key. Replay
-                    // it with the same prefix in the declaration's keymap.
-                    ui.retry_undefined_key_sequence();
-                    routed = route_terminal_key(&mut app, &mut ui, *key);
-                }
-                match routed {
-                    Ok(UiKeyAction::Handled) => continue,
-                    Ok(UiKeyAction::Cancel) => {
-                        if app.command_draft.is_none()
-                            && ui.accepts_text(false)
-                            && app.composer.clear_selection()
-                        {
-                            app.composer.clamp_normal_cursor();
-                            continue;
-                        }
-                        app.cancel();
-                        apply_ui_request(&mut app, &mut ui);
-                        continue;
-                    }
-                    Ok(UiKeyAction::Mode(mode)) => {
-                        apply_editor_mode(&mut app, &mut ui, mode);
-                        continue;
-                    }
-                    Ok(UiKeyAction::Edit(action)) => {
-                        app.edit(
-                            action,
-                            snapshot.editor_width,
-                            ui.accepts_text(app.command_draft.is_some()),
-                        );
-                        continue;
-                    }
-                    Ok(UiKeyAction::InvokeCommand(name)) => {
-                        if app.prepare_bound_command(&name)
-                            && activate_deferred_command(
-                                &mut app,
-                                &mut ui,
-                                UiPackageCommandSource::KeyBinding,
-                            )
-                        {
-                            app.submit(&gateway, &runtime, &reply_tx);
-                            apply_ui_request(&mut app, &mut ui);
-                        }
-                        continue;
-                    }
-                    Ok(UiKeyAction::Submit) => {
-                        if activate_deferred_command(
-                            &mut app,
-                            &mut ui,
-                            UiPackageCommandSource::Command,
-                        ) {
-                            app.submit(&gateway, &runtime, &reply_tx);
-                            apply_ui_request(&mut app, &mut ui);
-                        }
-                        continue;
-                    }
-                    Ok(UiKeyAction::OpenCommands) => {
-                        app.toggle_command();
-                        continue;
-                    }
-                    Ok(UiKeyAction::Scroll(up)) => {
-                        app.scroll(up);
-                        continue;
-                    }
-                    Ok(UiKeyAction::Unhandled) => {}
-                    Err(error) => {
-                        publish_error(&mut app, MessageSource::Ui, "UI event failed", &error);
-                        continue;
-                    }
-                }
-            }
-            let accepts_text = ui.accepts_text(app.command_draft.is_some());
-            match received {
-                Ok(Ok(TerminalInput::Key(Key::Ctrl('q')))) => {
-                    exit_reason = "ctrl-q";
+            let mut dispatch_ctx = InputDispatchContext {
+                app: &mut app,
+                ui: &mut ui,
+                ui_package: &mut ui_package,
+                gateway: &gateway,
+                runtime: &runtime,
+                reply_tx: &reply_tx,
+                size,
+                editor_width: snapshot.editor_width,
+            };
+            match dispatch_terminal_input(&mut dispatch_ctx, received) {
+                Ok(InputLoopControl::Handled) => {}
+                Ok(InputLoopControl::Continue) => continue,
+                Ok(InputLoopControl::Break(reason)) => {
+                    exit_reason = reason;
                     break;
                 }
-                Ok(Ok(TerminalInput::Key(Key::Ctrl('c')))) if app.interrupt() => {
-                    exit_reason = "ctrl-c";
-                    break;
+                Err(error) => {
+                    exit_reason = exit_reason_for_input_error(&error);
+                    return Err(error);
                 }
-                Ok(Ok(TerminalInput::Key(Key::Ctrl('c')))) => {}
-                Ok(Ok(TerminalInput::Key(Key::Esc))) => app.cancel(),
-                Ok(Ok(TerminalInput::Key(Key::Char(c)))) if !c.is_control() && accepts_text => {
-                    app.composer.insert(c)
-                }
-                Ok(Ok(TerminalInput::Key(Key::Left))) if accepts_text => {
-                    app.edit(UiEditorAction::BackwardChar, size.0, true)
-                }
-                Ok(Ok(TerminalInput::Key(Key::Right))) if accepts_text => {
-                    app.edit(UiEditorAction::ForwardChar, size.0, true)
-                }
-                Ok(Ok(TerminalInput::Key(Key::Home))) if accepts_text => {
-                    app.edit(UiEditorAction::LineStart, size.0, true)
-                }
-                Ok(Ok(TerminalInput::Key(Key::End))) if accepts_text => {
-                    app.edit(UiEditorAction::LineEnd, size.0, true)
-                }
-                Ok(Ok(TerminalInput::Key(Key::Up))) if accepts_text => {
-                    app.edit(UiEditorAction::PreviousLine, snapshot.editor_width, true)
-                }
-                Ok(Ok(TerminalInput::Key(Key::Down))) if accepts_text => {
-                    app.edit(UiEditorAction::NextLine, snapshot.editor_width, true)
-                }
-                Ok(Ok(TerminalInput::Key(Key::Backspace))) if accepts_text => {
-                    app.composer.backspace()
-                }
-                Ok(Ok(TerminalInput::Key(Key::Delete))) if accepts_text => app.composer.delete(),
-                Ok(Ok(TerminalInput::Key(Key::PageUp))) => app.scroll(true),
-                Ok(Ok(TerminalInput::Key(Key::PageDown))) => app.scroll(false),
-                Ok(Ok(TerminalInput::WheelWake)) => {}
-                Ok(Ok(TerminalInput::Paste(text))) if accepts_text => {
-                    app.composer.insert_text(&text)
-                }
-                Ok(Ok(TerminalInput::PasteRejected)) => app.publish_message(MessageEvent {
-                    source: MessageSource::Input,
-                    severity: MessageSeverity::Warning,
-                    summary: "Paste rejected",
-                    detail: "Invalid UTF-8 or larger than 1 MiB.",
-                }),
-                Ok(Err(e)) => {
-                    exit_reason = "input-error";
-                    return Err(e);
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    exit_reason = "stdin-eof";
-                    return Err(unexpected_stdin_eof());
-                }
-                _ => {}
             }
             if let Some(command) = app.envrc_command.take() {
-                super::envrc::apply(&mut app, &runtime, &scheme_runtime, command);
+                crate::app::envrc::apply(&mut app, &runtime, &scheme_runtime, command);
                 schedule.mark_dirty();
             }
             apply_ui_request(&mut app, &mut ui);

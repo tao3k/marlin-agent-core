@@ -392,7 +392,7 @@ pub(crate) fn spawn_managed_asp_gateway(bin: &Path) -> Option<AspGatewaySupervis
 /// project the declarative Scheme `DefaultArtifactCatalog.workspace-layout`
 /// over the zero-JSON C-ABI (`marlin_context_artifacts_exchange`).
 #[cfg(feature = "linked-ui")]
-pub(super) fn discover_workspace_artifact_layout(
+pub(crate) fn discover_workspace_artifact_layout(
     scheme_runtime: &gerbil_scheme::GerbilRuntime,
     runtime: &tokio::runtime::Runtime,
     directory: &Path,
@@ -433,7 +433,7 @@ pub(super) fn discover_workspace_artifact_layout(
 
 /// First-frame non-blocking bootstrap of `asp-gateway`, dynamic POO provider
 /// descriptors, Helm TAB completions, and resident workspace index warm-up.
-pub(super) fn bootstrap_first_frame_search_and_asp(
+pub(crate) fn bootstrap_first_frame_search_and_asp(
     app: &mut super::App,
     #[cfg(feature = "linked-ui")] scheme_runtime: &gerbil_scheme::GerbilRuntime,
     runtime: &tokio::runtime::Handle,
@@ -841,160 +841,5 @@ impl super::App {
 }
 
 #[cfg(test)]
-mod stability_tests {
-    use super::*;
-
-    #[test]
-    fn asp_watch_channel_coalesces_burst_progress_monotonically_in_constant_memory() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
-        let mut app = super::super::App::new(marlin_agent_protocol::ModelEndpoint::new(
-            "provider", "model",
-        ));
-        let (tx, rx) = tokio::sync::watch::channel::<Option<(usize, usize)>>(None);
-        app.asp_hydrating = Some(rx);
-        app.asp_live_status.connected = true;
-        app.asp_live_status.hydrating = true;
-
-        // Emit 5,000 rapid chunk progress updates before a single UI poll tick.
-        // Watch channel coalesces in O(1) memory while preserving monotonic watermark.
-        let mut high_water = 0usize;
-        for step in 1..=5_000usize {
-            let entities = step * 3;
-            high_water = high_water.max(entities);
-            let _ = tx.send(Some((high_water, 5_000 - step + 1)));
-        }
-        assert!(app.poll_search_index(rt.handle()));
-        assert_eq!(app.asp_live_status.hydrated_entities, 15_000);
-        assert!(app.asp_live_status.hydrating);
-        assert!(app.asp_hydrating.is_some());
-
-        // Final completion + sender drop must clear hydrating cleanly.
-        let _ = tx.send(Some((15_042, 0)));
-        drop(tx);
-        assert!(app.poll_search_index(rt.handle()));
-        assert_eq!(app.asp_live_status.hydrated_entities, 15_042);
-        assert!(!app.asp_live_status.hydrating);
-        assert!(app.asp_hydrating.is_none());
-    }
-
-    #[test]
-    fn asp_watch_channel_clears_spinner_on_unexpected_sender_drop() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
-        let mut app = super::super::App::new(marlin_agent_protocol::ModelEndpoint::new(
-            "provider", "model",
-        ));
-        let (tx, rx) = tokio::sync::watch::channel::<Option<(usize, usize)>>(None);
-        app.asp_hydrating = Some(rx);
-        app.asp_live_status.connected = true;
-        app.asp_live_status.hydrating = true;
-        drop(tx);
-
-        assert!(app.poll_search_index(rt.handle()));
-        assert!(!app.asp_live_status.hydrating);
-        assert!(app.asp_hydrating.is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn spawn_managed_asp_gateway_reaps_child_when_boot_json_is_malformed() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let script = dir.path().join("bad-asp-gateway.sh");
-        let pid_file = dir.path().join("child.pid");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho $$ > {}\necho 'NOT_VALID_JSON'\nsleep 30\n",
-                pid_file.display()
-            ),
-        )
-        .expect("write mock script");
-        let mut perms = std::fs::metadata(&script).expect("meta").permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).expect("chmod");
-
-        assert!(spawn_managed_asp_gateway(&script).is_none());
-
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .expect("pid file")
-            .trim()
-            .parse()
-            .expect("pid int");
-        // Verify child was killed and reaped (kill -0 must fail with ESRCH).
-        let alive = is_pid_alive(pid);
-        assert!(
-            !alive,
-            "SM4 orphan child leak: bad-asp-gateway PID {pid} survived malformed boot JSON"
-        );
-    }
-
-    #[cfg(unix)]
-    fn is_pid_alive(pid: i32) -> bool {
-        if pid <= 1 {
-            return false;
-        }
-        // SAFETY: signal 0 probes process existence without delivering a signal.
-        let rc = unsafe { libc::kill(pid, 0) };
-        if rc == 0 {
-            return true;
-        }
-        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sm20_spawn_managed_asp_gateway_rejects_oversize_boot_line_and_reaps_child() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let script = dir.path().join("giant-boot-asp-gateway.sh");
-        let pid_file = dir.path().join("giant.pid");
-        // Emit a valid 256 KiB JSON boot line (> 64 KiB cap) followed by sleep 30.
-        // Unhardened BufReader::read_line allocates the entire 256 KiB line and accepts it;
-        // SM20 hardened bounded line read must refuse (> 64 KiB) and reap the child PID.
-        let pad = "x".repeat(256 * 1024);
-        let payload_file = dir.path().join("boot.json");
-        std::fs::write(
-            &payload_file,
-            format!(
-                "{{\"endpoint\":\"http://127.0.0.1:1\",\"providers\":[],\"pad\":\"{pad}\"}}\n"
-            ),
-        )
-        .expect("write giant boot json");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho $$ > {}\ncat {}\nsleep 30\n",
-                pid_file.display(),
-                payload_file.display()
-            ),
-        )
-        .expect("write mock script");
-        let mut perms = std::fs::metadata(&script).expect("meta").permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).expect("chmod");
-
-        assert!(
-            spawn_managed_asp_gateway(&script).is_none(),
-            "SM20 unbounded read_line accepted a 256 KiB boot frame exceeding 64 KiB cap!"
-        );
-
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .expect("pid file")
-            .trim()
-            .parse()
-            .expect("pid int");
-        let alive = is_pid_alive(pid);
-        assert!(
-            !alive,
-            "SM20 orphan child leak: giant-boot-asp-gateway PID {pid} survived oversize boot frame refusal"
-        );
-    }
-}
+#[path = "../../tests/unit/asp_supervisor.rs"]
+mod stability_tests;

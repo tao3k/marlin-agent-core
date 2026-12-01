@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-use super::helpers::{
+use super::mapping::{
     MAX_MESSAGES, MAX_OUTPUT_TEXT_BYTES, MAX_REQUEST_BYTES, check_session_deadline,
     cursor_to_proto, deadline_exceeded, detour_mode_from_proto, detour_mode_to_proto,
     disclosure_depth_from_proto, disclosure_depth_to_proto, forward_turn, gateway_status,
@@ -60,6 +60,7 @@ pub struct AppServer<S = marlin_agent_storage::InMemoryAgentStorage> {
     session: Option<SessionBinding<S>>,
     session_lookup: Option<Arc<SessionLookup<S>>>,
     task_actors: crate::TaskActorControlPlane,
+    runtime: marlin_agent_runtime::TokioAgentRuntime,
 }
 
 struct ControlPlaneOnlyGateway;
@@ -88,6 +89,7 @@ impl AppServer {
         authorize: impl Fn(&MetadataMap) -> Result<(), Status> + Send + Sync + 'static,
     ) -> Result<Self, ModelEndpointContractError> {
         endpoint.validate_contract()?;
+        let (runtime, _events) = marlin_agent_runtime::TokioAgentRuntime::new(16);
         Ok(Self {
             endpoint,
             gateway,
@@ -97,6 +99,7 @@ impl AppServer {
             session: None,
             session_lookup: None,
             task_actors: crate::TaskActorControlPlane::new(),
+            runtime,
         })
     }
 
@@ -128,6 +131,7 @@ impl AppServer {
             session: Some(session),
             session_lookup: None,
             task_actors: self.task_actors,
+            runtime: self.runtime,
         }
     }
 
@@ -153,6 +157,7 @@ impl AppServer {
                 Box::pin(lookup(metadata, id, mode))
             })),
             task_actors: self.task_actors,
+            runtime: self.runtime,
         }
     }
 }
@@ -442,7 +447,7 @@ impl<S: marlin_agent_storage::SessionEventStore + Clone + 'static> app_server_se
             .await?;
         let mut replay = session_until(deadline, binding.watch(request, deadline)).await?;
         let (send, mut receive) = mpsc::channel(1);
-        let task = tokio::spawn(async move {
+        let task = self.runtime.spawn(async move {
             let _permit = permit;
             tokio::select! {
                 biased;
@@ -464,7 +469,7 @@ impl<S: marlin_agent_storage::SessionEventStore + Clone + 'static> app_server_se
                 check_session_deadline(deadline)?;
                 yield event;
             }
-            task.await.map_err(|_| Status::internal("Session replay task failed"))??;
+            task.join().await.map_err(|_| Status::internal("Session replay task failed"))??;
         };
         Ok(Response::new(Box::pin(stream)))
     }
@@ -503,7 +508,7 @@ impl<S: marlin_agent_storage::SessionEventStore + Clone + 'static> app_server_se
             .map_err(|_| deadline_exceeded())?
             .map_err(gateway_status)?;
         let (send, mut receive) = mpsc::channel(1);
-        let task = tokio::spawn(async move {
+        let task = self.runtime.spawn(async move {
             let _permit = permit;
             // This timer remains live while HTTP/2 is waiting for client credit.
             tokio::select! {
@@ -517,7 +522,7 @@ impl<S: marlin_agent_storage::SessionEventStore + Clone + 'static> app_server_se
             while let Some(event) = receive.recv().await {
                 yield event;
             }
-            task.await.map_err(|_| Status::internal("model turn task failed"))??;
+            task.join().await.map_err(|_| Status::internal("model turn task failed"))??;
         };
         Ok(Response::new(Box::pin(stream)))
     }

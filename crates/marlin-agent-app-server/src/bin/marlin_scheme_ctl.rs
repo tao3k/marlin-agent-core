@@ -8,7 +8,7 @@
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    if let Err(err) = marlin_agent_app_server::scheme_ctl::run_cli().await {
+    if let Err(err) = marlin_agent_app_server::scheme_ctl::run_scheme_ctl_cli().await {
         eprintln!("marlin-scheme-ctl error: {err}");
         std::process::exit(1);
     }

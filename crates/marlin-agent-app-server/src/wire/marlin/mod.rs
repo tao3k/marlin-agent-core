@@ -5,9 +5,9 @@
 //! Generated `marlin.*.v1` protobuf namespaces.
 
 pub mod app;
-pub mod common;
 pub mod device;
 pub mod gate;
 pub mod plugin;
+pub mod primitives;
 pub mod projection;
 pub mod ui;

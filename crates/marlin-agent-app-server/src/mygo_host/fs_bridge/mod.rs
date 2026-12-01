@@ -5,9 +5,9 @@
 //! Workspace filesystem, ASP+Tantivy search, and Emacs bookmarks bridge (`fs:*`).
 
 pub mod bookmarks;
-mod common;
+mod confinement;
 mod core;
 mod search;
 
-pub(crate) use common::register_resident_search_index;
+pub(crate) use confinement::register_resident_search_index;
 pub use core::{FsPackageBridge, query_fs_records};

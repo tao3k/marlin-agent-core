@@ -46,78 +46,37 @@ impl Composer {
     }
 
     fn ascii_view(&self, width: usize, height: usize, marks: &[OffsetMark]) -> ComposerView {
-        let (mut row, mut col) = (0usize, 0usize);
-        for (index, line) in self.text[..self.cursor].split('\n').enumerate() {
-            if index > 0 {
-                row += 1;
-                col = 0;
-            }
-            advance_ascii(line.len(), width, &mut row, &mut col);
-        }
-        let (cursor_row, cursor_col) = visible_position(row, col, width);
+        let (cursor_row, cursor_col) = ascii_cursor_position(&self.text[..self.cursor], width);
         let first_row = cursor_row.saturating_sub(height - 1);
         let end_row = first_row + height;
-        let mut rows = vec![String::new(); height];
-        let selected = self.selection();
-        let mut selection = Vec::new();
-        let mut marks = MarkLayout::new(marks);
-        let mut line_offset = 0;
-        (row, col) = (0, 0);
-        'lines: for (index, line) in self.text.split('\n').enumerate() {
-            if index > 0 {
-                row += 1;
-                col = 0;
-            }
-            if row >= end_row {
-                break;
-            }
-            let mut offset = 0;
-            if row < first_row {
-                let skip = ((first_row - row).saturating_mul(width))
-                    .saturating_sub(col)
-                    .min(line.len());
-                advance_ascii(skip, width, &mut row, &mut col);
-                offset = skip;
-            }
-            while offset < line.len() {
-                if col == width {
-                    row += 1;
-                    col = 0;
+        let mut state = AsciiLayoutState {
+            width,
+            first_row,
+            end_row,
+            selected: self.selection(),
+            rows: vec![String::new(); height],
+            selection: Vec::new(),
+            marks: MarkLayout::new(marks),
+            row: 0,
+            col: 0,
+            line_offset: 0,
+        };
+        let _ = self
+            .text
+            .split('\n')
+            .enumerate()
+            .try_for_each(|(index, line)| {
+                if state.layout_line(index, line) {
+                    Ok(())
+                } else {
+                    Err(())
                 }
-                if row >= end_row {
-                    break 'lines;
-                }
-                let take = (width - col).min(line.len() - offset);
-                if row >= first_row {
-                    let visible_row = row - first_row;
-                    rows[visible_row].push_str(&line[offset..offset + take]);
-                    let byte_start = line_offset + offset;
-                    marks.span(byte_start..byte_start + take, visible_row, col, 1);
-                    if let Some(range) = &selected {
-                        let start = range.start.max(byte_start);
-                        let end = range.end.min(byte_start + take);
-                        if start < end {
-                            selection.push((
-                                visible_row as u16,
-                                (col + start - byte_start) as u16..(col + end - byte_start) as u16,
-                            ));
-                        }
-                    }
-                }
-                offset += take;
-                col += take;
-            }
-            if row >= first_row {
-                let end = line_offset + line.len();
-                marks.span(end..end + 1, row - first_row, col.min(width - 1), 1);
-            }
-            line_offset += line.len() + 1;
-        }
+            });
         ComposerView {
-            rows,
+            rows: state.rows,
             cursor: (cursor_col as u16, (cursor_row - first_row) as u16),
-            selection,
-            marks: marks.visible,
+            selection: state.selection,
+            marks: state.marks.visible,
         }
     }
 
@@ -214,5 +173,103 @@ impl Composer {
             selection,
             marks: marks.visible,
         })
+    }
+}
+
+fn ascii_cursor_position(prefix: &str, width: usize) -> (usize, usize) {
+    let (row, col) = prefix
+        .split('\n')
+        .enumerate()
+        .fold((0usize, 0usize), |(mut row, mut col), (index, line)| {
+            if index > 0 {
+                row += 1;
+                col = 0;
+            }
+            advance_ascii(line.len(), width, &mut row, &mut col);
+            (row, col)
+        });
+    visible_position(row, col, width)
+}
+
+struct AsciiLayoutState<'a> {
+    width: usize,
+    first_row: usize,
+    end_row: usize,
+    selected: Option<Range<usize>>,
+    rows: Vec<String>,
+    selection: Vec<(u16, Range<u16>)>,
+    marks: MarkLayout<'a>,
+    row: usize,
+    col: usize,
+    line_offset: usize,
+}
+
+impl AsciiLayoutState<'_> {
+    fn layout_line(&mut self, index: usize, line: &str) -> bool {
+        if index > 0 {
+            self.row += 1;
+            self.col = 0;
+        }
+        if self.row >= self.end_row {
+            return false;
+        }
+        let mut offset = self.skip_hidden_prefix(line.len());
+        while offset < line.len() {
+            if self.col == self.width {
+                self.row += 1;
+                self.col = 0;
+            }
+            if self.row >= self.end_row {
+                return false;
+            }
+            let take = (self.width - self.col).min(line.len() - offset);
+            self.push_visible_segment(line, offset, take);
+            offset += take;
+            self.col += take;
+        }
+        if self.row >= self.first_row {
+            let end = self.line_offset + line.len();
+            self.marks.span(
+                end..end + 1,
+                self.row - self.first_row,
+                self.col.min(self.width - 1),
+                1,
+            );
+        }
+        self.line_offset += line.len() + 1;
+        true
+    }
+
+    fn skip_hidden_prefix(&mut self, line_len: usize) -> usize {
+        if self.row >= self.first_row {
+            return 0;
+        }
+        let skip = ((self.first_row - self.row).saturating_mul(self.width))
+            .saturating_sub(self.col)
+            .min(line_len);
+        advance_ascii(skip, self.width, &mut self.row, &mut self.col);
+        skip
+    }
+
+    fn push_visible_segment(&mut self, line: &str, offset: usize, take: usize) {
+        if self.row < self.first_row {
+            return;
+        }
+        let visible_row = self.row - self.first_row;
+        self.rows[visible_row].push_str(&line[offset..offset + take]);
+        let byte_start = self.line_offset + offset;
+        self.marks
+            .span(byte_start..byte_start + take, visible_row, self.col, 1);
+        let Some(range) = &self.selected else {
+            return;
+        };
+        let start = range.start.max(byte_start);
+        let end = range.end.min(byte_start + take);
+        if start < end {
+            self.selection.push((
+                visible_row as u16,
+                (self.col + start - byte_start) as u16..(self.col + end - byte_start) as u16,
+            ));
+        }
     }
 }

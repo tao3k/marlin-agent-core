@@ -83,9 +83,46 @@ pub(crate) struct ToolReviewPrompt {
     pub(crate) scroll: u16,
 }
 
+#[cfg(feature = "linked-ui")]
+pub(crate) fn search_session_id_for(
+    raw: &str,
+) -> marlin_agent_search_engine::SearchDslSessionId {
+    let sanitized: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(64)
+        .collect();
+    let candidate = if sanitized.is_empty() {
+        "tui-session".to_owned()
+    } else {
+        format!("tui-{sanitized}")
+    };
+    marlin_agent_search_engine::SearchDslSessionId::new(candidate).unwrap_or_else(|_| {
+        marlin_agent_search_engine::SearchDslSessionId::new("tui-default")
+            .expect("static search session ID")
+    })
+}
+
+#[cfg(feature = "linked-ui")]
+pub(crate) fn sync_active_search_session(
+    cell: &Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
+    raw_session_id: &str,
+) {
+    let next = search_session_id_for(raw_session_id);
+    if let Ok(mut guard) = cell.write() {
+        *guard = next;
+    }
+}
+
 pub(crate) struct App {
-    pub(super) runtime_owner: marlin_agent_runtime::TokioAgentRuntime,
-    pub(super) runtime_events: marlin_agent_runtime::RuntimeEventStream,
+    pub(crate) runtime_owner: marlin_agent_runtime::TokioAgentRuntime,
+    pub(crate) runtime_events: marlin_agent_runtime::RuntimeEventStream,
     pub(crate) composer: Composer,
     pub(crate) minibuffer_hovered: bool,
     pub(crate) editor_keyboard_active: bool,
@@ -110,7 +147,7 @@ pub(crate) struct App {
     #[cfg(feature = "linked-ui")]
     pub(crate) search_index_handle: marlin_agent_tooling::SearchGatewayIndexHandle,
     #[cfg(feature = "linked-ui")]
-    pub(super) _search_grpc_server: Option<marlin_agent_tooling::LoopbackSearchGrpcServer>,
+    pub(crate) _search_grpc_server: Option<marlin_agent_tooling::LoopbackSearchGrpcServer>,
     #[cfg(feature = "linked-ui")]
     pub(crate) active_search_session:
         Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
@@ -126,9 +163,9 @@ pub(crate) struct App {
     pub(crate) ui_request: Option<UiEvent>,
     pub(crate) command_history_request: Option<UiCommandName>,
     pub(crate) transient_request: Option<super::UiTransientId>,
-    pub(super) envrc_command: Option<crate::command::EnvrcCommand>,
-    pub(super) worktree_switch: Option<String>,
-    pub(super) context_worktree: Option<std::path::PathBuf>,
+    pub(crate) envrc_command: Option<super::EnvrcCommand>,
+    pub(crate) worktree_switch: Option<String>,
+    pub(crate) context_worktree: Option<std::path::PathBuf>,
     pub(crate) quit_armed: bool,
     pub(crate) transcript: Transcript,
     pub(crate) transcript_policy: Option<UiTranscriptPolicy>,
@@ -153,12 +190,12 @@ pub(crate) struct App {
     pub(crate) tool_offer_options: Option<marlin_agent_protocol::ModelGatewayCompletionOptions>,
     pub(crate) tool_catalog: Option<Arc<marlin_agent_runtime::ModelToolCatalog>>,
     pub(crate) tool_review:
-        Option<super::super::journal_gateway::JournalToolReview<TursoAgentStorage>>,
+        Option<super::JournalToolReview<TursoAgentStorage>>,
     pub(crate) tool_review_prompt: Option<ToolReviewPrompt>,
     pub(crate) tool_review_inflight: Option<
         tokio::sync::oneshot::Receiver<
             Result<
-                super::super::journal_gateway::JournalToolReviewOutcome,
+                super::JournalToolReviewOutcome,
                 marlin_agent_protocol::ModelGatewayError,
             >,
         >,
@@ -173,8 +210,8 @@ pub(crate) struct App {
     pub(crate) runtime_receipt_open: bool,
     pub(crate) dynamic_buffer_content: std::collections::HashMap<UiBufferId, Vec<UiContent>>,
     pub(super) process_snapshot: Option<(marlin_agent_runtime::SessionId, u64, u64, usize, usize)>,
-    pub(super) session_browser: Option<SessionBrowser<TursoAgentStorage>>,
-    pub(super) current_session: Option<SessionId>,
+    pub(crate) session_browser: Option<SessionBrowser<TursoAgentStorage>>,
+    pub(crate) current_session: Option<SessionId>,
     pub(super) history_position: Option<HistoryPosition>,
     pub(crate) workspace: WorkspaceStatus,
 }
@@ -182,7 +219,7 @@ pub(crate) struct App {
 impl App {
     pub(crate) fn process_replies(
         &mut self,
-        receiver: &mut tokio::sync::mpsc::Receiver<crate::event_queue::QueuedReply>,
+        receiver: &mut tokio::sync::mpsc::Receiver<super::QueuedReply>,
         limit: usize,
     ) -> usize {
         let mut processed = 0;
@@ -592,7 +629,7 @@ impl App {
     }
 
     /// Begin an admitted action through the ordinary command submit path.
-    pub(super) fn prepare_bound_command(&mut self, name: &UiCommandName) -> bool {
+    pub(crate) fn prepare_bound_command(&mut self, name: &UiCommandName) -> bool {
         if self.command_draft.is_none() {
             self.toggle_command();
         }
@@ -633,7 +670,7 @@ impl App {
         });
     }
 
-    pub(super) fn poll_sessions(&mut self) -> bool {
+    pub(crate) fn poll_sessions(&mut self) -> bool {
         let Some(result) = self.session_browser.as_mut().and_then(SessionBrowser::poll) else {
             return false;
         };
@@ -783,7 +820,7 @@ impl App {
         self.request_history(runtime, id, before);
     }
 
-    pub(super) fn poll_session_switch(
+    pub(crate) fn poll_session_switch(
         &mut self,
         gateway: &mut SharedGateway,
         base_gateway: &RuntimeStreamGateway,
@@ -825,10 +862,7 @@ impl App {
                 self.scroll_up = 0;
                 self.current_session = Some(opened.id.clone());
                 #[cfg(feature = "linked-ui")]
-                super::startup::sync_active_search_session(
-                    &self.active_search_session,
-                    opened.id.as_str(),
-                );
+                sync_active_search_session(&self.active_search_session, opened.id.as_str());
                 self.ui_request = Some(UiEvent::SelectBuffer(
                     UiBufferId::new("conversation").expect("static buffer ID"),
                 ));

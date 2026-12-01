@@ -30,6 +30,7 @@ use marlin_agent_protocol::{
     ModelEndpoint, ModelGateway, ModelGatewayCompletionResponse, ModelGatewayFuture,
     ModelGatewayRequest, ModelGatewayResult,
 };
+use marlin_agent_runtime::TokioAgentRuntime;
 use marlin_agent_stream::{
     ModelGatewayEventStream, ModelStreamOutputLimit, ModelStreamingGateway, WeaverModelGateway,
 };
@@ -456,15 +457,32 @@ pub struct ResolvedLiveGateway {
 /// path is provided so deterministic local tests continue to run without live
 /// credentials.
 pub fn load_live_gateway_from_env() -> Result<Option<ResolvedLiveGateway>, String> {
-    let path = env::var("MARLIN_CONFIG")
+    let Some(path) = resolve_live_config_path_from_env() else {
+        return Ok(None);
+    };
+    let cfg = load_host_model_config(&path)?;
+    let requested_alias = resolve_requested_model_alias_from_env();
+    build_resolved_live_gateway(&path, cfg, requested_alias).map(Some)
+}
+
+fn resolve_live_config_path_from_env() -> Option<String> {
+    env::var("MARLIN_CONFIG")
         .ok()
         .or_else(|| env::var("MARLIN_BRIDGE_CONFIG").ok())
         .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let raw = read_bounded_host_config(Path::new(&path))?;
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_requested_model_alias_from_env() -> String {
+    env::var("MARLIN_BRIDGE_MODEL_ALIAS")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".to_owned())
+}
+
+fn load_host_model_config(path: &str) -> Result<HostModelConfig, String> {
+    let raw = read_bounded_host_config(Path::new(path))?;
     let cfg: HostModelConfig =
         toml::from_str(&raw).map_err(|e| format!("invalid TOML config {path}: {e}"))?;
     validate_host_timeout_seconds(cfg.timeout_seconds)?;
@@ -474,13 +492,14 @@ pub fn load_live_gateway_from_env() -> Result<Option<ResolvedLiveGateway>, Strin
             cfg.models.len()
         ));
     }
+    Ok(cfg)
+}
 
-    let requested_alias = env::var("MARLIN_BRIDGE_MODEL_ALIAS")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default".to_owned());
-
+fn build_resolved_live_gateway(
+    path: &str,
+    cfg: HostModelConfig,
+    requested_alias: String,
+) -> Result<ResolvedLiveGateway, String> {
     let default_profile = HostModelProfile {
         provider: cfg.provider,
         model: cfg.model,
@@ -489,34 +508,28 @@ pub fn load_live_gateway_from_env() -> Result<Option<ResolvedLiveGateway>, Strin
         credential_env: cfg.credential_env,
         anthropic: cfg.anthropic,
     };
-
-    let mut routes = BTreeMap::new();
     let default_has_thinking = default_profile
         .anthropic
         .as_ref()
         .and_then(|a| a.thinking.as_ref())
         .is_some();
 
-    match build_route_entry("default", &default_profile, cfg.timeout_seconds) {
-        Ok(entry) => {
-            routes.insert("default".to_owned(), entry);
-        }
-        Err(err) if requested_alias == "default" => return Err(err),
-        Err(err) => {
-            eprintln!("marlin-mygo-host: skipping default route ({err})");
-        }
-    }
-
+    let mut routes = BTreeMap::new();
+    insert_optional_route(
+        &mut routes,
+        "default",
+        &default_profile,
+        cfg.timeout_seconds,
+        &requested_alias,
+    )?;
     for (alias, profile) in &cfg.models {
-        match build_route_entry(alias, profile, cfg.timeout_seconds) {
-            Ok(entry) => {
-                routes.insert(alias.clone(), entry);
-            }
-            Err(err) if alias == &requested_alias => return Err(err),
-            Err(err) => {
-                eprintln!("marlin-mygo-host: skipping optional model route {alias:?} ({err})");
-            }
-        }
+        insert_optional_route(
+            &mut routes,
+            alias,
+            profile,
+            cfg.timeout_seconds,
+            &requested_alias,
+        )?;
     }
 
     let initial_entry = routes
@@ -531,13 +544,32 @@ pub fn load_live_gateway_from_env() -> Result<Option<ResolvedLiveGateway>, Strin
         default_has_thinking,
     )?);
     let gateway: Arc<dyn ModelStreamingGateway> = router.clone();
-
-    Ok(Some(ResolvedLiveGateway {
+    Ok(ResolvedLiveGateway {
         endpoint,
         gateway,
         router,
         label,
-    }))
+    })
+}
+
+fn insert_optional_route(
+    routes: &mut BTreeMap<String, RouteEntry>,
+    alias: &str,
+    profile: &HostModelProfile,
+    timeout_seconds: u64,
+    requested_alias: &str,
+) -> Result<(), String> {
+    match build_route_entry(alias, profile, timeout_seconds) {
+        Ok(entry) => {
+            routes.insert(alias.to_owned(), entry);
+            Ok(())
+        }
+        Err(err) if alias == requested_alias => Err(err),
+        Err(err) => {
+            eprintln!("marlin-mygo-host: skipping optional model route {alias:?} ({err})");
+            Ok(())
+        }
+    }
 }
 
 fn build_route_entry(
@@ -630,6 +662,7 @@ fn build_route_entry(
 #[derive(Clone)]
 pub struct WorkspaceHelmSearchBridge {
     index: Arc<RwLock<Option<Arc<WorkspaceSearchIndex>>>>,
+    _runtime: Option<TokioAgentRuntime>,
 }
 
 impl WorkspaceHelmSearchBridge {
@@ -639,13 +672,15 @@ impl WorkspaceHelmSearchBridge {
         super::fs_bridge::register_resident_search_index(arc.root().to_path_buf(), Arc::clone(&arc));
         Self {
             index: Arc::new(RwLock::new(Some(arc))),
+            _runtime: None,
         }
     }
 
     pub fn spawn_background(workspace_root: PathBuf) -> Self {
+        let (runtime, _events) = TokioAgentRuntime::new(4);
         let index = Arc::new(RwLock::new(None));
         let slot = Arc::clone(&index);
-        tokio::task::spawn_blocking(move || {
+        let _task = runtime.spawn_blocking(move || {
             let snapshot_path = default_snapshot_path(&workspace_root);
             let idx = Arc::new(WorkspaceSearchIndex::open_or_build_cached(
                 &workspace_root,
@@ -657,7 +692,10 @@ impl WorkspaceHelmSearchBridge {
                 *guard = Some(idx);
             }
         });
-        Self { index }
+        Self {
+            index,
+            _runtime: Some(runtime),
+        }
     }
 
     pub fn query(&self, req: &QueryProjectGraphRequest) -> Option<Vec<GraphRecordView>> {
@@ -747,51 +785,35 @@ impl ParsedHelmQuery {
     pub fn parse(raw: &str) -> Self {
         let trimmed = raw.trim();
         let stage = trimmed.split('#').next().unwrap_or(trimmed).trim();
-        let mut languages = Vec::new();
-        let mut documents = Vec::new();
-        let mut path_prefix = None;
-        let mut extension = None;
-        let mut symbol = None;
-        let mut graph_target = None;
+        let mut parsed = Self {
+            pattern: String::new(),
+            languages: Vec::new(),
+            documents: Vec::new(),
+            path_prefix: None,
+            extension: None,
+            symbol: None,
+            graph_target: None,
+        };
         let mut terms = Vec::new();
-
         for tok in stage.split_whitespace() {
-            if let Some(v) = tok.strip_prefix("@lang:") {
-                if !v.is_empty() {
-                    languages.push(v.to_ascii_lowercase());
-                }
-            } else if let Some(v) = tok.strip_prefix("@doc:") {
-                if !v.is_empty() {
-                    documents.push(v.to_owned());
-                }
-            } else if let Some(v) = tok.strip_prefix("@prefix:") {
-                if !v.is_empty() {
-                    path_prefix = Some(v.to_owned());
-                }
-            } else if let Some(v) = tok.strip_prefix("@ext:") {
-                if !v.is_empty() {
-                    extension = Some(v.trim_start_matches('.').to_ascii_lowercase());
-                }
-            } else if let Some(v) = tok.strip_prefix("@sym:") {
-                if !v.is_empty() {
-                    symbol = Some(v.to_owned());
-                }
-            } else if let Some(v) = tok.strip_prefix("@graph:") {
-                if !v.is_empty() {
-                    graph_target = Some(v.to_owned());
-                }
-            } else {
-                terms.push(tok);
-            }
+            parsed.apply_token(tok, &mut terms);
         }
-        Self {
-            pattern: terms.join(" "),
-            languages,
-            documents,
-            path_prefix,
-            extension,
-            symbol,
-            graph_target,
+        parsed.pattern = terms.join(" ");
+        parsed
+    }
+
+    fn apply_token<'a>(&mut self, token: &'a str, terms: &mut Vec<&'a str>) {
+        match token.split_once(':') {
+            Some(("@lang", v)) if !v.is_empty() => self.languages.push(v.to_ascii_lowercase()),
+            Some(("@doc", v)) if !v.is_empty() => self.documents.push(v.to_owned()),
+            Some(("@prefix", v)) if !v.is_empty() => self.path_prefix = Some(v.to_owned()),
+            Some(("@ext", v)) if !v.is_empty() => {
+                self.extension = Some(v.trim_start_matches('.').to_ascii_lowercase());
+            }
+            Some(("@sym", v)) if !v.is_empty() => self.symbol = Some(v.to_owned()),
+            Some(("@graph", v)) if !v.is_empty() => self.graph_target = Some(v.to_owned()),
+            Some(("@lang" | "@doc" | "@prefix" | "@ext" | "@sym" | "@graph", _)) => {}
+            _ => terms.push(token),
         }
     }
 }

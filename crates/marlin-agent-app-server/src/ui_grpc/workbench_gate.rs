@@ -8,7 +8,7 @@ use tokio::sync::broadcast;
 use tonic::{Request, Response, Status};
 
 use crate::wire::marlin::{
-    common::v1::{DenialCode, TypedDenial},
+    primitives::v1::{DenialCode, TypedDenial},
     device::v1::DeviceInvocationRequest,
     gate::v1::{
         GateDecisionReceipt, GateKind, GetGateReceiptRequest, GetGateReceiptResponse,

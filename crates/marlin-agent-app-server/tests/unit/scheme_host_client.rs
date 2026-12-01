@@ -110,7 +110,7 @@ fn host_status_snapshot_serializes_valid_structure() {
         },
         audit: Some(FleetAuditCapsuleView {
             record_id: "scheme:fleet:audit-capsule".to_owned(),
-            kind: "scheme.fleet.audit_capsule".to_owned(),
+            kind: marlin_agent_app_server::ProjectionRecordKind::new("scheme.fleet.audit_capsule"),
             summary: "active=1".to_owned(),
             active_actor_count: 1,
             archived_actor_count: 1,
@@ -142,13 +142,17 @@ fn host_status_snapshot_serializes_valid_structure() {
 
 #[test]
 fn governance_fact_action_formats_all_wire_commands() {
+    use marlin_agent_app_server::{RegisterDerivationAction, SchemeWireCommand};
+    let wire = |action_sym, arg: Option<&str>| {
+        SchemeWireCommand::new(action_sym, arg.map(str::to_owned))
+    };
     assert_eq!(
         GovernanceFactAction::EvalClean.to_wire_command(),
-        ("governance-eval-clean", None)
+        wire("governance-eval-clean", None)
     );
     assert_eq!(
         GovernanceFactAction::EvalIncident.to_wire_command(),
-        ("governance-eval-incident", None)
+        wire("governance-eval-incident", None)
     );
     assert_eq!(
         GovernanceFactAction::Delegate {
@@ -156,17 +160,14 @@ fn governance_fact_action_formats_all_wire_commands() {
             child: "agent-lead".to_owned(),
         }
         .to_wire_command(),
-        (
-            "governance-delegate",
-            Some("ops-root agent-lead".to_owned())
-        )
+        wire("governance-delegate", Some("ops-root agent-lead"))
     );
     assert_eq!(
         GovernanceFactAction::Revoke {
             actor: "ops-root".to_owned(),
         }
         .to_wire_command(),
-        ("governance-revoke", Some("ops-root".to_owned()))
+        wire("governance-revoke", Some("ops-root"))
     );
     assert_eq!(
         GovernanceFactAction::TaintEdge {
@@ -175,7 +176,7 @@ fn governance_fact_action_formats_all_wire_commands() {
             role: Some("source".to_owned()),
         }
         .to_wire_command(),
-        ("governance-taint-edge", Some("in pipe source".to_owned()))
+        wire("governance-taint-edge", Some("in pipe source"))
     );
     assert_eq!(
         GovernanceFactAction::TaintEdge {
@@ -184,14 +185,14 @@ fn governance_fact_action_formats_all_wire_commands() {
             role: None,
         }
         .to_wire_command(),
-        ("governance-taint-edge", Some("a b".to_owned()))
+        wire("governance-taint-edge", Some("a b"))
     );
     assert_eq!(
         GovernanceFactAction::Sanitize {
             node: "pipe".to_owned(),
         }
         .to_wire_command(),
-        ("governance-sanitize", Some("pipe".to_owned()))
+        wire("governance-sanitize", Some("pipe"))
     );
     assert_eq!(
         GovernanceFactAction::ContextFlow {
@@ -201,49 +202,46 @@ fn governance_fact_action_formats_all_wire_commands() {
             dst_scope: "public".to_owned(),
         }
         .to_wire_command(),
-        (
-            "governance-context-flow",
-            Some("e1 secret pub public".to_owned())
-        )
+        wire("governance-context-flow", Some("e1 secret pub public"))
     );
     assert_eq!(
         GovernanceFactAction::Declassify {
             entry: "e1".to_owned(),
         }
         .to_wire_command(),
-        ("governance-declassify", Some("e1".to_owned()))
+        wire("governance-declassify", Some("e1"))
     );
     assert_eq!(
         GovernanceFactAction::Retract {
             subject: "claim-1".to_owned(),
         }
         .to_wire_command(),
-        ("governance-retract", Some("claim-1".to_owned()))
+        wire("governance-retract", Some("claim-1"))
     );
     assert_eq!(
-        GovernanceFactAction::RegisterDerivation {
+        GovernanceFactAction::RegisterDerivation(RegisterDerivationAction {
             derivation_id: "D-TOKEN".to_owned(),
             policy_id: "pol.cert".to_owned(),
             subject_premises: vec!["token-cert-v1".to_owned()],
             parent_derivations: Vec::new(),
-        }
+        })
         .to_wire_command(),
-        (
+        wire(
             "governance-register-derivation",
-            Some("D-TOKEN pol.cert token-cert-v1 none".to_owned())
+            Some("D-TOKEN pol.cert token-cert-v1 none")
         )
     );
     assert_eq!(
-        GovernanceFactAction::RegisterDerivation {
+        GovernanceFactAction::RegisterDerivation(RegisterDerivationAction {
             derivation_id: "D-PLAN".to_owned(),
             policy_id: "pol.plan".to_owned(),
             subject_premises: vec!["workspace-ok".to_owned(), "scope-ok".to_owned()],
             parent_derivations: vec!["D-TOKEN".to_owned()],
-        }
+        })
         .to_wire_command(),
-        (
+        wire(
             "governance-register-derivation",
-            Some("D-PLAN pol.plan workspace-ok,scope-ok D-TOKEN".to_owned())
+            Some("D-PLAN pol.plan workspace-ok,scope-ok D-TOKEN")
         )
     );
     assert_eq!(
@@ -254,9 +252,9 @@ fn governance_fact_action_formats_all_wire_commands() {
             step_up_fresh: false,
         }
         .to_wire_command(),
-        (
+        wire(
             "governance-check-cedar",
-            Some("scheme-sandbox-worker run_tool workspace false".to_owned())
+            Some("scheme-sandbox-worker run_tool workspace false")
         )
     );
     assert_eq!(
@@ -267,9 +265,9 @@ fn governance_fact_action_formats_all_wire_commands() {
             step_up_fresh: true,
         }
         .to_wire_command(),
-        (
+        wire(
             "governance-check-cedar",
-            Some("alice rearm_breaker workspace true".to_owned())
+            Some("alice rearm_breaker workspace true")
         )
     );
 }
@@ -291,77 +289,81 @@ fn parse_bearer_header_marks_authorization_sensitive_and_redacts_debug() {
 
 #[test]
 fn fleet_task_action_formats_all_15_wire_commands() {
+    use marlin_agent_app_server::SchemeWireCommand;
+    let wire = |action_sym, arg: Option<&str>| {
+        SchemeWireCommand::new(action_sym, arg.map(str::to_owned))
+    };
     assert_eq!(
         FleetTaskAction::Drill { level: 0 }.to_wire_command(),
-        ("task-drill-l0", None)
+        wire("task-drill-l0", None)
     );
     assert_eq!(
         FleetTaskAction::Drill { level: 1 }.to_wire_command(),
-        ("task-drill-l1", None)
+        wire("task-drill-l1", None)
     );
     assert_eq!(
         FleetTaskAction::Drill { level: 2 }.to_wire_command(),
-        ("task-drill-l2", None)
+        wire("task-drill-l2", None)
     );
     assert_eq!(
         FleetTaskAction::Drill { level: 3 }.to_wire_command(),
-        ("task-drill-l3", None)
+        wire("task-drill-l3", None)
     );
     assert_eq!(
         FleetTaskAction::ProposeBranch {
             label: Some("B1:Verify".to_owned()),
         }
         .to_wire_command(),
-        ("task-propose-branch", Some("B1:Verify".to_owned()))
+        wire("task-propose-branch", Some("B1:Verify"))
     );
     assert_eq!(
         FleetTaskAction::DetourBlocker {
             note: Some("blk-1".to_owned()),
         }
         .to_wire_command(),
-        ("task-detour-blocker", Some("blk-1".to_owned()))
+        wire("task-detour-blocker", Some("blk-1"))
     );
     assert_eq!(
         FleetTaskAction::DetourSidequest { note: None }.to_wire_command(),
-        ("task-detour-sidequest", None)
+        wire("task-detour-sidequest", None)
     );
     assert_eq!(
         FleetTaskAction::DetourExitReturn.to_wire_command(),
-        ("task-detour-exit-return", None)
+        wire("task-detour-exit-return", None)
     );
     assert_eq!(
         FleetTaskAction::DetourExitAbsorb.to_wire_command(),
-        ("task-detour-exit-absorb", None)
+        wire("task-detour-exit-absorb", None)
     );
     assert_eq!(
         FleetTaskAction::DetourExitAbort.to_wire_command(),
-        ("task-detour-exit-abort", None)
+        wire("task-detour-exit-abort", None)
     );
     assert_eq!(
         FleetTaskAction::DetourExitSibling.to_wire_command(),
-        ("task-detour-exit-sibling", None)
+        wire("task-detour-exit-sibling", None)
     );
     assert_eq!(
         FleetTaskAction::Peek {
             actor_id: Some("actor-2".to_owned()),
         }
         .to_wire_command(),
-        ("task-peek", Some("actor-2".to_owned()))
+        wire("task-peek", Some("actor-2"))
     );
     assert_eq!(
         FleetTaskAction::Reopen {
             actor_id: Some("actor-2".to_owned()),
         }
         .to_wire_command(),
-        ("task-reopen", Some("actor-2".to_owned()))
+        wire("task-reopen", Some("actor-2"))
     );
     assert_eq!(
         FleetTaskAction::FleetStep.to_wire_command(),
-        ("task-fleet-step", None)
+        wire("task-fleet-step", None)
     );
     assert_eq!(
         FleetTaskAction::SandboxVerify.to_wire_command(),
-        ("task-sandbox-verify", None)
+        wire("task-sandbox-verify", None)
     );
 }
 

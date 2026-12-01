@@ -69,11 +69,13 @@ async fn composite_executor_runs_all_four_primitives_on_real_turso_wal_and_survi
         .await
         .expect("open turso #1");
     let exec1 = Arc::new(CompositeAtomicEffectExecutor::new(
-        storage1,
-        EchoModelGateway,
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_app_server::CompositeAtomicEffectConfig {
+            storage: storage1,
+            gateway: EchoModelGateway,
+            project_id: project.clone(),
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+        },
     ));
 
     let batch1 = vec![
@@ -126,8 +128,14 @@ async fn composite_executor_runs_all_four_primitives_on_real_turso_wal_and_survi
         .await
         .expect("open turso #2");
     let exec2 = Arc::new(
-        CompositeAtomicEffectExecutor::new(storage2, EchoModelGateway, project, session, agent)
-            .with_sandbox(BoundedTokioSandboxRunner::new(Duration::from_secs(5), 4096)),
+        CompositeAtomicEffectExecutor::new(marlin_agent_app_server::CompositeAtomicEffectConfig {
+            storage: storage2,
+            gateway: EchoModelGateway,
+            project_id: project,
+            session_id: session,
+            agent_id: agent,
+        })
+        .with_sandbox(BoundedTokioSandboxRunner::new(Duration::from_secs(5), 4096)),
     );
     let batch2 = vec![
         AtomicEffect::CasGet(CasGetEffectPayload {
@@ -269,11 +277,13 @@ async fn mygo_bridge_host_executes_atomic_effect_batch_over_mounted_turso_execut
         .await
         .expect("open turso");
     let exec = Arc::new(CompositeAtomicEffectExecutor::new(
-        storage,
-        EchoModelGateway,
-        ProjectId::new("proj-host-s13").unwrap(),
-        SessionId::new("sess-host-s13").unwrap(),
-        AgentId::new("mygo-host-s13").unwrap(),
+        marlin_agent_app_server::CompositeAtomicEffectConfig {
+            storage,
+            gateway: EchoModelGateway,
+            project_id: ProjectId::new("proj-host-s13").unwrap(),
+            session_id: SessionId::new("sess-host-s13").unwrap(),
+            agent_id: AgentId::new("mygo-host-s13").unwrap(),
+        },
     ));
     let host =
         marlin_agent_app_server::ui_grpc::MyGoBridgeHost::new(ReleaseTrust::new(BTreeMap::new()), |_| Ok(()))
@@ -491,11 +501,13 @@ async fn sm25_adv_l4_prod_graph_executor_must_enforce_estop_and_cedar_governance
         GovernedSubjectName, SynthesizedCedarPolicy,
     };
     let exec = CompositeAtomicEffectExecutor::new(
-        InMemoryAgentStorage::default(),
-        EchoModelGateway,
-        ProjectId::new("proj-sm25").unwrap(),
-        SessionId::new("sess-sm25").unwrap(),
-        AgentId::new("agent-sm25").unwrap(),
+        marlin_agent_app_server::CompositeAtomicEffectConfig {
+            storage: InMemoryAgentStorage::default(),
+            gateway: EchoModelGateway,
+            project_id: ProjectId::new("proj-sm25").unwrap(),
+            session_id: SessionId::new("sess-sm25").unwrap(),
+            agent_id: AgentId::new("agent-sm25").unwrap(),
+        },
     )
     .with_sandbox(BoundedTokioSandboxRunner::new(Duration::from_secs(5), 4096))
     .with_governance_gate(

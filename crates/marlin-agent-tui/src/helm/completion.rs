@@ -46,38 +46,44 @@ fn tokenize_prefix(raw: &str) -> Vec<String> {
         let ch = bytes[i];
         if ch.is_ascii_whitespace() {
             i += 1;
-        } else if ch == b'(' || ch == b')' {
-            out.push((ch as char).to_string());
-            i += 1;
-        } else if ch == b'"' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            out.push(raw[start..i].to_owned());
-        } else {
-            let start = i;
-            while i < bytes.len()
-                && !bytes[i].is_ascii_whitespace()
-                && bytes[i] != b'('
-                && bytes[i] != b')'
-                && bytes[i] != b'"'
-            {
-                i += 1;
-            }
-            out.push(raw[start..i].to_owned());
+            continue;
         }
+        let (token, next) = scan_next_token(raw, bytes, i);
+        out.push(token);
+        i = next;
     }
     out
+}
+
+fn scan_next_token(raw: &str, bytes: &[u8], start: usize) -> (String, usize) {
+    match bytes[start] {
+        b'(' | b')' => ((bytes[start] as char).to_string(), start + 1),
+        b'"' => {
+            let end = scan_quoted_token_end(bytes, start + 1);
+            (raw[start..end].to_owned(), end)
+        }
+        _ => {
+            let end = bytes[start..]
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'"'))
+                .map_or(bytes.len(), |offset| start + offset);
+            (raw[start..end].to_owned(), end)
+        }
+    }
+}
+
+fn scan_quoted_token_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
 }
 
 /// Extract the trailing token being typed (including an unclosed leading `"` so
@@ -429,48 +435,52 @@ fn protocol_keywords_for_context(
 ) -> Vec<SearchDslCompletionEntry> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
-    // 1. Form-owned keywords declared in Scheme POO (`language == head`).
-    for entry in catalog {
-        if entry.kind == SearchDslCompletionKind::Keyword
-            && entry.language.eq_ignore_ascii_case(head)
-        {
-            let ck = canonical_kw_key(&entry.form);
-            if !used_kws.contains(&ck) && seen.insert(ck) {
-                let mut cloned = entry.clone();
-                if let Some(lang) = active_lang {
-                    cloned.language = lang.to_owned();
-                }
-                out.push(cloned);
-            }
-        }
-    }
-    // 2. Active-language JSON Schema property keywords forwarded by ASP (`language == active_lang`).
+    append_matching_keywords(
+        catalog,
+        used_kws,
+        &mut seen,
+        &mut out,
+        active_lang,
+        |entry| entry.language.eq_ignore_ascii_case(head),
+    );
     if let Some(lang) = active_lang {
-        for entry in catalog {
-            if entry.kind == SearchDslCompletionKind::Keyword
-                && entry.language.eq_ignore_ascii_case(lang)
-            {
-                let ck = canonical_kw_key(&entry.form);
-                if !used_kws.contains(&ck) && seen.insert(ck) {
-                    out.push(entry.clone());
-                }
-            }
-        }
+        append_matching_keywords(catalog, used_kws, &mut seen, &mut out, None, |entry| {
+            entry.language.eq_ignore_ascii_case(lang)
+        });
     }
-    // 3. Universal protocol JSON Schema property keywords (`language == "*"`).
-    for entry in catalog {
-        if entry.kind == SearchDslCompletionKind::Keyword && entry.language == "*" {
-            let ck = canonical_kw_key(&entry.form);
-            if !used_kws.contains(&ck) && seen.insert(ck) {
-                let mut cloned = entry.clone();
-                if let Some(lang) = active_lang {
-                    cloned.language = lang.to_owned();
-                }
-                out.push(cloned);
-            }
-        }
-    }
+    append_matching_keywords(
+        catalog,
+        used_kws,
+        &mut seen,
+        &mut out,
+        active_lang,
+        |entry| entry.language == "*",
+    );
     out
+}
+
+fn append_matching_keywords(
+    catalog: &[SearchDslCompletionEntry],
+    used_kws: &BTreeSet<String>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<SearchDslCompletionEntry>,
+    override_lang: Option<&str>,
+    matches_scope: impl Fn(&SearchDslCompletionEntry) -> bool,
+) {
+    for entry in catalog
+        .iter()
+        .filter(|e| e.kind == SearchDslCompletionKind::Keyword && matches_scope(e))
+    {
+        let ck = canonical_kw_key(&entry.form);
+        if used_kws.contains(&ck) || !seen.insert(ck) {
+            continue;
+        }
+        let mut cloned = entry.clone();
+        if let Some(lang) = override_lang {
+            cloned.language = lang.to_owned();
+        }
+        out.push(cloned);
+    }
 }
 
 /// Compute 100% protocol-driven Copilot completions for `input` using ONLY the

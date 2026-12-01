@@ -81,7 +81,7 @@ impl ModelGateway for EchoGateway {
     }
 }
 
-pub async fn spawn_mygo_host_process(gate_id: &str, turso_path: Option<&Path>) -> (Child, String) {
+fn build_mygo_host_command(gate_id: &str, turso_path: Option<&Path>) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_marlin-mygo-host"));
     cmd.env("MARLIN_BRIDGE_ADDR", "127.0.0.1:0")
         .env("MARLIN_BRIDGE_TOKEN", "test-token")
@@ -96,7 +96,10 @@ pub async fn spawn_mygo_host_process(gate_id: &str, turso_path: Option<&Path>) -
     } else {
         cmd.env_remove("MARLIN_BRIDGE_TURSO_PATH");
     }
-    let mut child = cmd.spawn().expect("spawn marlin-mygo-host binary");
+    cmd
+}
+
+async fn read_mygo_host_ready_addr(child: &mut Child) -> String {
     let stdout = child.stdout.take().expect("piped stdout");
     let mut lines = BufReader::new(stdout).lines();
     let ready_line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
@@ -109,7 +112,14 @@ pub async fn spawn_mygo_host_process(gate_id: &str, turso_path: Option<&Path>) -
         .unwrap_or_else(|| panic!("unexpected READY line: {ready_line}"))
         .trim()
         .to_owned();
-    (child, format!("http://{addr}"))
+    format!("http://{addr}")
+}
+
+pub async fn spawn_mygo_host_process(gate_id: &str, turso_path: Option<&Path>) -> (Child, String) {
+    let mut cmd = build_mygo_host_command(gate_id, turso_path);
+    let mut child = cmd.spawn().expect("spawn marlin-mygo-host binary");
+    let endpoint = read_mygo_host_ready_addr(&mut child).await;
+    (child, endpoint)
 }
 
 pub async fn stop_mygo_host_process(mut child: Child) {

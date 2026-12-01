@@ -12,7 +12,7 @@ use termion::{
     screen::{AlternateScreen, IntoAlternateScreen},
 };
 
-use super::{BracketedPaste, MouseMotion};
+use crate::input::{BracketedPaste, MouseMotion};
 
 const FRAME_BUFFER_BYTES: usize = 64 * 1024;
 const SYNC_UPDATE_BEGIN: &[u8] = b"\x1b[?2026h";

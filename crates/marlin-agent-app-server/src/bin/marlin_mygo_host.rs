@@ -8,5 +8,6 @@
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    marlin_agent_app_server::mygo_host::run_cli().await
+    marlin_agent_app_server::mygo_host::run_mygo_host_cli().await?;
+    Ok(())
 }

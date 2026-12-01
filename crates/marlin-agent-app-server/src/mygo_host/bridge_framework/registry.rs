@@ -132,20 +132,26 @@ where
     /// Inserts `value` under all `keys` sharing the same capture timestamp,
     /// evicting oldest entries once `MAX_SWR_CACHE_ENTRIES` is reached.
     pub fn insert_keys(&self, keys: impl IntoIterator<Item = K>, value: V) {
+        let Ok(mut map) = self.entries.write() else {
+            return;
+        };
         let now = Instant::now();
-        if let Ok(mut map) = self.entries.write() {
-            for k in keys {
-                if !map.contains_key(&k) && map.len() >= MAX_SWR_CACHE_ENTRIES {
-                    let oldest_key = map
-                        .iter()
-                        .min_by_key(|(_, (ts, _))| *ts)
-                        .map(|(existing_k, _)| existing_k.clone());
-                    if let Some(evict_k) = oldest_key {
-                        map.remove(&evict_k);
-                    }
-                }
-                map.insert(k, (now, value.clone()));
-            }
+        for key in keys {
+            Self::evict_oldest_if_full(&mut map, &key);
+            map.insert(key, (now, value.clone()));
+        }
+    }
+
+    fn evict_oldest_if_full(map: &mut HashMap<K, (Instant, V)>, incoming: &K) {
+        if map.contains_key(incoming) || map.len() < MAX_SWR_CACHE_ENTRIES {
+            return;
+        }
+        let oldest_key = map
+            .iter()
+            .min_by_key(|(_, (ts, _))| *ts)
+            .map(|(existing_k, _)| existing_k.clone());
+        if let Some(evict_k) = oldest_key {
+            map.remove(&evict_k);
         }
     }
 

@@ -10,10 +10,12 @@ mod input_adornment;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use marlin_agent_tui::ui_elements::{
-    Extent, RegionExtents, UiContentSlot, UiListRow, UiListState, UiRenderInputs, UiSlotRenderer,
-    hit_test, hit_test_scroll, layout_regions, layout_regions_with_facts,
-    layout_regions_with_scroll, render_list, render_prompt, render_template, render_with_facts,
-    render_with_regions, render_with_scroll, render_with_slots, resolve_choice, resolve_size,
+    Extent, RegionExtents, UiContentSlot, UiLayoutRequest, UiListRenderRequest, UiListRow,
+    UiListState, UiPromptRenderRequest, UiRenderInputs, UiSlotListRequest, UiSlotRenderRequest,
+    UiSlotRenderer, UiThemeRenderRequest, UiTreeRenderRequest, hit_test, hit_test_scroll,
+    layout_regions, layout_regions_with_facts, layout_regions_with_scroll, render_list,
+    render_prompt, render_template, render_with_facts, render_with_regions, render_with_scroll,
+    render_with_slots, resolve_choice, resolve_size,
 };
 use marlin_agent_ui::{
     UiComponentId, UiElement, UiSpan, UiTemplateSpan, UiTemplateValue, UiTheme, UiTone,
@@ -53,16 +55,8 @@ struct AskFrameSlots {
 }
 
 impl UiSlotRenderer for AskFrameSlots {
-    fn render(
-        &mut self,
-        frame: &mut ratatui::Frame<'_>,
-        area: Rect,
-        _: &marlin_agent_ui::UiSlotSource,
-        _: Option<&UiElement>,
-        _: &UiRenderInputs<'_>,
-        _: usize,
-    ) {
-        frame.render_widget(Paragraph::new("conversation"), area);
+    fn render(&mut self, frame: &mut ratatui::Frame<'_>, request: UiSlotRenderRequest<'_>) {
+        frame.render_widget(Paragraph::new("conversation"), request.area);
     }
 
     fn input(
@@ -75,25 +69,20 @@ impl UiSlotRenderer for AskFrameSlots {
         frame.render_widget(Paragraph::new("Tool request:"), area);
     }
 
-    fn list(
-        &mut self,
-        frame: &mut ratatui::Frame<'_>,
-        area: Rect,
-        element: &UiElement,
-        inputs: &UiRenderInputs<'_>,
-        _skip: usize,
-    ) {
+    fn list(&mut self, frame: &mut ratatui::Frame<'_>, request: UiSlotListRequest<'_>) {
         render_list(
             frame,
-            area,
-            element,
-            inputs.theme,
-            marlin_agent_tui::ui_elements::UiListData {
-                count: 2,
-                selected: Some(0),
-                extent: inputs.extent,
-                facts: inputs.facts,
-                bindings: inputs.bindings,
+            UiListRenderRequest {
+                area: request.area,
+                template: request.element,
+                theme: request.inputs.theme,
+                data: marlin_agent_tui::ui_elements::UiListData {
+                    count: 2,
+                    selected: Some(0),
+                    extent: request.inputs.extent,
+                    facts: request.inputs.facts,
+                    bindings: request.inputs.bindings,
+                },
             },
             &mut self.list,
             |index| {
@@ -255,11 +244,13 @@ fn mapping(c: &mut Criterion) {
             let extents = RegionExtents::new(&dependent_frame, &raw, &facts);
             let mut regions = Vec::new();
             layout_regions_with_facts(
-                black_box(&dependent_frame),
-                ratatui::layout::Rect::new(0, 0, 80, 40),
-                &|id| extents.extent(id),
+                UiLayoutRequest {
+                    element: black_box(&dependent_frame),
+                    area: ratatui::layout::Rect::new(0, 0, 80, 40),
+                    extent: &|id| extents.extent(id),
+                    facts: &facts,
+                },
                 &mut regions,
-                &facts,
             );
             black_box(regions)
         })
@@ -315,22 +306,24 @@ fn mapping(c: &mut Criterion) {
                     .draw(|frame| {
                         render_list(
                             frame,
-                            frame.area(),
-                            &list_template,
-                            &theme,
-                            marlin_agent_tui::ui_elements::UiListData {
-                                count: 256,
-                                selected: Some(255),
-                                extent: &|_| Extent::Cells(16),
-                                facts: &|_| false,
-                                bindings: if inherited {
-                                    &[
-                                        ("model", "deepseek"),
-                                        ("session", "chat"),
-                                        ("status", "ready"),
-                                    ]
-                                } else {
-                                    &[]
+                            UiListRenderRequest {
+                                area: frame.area(),
+                                template: &list_template,
+                                theme: &theme,
+                                data: marlin_agent_tui::ui_elements::UiListData {
+                                    count: 256,
+                                    selected: Some(255),
+                                    extent: &|_| Extent::Cells(16),
+                                    facts: &|_| false,
+                                    bindings: if inherited {
+                                        &[
+                                            ("model", "deepseek"),
+                                            ("session", "chat"),
+                                            ("status", "ready"),
+                                        ]
+                                    } else {
+                                        &[]
+                                    },
                                 },
                             },
                             &mut list_state,
@@ -397,15 +390,17 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_list(
                         frame,
-                        frame.area(),
-                        &transcript,
-                        &theme,
-                        marlin_agent_tui::ui_elements::UiListData {
-                            count: 30,
-                            selected: None,
-                            extent: &|_| Extent::Cells(0),
-                            facts: &|_| false,
-                            bindings: &frame_bindings,
+                        UiListRenderRequest {
+                            area: frame.area(),
+                            template: &transcript,
+                            theme: &theme,
+                            data: marlin_agent_tui::ui_elements::UiListData {
+                                count: 30,
+                                selected: None,
+                                extent: &|_| Extent::Cells(0),
+                                facts: &|_| false,
+                                bindings: &frame_bindings,
+                            },
                         },
                         &mut transcript_state,
                         |index| {
@@ -459,11 +454,13 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     black_box(render_prompt(
                         frame,
-                        frame.area(),
-                        &template,
-                        &inputs,
-                        "name",
-                        black_box(&query),
+                        UiPromptRenderRequest {
+                            area: frame.area(),
+                            element: &template,
+                            inputs: &inputs,
+                            field: "name",
+                            value: black_box(&query),
+                        },
                     ));
                 })
                 .unwrap();
@@ -483,10 +480,12 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_with_facts(
                         frame,
-                        frame.area(),
-                        black_box(&prompt_tree),
+                        UiTreeRenderRequest {
+                            area: frame.area(),
+                            element: black_box(&prompt_tree),
+                            inputs: &prompt_inputs,
+                        },
                         &mut Vec::new(),
-                        &prompt_inputs,
                     );
                 })
                 .unwrap();
@@ -544,10 +543,12 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_with_slots(
                         frame,
-                        frame.area(),
-                        black_box(&panel),
+                        UiTreeRenderRequest {
+                            area: frame.area(),
+                            element: black_box(&panel),
+                            inputs: &inputs,
+                        },
                         &mut Vec::new(),
-                        &inputs,
                         black_box(&mut panel_slot),
                     );
                 })
@@ -605,10 +606,12 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_with_facts(
                         frame,
-                        frame.area(),
-                        black_box(&status),
+                        UiTreeRenderRequest {
+                            area: frame.area(),
+                            element: black_box(&status),
+                            inputs: &status_inputs,
+                        },
                         &mut Vec::new(),
-                        &status_inputs,
                     );
                 })
                 .unwrap();
@@ -638,10 +641,12 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_with_facts(
                         frame,
-                        frame.area(),
-                        black_box(&bar),
+                        UiTreeRenderRequest {
+                            area: frame.area(),
+                            element: black_box(&bar),
+                            inputs: &status_inputs,
+                        },
                         &mut Vec::new(),
-                        &status_inputs,
                     );
                 })
                 .unwrap();
@@ -719,11 +724,13 @@ fn mapping(c: &mut Criterion) {
         b.iter(|| {
             mapped.clear();
             layout_regions_with_facts(
-                black_box(&unbound_frame),
-                ratatui::layout::Rect::new(0, 0, 120, 40),
-                &|_| Extent::Cells(1),
+                UiLayoutRequest {
+                    element: black_box(&unbound_frame),
+                    area: ratatui::layout::Rect::new(0, 0, 120, 40),
+                    extent: &|_| Extent::Cells(1),
+                    facts: &|id| id.as_str() == "active",
+                },
                 &mut mapped,
-                &|id| id.as_str() == "active",
             );
             black_box(hit_test_scroll(&mapped, 20, 38));
         })
@@ -732,11 +739,13 @@ fn mapping(c: &mut Criterion) {
         b.iter(|| {
             mapped.clear();
             layout_regions_with_facts(
-                black_box(&selected_frame),
-                ratatui::layout::Rect::new(0, 0, 120, 40),
-                &|_| Extent::Cells(1),
+                UiLayoutRequest {
+                    element: black_box(&selected_frame),
+                    area: ratatui::layout::Rect::new(0, 0, 120, 40),
+                    extent: &|_| Extent::Cells(1),
+                    facts: &|id| id.as_str() == "active",
+                },
                 &mut mapped,
-                &|id| id.as_str() == "active",
             );
             black_box(
                 hit_test_scroll(&mapped, 20, 38)
@@ -824,10 +833,12 @@ fn mapping(c: &mut Criterion) {
         .draw(|frame| {
             render_with_slots(
                 frame,
-                frame.area(),
-                &ask_tree,
+                UiTreeRenderRequest {
+                    area: frame.area(),
+                    element: &ask_tree,
+                    inputs: &ask_inputs,
+                },
                 &mut ask_regions,
-                &ask_inputs,
                 &mut ask_slots,
             );
         })
@@ -844,10 +855,12 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_with_slots(
                         frame,
-                        frame.area(),
-                        black_box(&ask_tree),
+                        UiTreeRenderRequest {
+                            area: frame.area(),
+                            element: black_box(&ask_tree),
+                            inputs: &ask_inputs,
+                        },
                         &mut ask_regions,
-                        &ask_inputs,
                         &mut ask_slots,
                     );
                 })
@@ -880,9 +893,11 @@ fn mapping(c: &mut Criterion) {
                     .draw(|frame| {
                         render_with_regions(
                             frame,
-                            frame.area(),
-                            black_box(&tree),
-                            &theme,
+                            UiThemeRenderRequest {
+                                area: frame.area(),
+                                element: black_box(&tree),
+                                theme: &theme,
+                            },
                             &mut regions,
                         )
                     })
@@ -917,9 +932,11 @@ fn mapping(c: &mut Criterion) {
                 .draw(|frame| {
                     render_with_scroll(
                         frame,
-                        frame.area(),
-                        black_box(&viewport),
-                        &theme,
+                        UiThemeRenderRequest {
+                            area: frame.area(),
+                            element: black_box(&viewport),
+                            theme: &theme,
+                        },
                         &mut regions,
                         &|_| 16,
                     )
@@ -932,11 +949,13 @@ fn mapping(c: &mut Criterion) {
         b.iter(|| {
             regions.clear();
             layout_regions_with_scroll(
-                black_box(&viewport),
-                ratatui::layout::Rect::new(0, 0, 120, 30),
-                &|_| Extent::Cells(0),
+                UiLayoutRequest {
+                    element: black_box(&viewport),
+                    area: ratatui::layout::Rect::new(0, 0, 120, 30),
+                    extent: &|_| Extent::Cells(0),
+                    facts: &|_| false,
+                },
                 &mut regions,
-                &|_| false,
                 &|_| 16,
             );
             black_box(hit_test_scroll(&regions, 1, 29));

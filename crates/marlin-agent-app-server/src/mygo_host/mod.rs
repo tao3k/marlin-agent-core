@@ -9,6 +9,7 @@ pub mod config;
 pub mod fs_bridge;
 pub mod magit_bridge;
 mod runner;
+mod session_host;
 
 pub use bridge_framework::{
     BridgeCommandOutcome, BridgeMetrics, BridgeMetricsSnapshot, BridgeRegistry, PackageBridge,
@@ -18,7 +19,10 @@ pub use bridge_framework::{
 pub use fs_bridge::{FsPackageBridge, query_fs_records};
 pub use magit_bridge::{WorkspaceMagitBridge, parse_magit_ui_command};
 pub use runner::{
-    DeterministicLocalGateway, MAX_RESIDENT_SESSIONS, ResidentSessionTable, SchemeUiSurfaceBundle,
-    lookup_host_session, run_cli, run_cli_with_host_ready, run_cli_with_scheme_surface,
-    run_ui_command_router_loop,
+    SchemeUiSurfaceBundle, run_mygo_host_cli, run_mygo_host_with_ready_hook,
+    run_mygo_host_with_scheme_surface, run_ui_command_router_loop,
+};
+pub use session_host::{
+    DeterministicLocalGateway, HostSessionLookupRequest, MAX_RESIDENT_SESSIONS, MyGoHostError,
+    ResidentSessionTable, lookup_host_session,
 };

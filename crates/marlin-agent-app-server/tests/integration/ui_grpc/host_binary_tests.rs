@@ -21,7 +21,7 @@ use marlin_agent_app_server::{
         app_server_client::AppServerClient as V1AppServerClient, session_turn_event,
     },
     wire::marlin::{
-        common::v1::{DenialCode, TargetKind},
+        primitives::v1::{DenialCode, TargetKind},
         gate::v1::{
             SubmitToolReviewDecisionRequest, ToolReviewDecision,
             approval_gate_service_client::ApprovalGateServiceClient,

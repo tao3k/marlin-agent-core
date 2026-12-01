@@ -148,12 +148,14 @@ use marlin_agent_app_server::{
                 "none",
             ]))
             .unwrap(),
-            GovernanceFactAction::RegisterDerivation {
-                derivation_id: "D-TOKEN".to_owned(),
-                policy_id: "pol.cert".to_owned(),
-                subject_premises: vec!["token-cert-v1".to_owned()],
-                parent_derivations: Vec::new(),
-            }
+            GovernanceFactAction::RegisterDerivation(
+                marlin_agent_app_server::RegisterDerivationAction {
+                    derivation_id: "D-TOKEN".to_owned(),
+                    policy_id: "pol.cert".to_owned(),
+                    subject_premises: vec!["token-cert-v1".to_owned()],
+                    parent_derivations: Vec::new(),
+                },
+            )
         );
         assert_eq!(
             parse_gov_fact_action(&s(&[
@@ -164,12 +166,14 @@ use marlin_agent_app_server::{
                 "D-TOKEN",
             ]))
             .unwrap(),
-            GovernanceFactAction::RegisterDerivation {
-                derivation_id: "D-PLAN".to_owned(),
-                policy_id: "pol.plan".to_owned(),
-                subject_premises: vec!["workspace-ok".to_owned(), "scope-ok".to_owned()],
-                parent_derivations: vec!["D-TOKEN".to_owned()],
-            }
+            GovernanceFactAction::RegisterDerivation(
+                marlin_agent_app_server::RegisterDerivationAction {
+                    derivation_id: "D-PLAN".to_owned(),
+                    policy_id: "pol.plan".to_owned(),
+                    subject_premises: vec!["workspace-ok".to_owned(), "scope-ok".to_owned()],
+                    parent_derivations: vec!["D-TOKEN".to_owned()],
+                },
+            )
         );
         assert!(parse_gov_fact_action(&s(&["rearm", "alice"])).is_err());
         assert!(parse_gov_fact_action(&s(&["taint-edge", "a", "b", "bogus"])).is_err());

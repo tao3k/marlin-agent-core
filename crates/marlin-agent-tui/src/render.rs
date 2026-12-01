@@ -207,12 +207,12 @@ fn frame_fact(
             .echo_area
             .keys
             .as_ref()
-            .is_some_and(|echo| echo.state == crate::ui_host::KeySequenceState::Pending),
+            .is_some_and(|echo| echo.state == crate::runtime_host::KeySequenceState::Pending),
         "key-undefined" => app
             .echo_area
             .keys
             .as_ref()
-            .is_some_and(|echo| echo.state == crate::ui_host::KeySequenceState::Undefined),
+            .is_some_and(|echo| echo.state == crate::runtime_host::KeySequenceState::Undefined),
         "static-buffer" => main_view_fact(app, ui, buffer, previewing, "static"),
         "extra-one" => frame.extra_count >= 1,
         "extra-two" => frame.extra_count >= 2,
@@ -374,7 +374,6 @@ pub(crate) fn frame_snapshot_with_bindings(
     area: Rect,
     mut bindings: Vec<(UiComponentId, String)>,
 ) -> FrameSnapshot {
-    use super::ui_elements::{Extent, RegionExtents, layout_regions_with_facts};
     let preview = app.preview_buffer();
     let buffer = preview.as_ref().unwrap_or(&app.buffer_view);
     let echo = echo_text(app, ui, area, buffer, preview.is_some(), &bindings);
@@ -404,70 +403,119 @@ pub(crate) fn frame_snapshot_with_bindings(
     // Derived editor state normally stabilizes immediately. If an authored
     // layout oscillates, cap evaluation and retain one coherent fact snapshot.
     for attempt in 0..3 {
-        let extras: Vec<_> = ui
-            .regions
-            .iter()
-            .filter_map(|region| match region {
-                UiRegion::Status(items) if collapsed => Some(items),
-                _ => None,
-            })
-            .flatten()
-            .filter(|item| !item.id.as_str().starts_with("modeline/"))
-            .take(2)
-            .map(|item| display_value(&item.label, 16))
-            .collect();
-        let frame = FrameFacts {
-            extra_count: extras.len(),
-            bindings: &bindings,
-        };
-        let facts = |id: &UiComponentId| {
-            super::ui_elements::fits_area(id, area).unwrap_or_else(|| {
-                frame_fact(app, ui, buffer, preview.is_some(), &frame, id.as_str())
-            })
-        };
-        let metrics = FrameMeasurements::new(app, ui, area, &facts);
-        let raw_extent = |id: &marlin_agent_ui::UiComponentId| match id.as_str() {
-            "extra-one-width" | "extra-two-width" => {
-                let index = usize::from(id.as_str() == "extra-two-width");
-                Extent::Cells(extras.get(index).map_or(0, |text| {
-                    u16::try_from(UnicodeWidthStr::width(text.as_str())).unwrap_or(u16::MAX)
-                }))
-            }
-            "candidate-name-width" => Extent::Cells(u16::try_from(name_width).unwrap_or(u16::MAX)),
-            _ => metrics.extent(id),
-        };
-        let extents = RegionExtents::new(&ui.layout.frame_tree, &raw_extent, &facts);
-        let mut regions = Vec::with_capacity(7);
-        layout_regions_with_facts(
-            &ui.layout.frame_tree,
+        match evaluate_frame_snapshot_attempt(
+            app,
+            ui,
             area,
-            &|id| extents.extent(id),
-            &mut regions,
-            &facts,
-        );
-        let editor = regions
-            .iter()
-            .find(|region| &region.id == ui.layout.regions.id(UiFrameRole::Editor));
-        let actual = editor.is_none_or(|region| region.area.height == 0);
-        if actual == collapsed || attempt == 2 {
-            let editor_width = editor.map_or(area.width, |region| {
-                let rect = region.area;
-                metrics
-                    .editor
-                    .insets
-                    .text_width(rect.width, rect.width > 2 && rect.height > 2)
-            });
-            return FrameSnapshot {
+            buffer,
+            preview.is_some(),
+            name_width,
+            collapsed,
+            attempt == 2,
+            &bindings,
+        ) {
+            FrameAttempt::Settled {
                 regions,
-                area,
                 editor_width,
                 extras,
-                bindings,
-            };
+            } => {
+                return FrameSnapshot {
+                    regions,
+                    area,
+                    editor_width,
+                    extras,
+                    bindings,
+                };
+            }
+            FrameAttempt::RetryCollapsed(actual) => collapsed = actual,
         }
-        collapsed = actual;
     }
     unreachable!("bounded frame snapshot loop")
+}
+
+enum FrameAttempt {
+    Settled {
+        regions: Vec<super::ui_elements::HitRegion>,
+        editor_width: u16,
+        extras: Vec<String>,
+    },
+    RetryCollapsed(bool),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_frame_snapshot_attempt(
+    app: &App,
+    ui: &UiWorkbench,
+    area: Rect,
+    buffer: &BufferView,
+    is_preview: bool,
+    name_width: usize,
+    collapsed: bool,
+    final_attempt: bool,
+    bindings: &[(UiComponentId, String)],
+) -> FrameAttempt {
+    use super::ui_elements::{Extent, RegionExtents, UiLayoutRequest, layout_regions_with_facts};
+    let extras: Vec<_> = ui
+        .regions
+        .iter()
+        .filter_map(|region| match region {
+            UiRegion::Status(items) if collapsed => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .filter(|item| !item.id.as_str().starts_with("modeline/"))
+        .take(2)
+        .map(|item| display_value(&item.label, 16))
+        .collect();
+    let frame = FrameFacts {
+        extra_count: extras.len(),
+        bindings,
+    };
+    let facts = |id: &UiComponentId| {
+        super::ui_elements::fits_area(id, area)
+            .unwrap_or_else(|| frame_fact(app, ui, buffer, is_preview, &frame, id.as_str()))
+    };
+    let metrics = FrameMeasurements::new(app, ui, area, &facts);
+    let raw_extent = |id: &marlin_agent_ui::UiComponentId| match id.as_str() {
+        "extra-one-width" | "extra-two-width" => {
+            let index = usize::from(id.as_str() == "extra-two-width");
+            Extent::Cells(extras.get(index).map_or(0, |text| {
+                u16::try_from(UnicodeWidthStr::width(text.as_str())).unwrap_or(u16::MAX)
+            }))
+        }
+        "candidate-name-width" => Extent::Cells(u16::try_from(name_width).unwrap_or(u16::MAX)),
+        _ => metrics.extent(id),
+    };
+    let extents = RegionExtents::new(&ui.layout.frame_tree, &raw_extent, &facts);
+    let mut regions = Vec::with_capacity(7);
+    layout_regions_with_facts(
+        UiLayoutRequest {
+            element: &ui.layout.frame_tree,
+            area,
+            extent: &|id| extents.extent(id),
+            facts: &facts,
+        },
+        &mut regions,
+    );
+    let editor_id = ui.layout.regions.id(UiFrameRole::Editor);
+    let editor = regions.iter().find(|region| &region.id == editor_id);
+    let actual = editor.is_none_or(|region| region.area.height == 0);
+    if actual == collapsed || final_attempt {
+        let editor_width = editor.map_or(area.width, |region| {
+            let rect = region.area;
+            metrics
+                .editor
+                .insets
+                .text_width(rect.width, rect.width > 2 && rect.height > 2)
+        });
+        FrameAttempt::Settled {
+            regions,
+            editor_width,
+            extras,
+        }
+    } else {
+        FrameAttempt::RetryCollapsed(actual)
+    }
 }
 
 struct FrameMeasurements<'a> {
@@ -490,13 +538,14 @@ impl<'a> FrameMeasurements<'a> {
             u16::try_from(prompt.menu.choices.len()).unwrap_or(u16::MAX)
         });
         let review_detail_rows = app.tool_review_prompt.as_ref().map_or(0, |prompt| {
-            let mut rows = 0usize;
-            for (role, body) in prompt.details.iter() {
-                if !role.is_empty() {
-                    rows += 1;
-                }
-                rows += body.lines().count().max(usize::from(!body.is_empty()));
-            }
+            let rows: usize = prompt
+                .details
+                .iter()
+                .map(|(role, body)| {
+                    usize::from(!role.is_empty())
+                        + body.lines().count().max(usize::from(!body.is_empty()))
+                })
+                .sum();
             u16::try_from(rows.clamp(1, 6)).unwrap_or(6)
         });
         let extension_count = u16::try_from(
@@ -804,10 +853,12 @@ pub(crate) fn draw_with_snapshot(
     let mut painted = Vec::with_capacity(snapshot.regions.len());
     super::ui_elements::render_with_slots(
         frame,
-        area,
-        &ui.layout.frame_tree,
+        super::ui_elements::UiTreeRenderRequest {
+            area,
+            element: &ui.layout.frame_tree,
+            inputs: &inputs,
+        },
         &mut painted,
-        &inputs,
         &mut slots,
     );
     if let Some(helm) = app.helm.as_ref()

@@ -22,7 +22,7 @@ use marlin_agent_tooling::GrpcSearchToolHandler;
 use marlin_agent_tooling::grpc_search::GetToolSchemaRequest;
 
 use super::{ToolCatalogRequest, build_tool_catalog, sync_active_search_session};
-use crate::config::SessionConfig;
+use crate::runtime_host::SessionConfig;
 use crate::linked_ui::{self, LinkedSearchDslMailbox};
 
 fn drive_tui_grpc_tool_call(

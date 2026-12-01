@@ -6,21 +6,25 @@
 
 use std::sync::Arc;
 
-use super::{
-    AgentId, App, JournalGateway, ProjectId, RuntimeStreamGateway, SessionBrowser, SessionId,
-    SharedGateway, TursoAgentStorage, TursoAgentStorageConfig, TursoBatchTransactionMode,
-    TursoOptimizationProfile, config, load_session,
-};
+use crate::app::App;
 #[cfg(feature = "linked-ui")]
-use super::{MessageEvent, MessageSeverity, MessageSource};
+use crate::app::{MessageEvent, MessageSeverity, MessageSource};
+use crate::runtime_host::SessionConfig;
+use crate::session::{
+    JournalGateway, RuntimeStreamGateway, SessionBrowser, SharedGateway, load_session,
+};
+use marlin_agent_storage::{
+    AgentId, ProjectId, SessionId, TursoAgentStorage, TursoAgentStorageConfig,
+    TursoBatchTransactionMode, TursoOptimizationProfile,
+};
 
 #[cfg(feature = "linked-ui")]
 pub(super) fn resolve_effective_session(
-    explicit: Option<config::SessionConfig>,
+    explicit: Option<SessionConfig>,
     artifact_layout: Option<&marlin_agent_context::artifacts::WorkspaceArtifactLayout>,
-) -> Option<config::SessionConfig> {
+) -> Option<SessionConfig> {
     explicit.or_else(|| {
-        artifact_layout.map(|layout| config::SessionConfig {
+        artifact_layout.map(|layout| SessionConfig {
             path: layout.session_db_path.clone(),
             project: layout.project.clone(),
             session: layout.session.clone(),
@@ -33,7 +37,7 @@ pub(super) fn resolve_effective_session(
 pub(super) struct ToolCatalogRequest<'a> {
     pub(super) scheme_runtime: &'a gerbil_scheme::GerbilRuntime,
     pub(super) directory: &'a std::path::Path,
-    pub(super) effective_session: Option<&'a config::SessionConfig>,
+    pub(super) effective_session: Option<&'a SessionConfig>,
     pub(super) search_dsl_runner: marlin_agent_tooling::AsyncSearchDslSessionRunner,
     pub(super) runtime_handle: &'a tokio::runtime::Handle,
     pub(super) runtime_owner: &'a marlin_agent_runtime::TokioAgentRuntime,
@@ -49,41 +53,7 @@ pub(super) struct BoundToolCatalog {
 }
 
 #[cfg(feature = "linked-ui")]
-pub(super) fn search_session_id_for(
-    raw: &str,
-) -> marlin_agent_search_engine::SearchDslSessionId {
-    let sanitized: String = raw
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .take(64)
-        .collect();
-    let candidate = if sanitized.is_empty() {
-        "tui-session".to_owned()
-    } else {
-        format!("tui-{sanitized}")
-    };
-    marlin_agent_search_engine::SearchDslSessionId::new(candidate).unwrap_or_else(|_| {
-        marlin_agent_search_engine::SearchDslSessionId::new("tui-default")
-            .expect("static search session ID")
-    })
-}
-
-#[cfg(feature = "linked-ui")]
-pub(super) fn sync_active_search_session(
-    cell: &Arc<std::sync::RwLock<marlin_agent_search_engine::SearchDslSessionId>>,
-    raw_session_id: &str,
-) {
-    let next = search_session_id_for(raw_session_id);
-    if let Ok(mut guard) = cell.write() {
-        *guard = next;
-    }
-}
+pub(super) use crate::app::{search_session_id_for, sync_active_search_session};
 
 #[cfg(feature = "linked-ui")]
 pub(super) fn build_tool_catalog(
@@ -100,7 +70,7 @@ pub(super) fn build_tool_catalog(
             active_search_session,
         });
     }
-    let declarations = super::super::linked_ui::tooling_declarations(req.scheme_runtime)?;
+    let declarations = crate::linked_ui::tooling_declarations(req.scheme_runtime)?;
     let search_cap = marlin_agent_runtime::ToolCapabilityId::search();
     let search_decls: Vec<_> = declarations
         .iter()
@@ -165,7 +135,7 @@ pub(super) fn open_session_gateway(
     app: &mut App,
     runtime: &tokio::runtime::Runtime,
     gateway: RuntimeStreamGateway,
-    effective_session: Option<config::SessionConfig>,
+    effective_session: Option<SessionConfig>,
     selected_session: Option<SessionId>,
     tool_catalog: Option<&Arc<marlin_agent_runtime::ModelToolCatalog>>,
 ) -> Result<SharedGateway, Box<dyn std::error::Error>> {

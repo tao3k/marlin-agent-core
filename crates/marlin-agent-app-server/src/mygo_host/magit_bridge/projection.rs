@@ -8,8 +8,9 @@
 use std::{collections::HashMap, path::{Component, Path}};
 
 use marlin_agent_gitops::magit::{
-    AitiaFormalOverlayProjection, MagitAction, MagitActionReceipt, MagitDiffHunk,
-    MagitDiffLineKind, MagitFileEntry, MagitLogEntry, MagitSnapshot,
+    AitiaFormalModelRecommendation, AitiaFormalOverlayProjection, AitiaProgressiveReviewSnapshot,
+    MagitAction, MagitActionReceipt, MagitDiffHunk, MagitDiffLineKind, MagitFileEntry,
+    MagitLogEntry, MagitOpLogEntry, MagitSnapshot, MagitStashEntry,
 };
 
 use crate::wire::marlin::projection::v1::{
@@ -208,146 +209,126 @@ pub fn parse_magit_ui_command(raw: &str) -> Result<Option<MagitAction>, String> 
     if !cmd.starts_with("magit.") {
         return Ok(None);
     }
-    match cmd {
-        "magit.refresh" => return Ok(Some(MagitAction::Refresh)),
-        "magit.stage-all" => return Ok(Some(MagitAction::StageAll)),
-        "magit.unstage-all" => return Ok(Some(MagitAction::UnstageAll)),
-        "magit.extend" => return Ok(Some(MagitAction::ExtendHead)),
-        "magit.jj.undo" => return Ok(Some(MagitAction::JjUndo)),
-        "magit.jj.new" => return Ok(Some(MagitAction::JjNew { message: None })),
-        "magit.jj.squash" => return Ok(Some(MagitAction::JjSquash)),
-        "magit.stash.push" => return Ok(Some(MagitAction::StashPush { message: None })),
-        "magit.stash.pop" => return Ok(Some(MagitAction::StashPop)),
-        "magit.stash.apply" => return Ok(Some(MagitAction::StashApply)),
-        "magit.stash.drop" => return Ok(Some(MagitAction::StashDrop)),
-        "magit.fetch" => return Ok(Some(MagitAction::Fetch { all: false })),
-        "magit.fetch.all" => return Ok(Some(MagitAction::Fetch { all: true })),
-        "magit.pull" => return Ok(Some(MagitAction::Pull { rebase: false })),
-        "magit.pull.rebase" => return Ok(Some(MagitAction::Pull { rebase: true })),
-        "magit.push" => return Ok(Some(MagitAction::Push)),
-        "magit.reset.soft" => {
-            return Ok(Some(MagitAction::ResetHead {
-                mode: "soft".to_owned(),
-                target: "HEAD~1".to_owned(),
-            }));
-        }
-        "magit.reset.mixed" => {
-            return Ok(Some(MagitAction::ResetHead {
-                mode: "mixed".to_owned(),
-                target: "HEAD~1".to_owned(),
-            }));
-        }
-        _ => {}
+    if let Some(action) = parse_magit_nullary_command(cmd) {
+        return Ok(Some(action));
     }
+    parse_magit_parameterized_command(cmd).map(Some)
+}
 
-    if let Some(arg) = cmd.strip_prefix("magit.stage ") {
-        return Ok(Some(MagitAction::StageFile {
+fn parse_magit_nullary_command(cmd: &str) -> Option<MagitAction> {
+    match cmd {
+        "magit.refresh" => Some(MagitAction::Refresh),
+        "magit.stage-all" => Some(MagitAction::StageAll),
+        "magit.unstage-all" => Some(MagitAction::UnstageAll),
+        "magit.extend" => Some(MagitAction::ExtendHead),
+        "magit.jj.undo" => Some(MagitAction::JjUndo),
+        "magit.jj.new" => Some(MagitAction::JjNew { message: None }),
+        "magit.jj.squash" => Some(MagitAction::JjSquash),
+        "magit.stash.push" => Some(MagitAction::StashPush { message: None }),
+        "magit.stash.pop" => Some(MagitAction::StashPop),
+        "magit.stash.apply" => Some(MagitAction::StashApply),
+        "magit.stash.drop" => Some(MagitAction::StashDrop),
+        "magit.fetch" => Some(MagitAction::Fetch { all: false }),
+        "magit.fetch.all" => Some(MagitAction::Fetch { all: true }),
+        "magit.pull" => Some(MagitAction::Pull { rebase: false }),
+        "magit.pull.rebase" => Some(MagitAction::Pull { rebase: true }),
+        "magit.push" => Some(MagitAction::Push),
+        "magit.reset.soft" => Some(MagitAction::ResetHead {
+            mode: "soft".to_owned(),
+            target: "HEAD~1".to_owned(),
+        }),
+        "magit.reset.mixed" => Some(MagitAction::ResetHead {
+            mode: "mixed".to_owned(),
+            target: "HEAD~1".to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+fn parse_non_empty_message(arg: &str, err_msg: &str) -> Result<String, String> {
+    let message = arg.trim();
+    if message.is_empty() {
+        return Err(err_msg.to_owned());
+    }
+    Ok(message.to_owned())
+}
+
+fn parse_optional_message(arg: &str) -> Option<String> {
+    let msg = arg.trim();
+    (!msg.is_empty()).then(|| msg.to_owned())
+}
+
+fn parse_magit_parameterized_command(cmd: &str) -> Result<MagitAction, String> {
+    let Some((verb, arg)) = cmd.split_once(' ') else {
+        return Err(format!("unsupported magit command: {cmd:?}"));
+    };
+    match verb {
+        "magit.stage" => Ok(MagitAction::StageFile {
             path: validate_magit_rel_path(arg, "magit.stage")?,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.unstage ") {
-        return Ok(Some(MagitAction::UnstageFile {
+        }),
+        "magit.unstage" => Ok(MagitAction::UnstageFile {
             path: validate_magit_rel_path(arg, "magit.unstage")?,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.discard ") {
-        return Ok(Some(MagitAction::DiscardFile {
+        }),
+        "magit.discard" => Ok(MagitAction::DiscardFile {
             path: validate_magit_rel_path(arg, "magit.discard")?,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.commit ") {
-        let message = arg.trim();
-        if message.is_empty() {
-            return Err("magit.commit requires a non-empty message".to_owned());
-        }
-        return Ok(Some(MagitAction::Commit {
-            message: message.to_owned(),
+        }),
+        "magit.commit" => Ok(MagitAction::Commit {
+            message: parse_non_empty_message(arg, "magit.commit requires a non-empty message")?,
             amend: false,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.amend ") {
-        let message = arg.trim();
-        if message.is_empty() {
-            return Err("magit.amend requires a non-empty message".to_owned());
-        }
-        return Ok(Some(MagitAction::Commit {
-            message: message.to_owned(),
+        }),
+        "magit.amend" => Ok(MagitAction::Commit {
+            message: parse_non_empty_message(arg, "magit.amend requires a non-empty message")?,
             amend: true,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.describe ") {
-        let message = arg.trim();
-        if message.is_empty() {
-            return Err("magit.describe requires a non-empty description".to_owned());
-        }
-        return Ok(Some(MagitAction::JjDescribe {
-            message: message.to_owned(),
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.jj.new ") {
-        let msg = arg.trim();
-        return Ok(Some(MagitAction::JjNew {
-            message: if msg.is_empty() {
-                None
-            } else {
-                Some(msg.to_owned())
-            },
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.stash.push ") {
-        let msg = arg.trim();
-        return Ok(Some(MagitAction::StashPush {
-            message: if msg.is_empty() {
-                None
-            } else {
-                Some(msg.to_owned())
-            },
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.branch.create ") {
-        return Ok(Some(MagitAction::CheckoutBranch {
+        }),
+        "magit.describe" => Ok(MagitAction::JjDescribe {
+            message: parse_non_empty_message(
+                arg,
+                "magit.describe requires a non-empty description",
+            )?,
+        }),
+        "magit.jj.new" => Ok(MagitAction::JjNew {
+            message: parse_optional_message(arg),
+        }),
+        "magit.stash.push" => Ok(MagitAction::StashPush {
+            message: parse_optional_message(arg),
+        }),
+        "magit.branch.create" => Ok(MagitAction::CheckoutBranch {
             name: validate_magit_ref_arg(arg, "magit.branch.create")?,
             create: true,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.branch.delete ") {
-        return Ok(Some(MagitAction::DeleteBranch {
+        }),
+        "magit.branch.delete" => Ok(MagitAction::DeleteBranch {
             name: validate_magit_ref_arg(arg, "magit.branch.delete")?,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.branch ") {
-        return Ok(Some(MagitAction::CheckoutBranch {
+        }),
+        "magit.branch" => Ok(MagitAction::CheckoutBranch {
             name: validate_magit_ref_arg(arg, "magit.branch")?,
             create: false,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.cherry-pick ") {
-        return Ok(Some(MagitAction::CherryPick {
+        }),
+        "magit.cherry-pick" => Ok(MagitAction::CherryPick {
             rev: validate_magit_ref_arg(arg, "magit.cherry-pick")?,
-        }));
-    }
-    if let Some(arg) = cmd.strip_prefix("magit.revert ") {
-        return Ok(Some(MagitAction::RevertCommit {
+        }),
+        "magit.revert" => Ok(MagitAction::RevertCommit {
             rev: validate_magit_ref_arg(arg, "magit.revert")?,
-        }));
+        }),
+        "magit.audit.record" => parse_joint_audit_command(arg),
+        _ => Err(format!("unsupported magit command: {cmd:?}")),
     }
-    if let Some(arg) = cmd.strip_prefix("magit.audit.record ") {
-        let mut parts = arg.splitn(4, '|');
-        let hunk_id = parts.next().unwrap_or("").trim();
-        let actor = parts.next().unwrap_or("human").trim();
-        let verdict = parts.next().unwrap_or("audited").trim();
-        let rationale = parts.next().unwrap_or("").trim();
-        if hunk_id.is_empty() {
-            return Err("magit.audit.record requires hunk_id|actor|verdict|rationale".to_owned());
-        }
-        return Ok(Some(MagitAction::RecordJointAudit {
-            hunk_id: hunk_id.to_owned(),
-            actor: actor.to_owned(),
-            verdict: verdict.to_owned(),
-            rationale: rationale.to_owned(),
-        }));
+}
+
+fn parse_joint_audit_command(arg: &str) -> Result<MagitAction, String> {
+    let mut parts = arg.splitn(4, '|');
+    let hunk_id = parts.next().unwrap_or("").trim();
+    let actor = parts.next().unwrap_or("human").trim();
+    let verdict = parts.next().unwrap_or("audited").trim();
+    let rationale = parts.next().unwrap_or("").trim();
+    if hunk_id.is_empty() {
+        return Err("magit.audit.record requires hunk_id|actor|verdict|rationale".to_owned());
     }
-    Err(format!("unsupported magit command: {cmd:?}"))
+    Ok(MagitAction::RecordJointAudit {
+        hunk_id: hunk_id.to_owned(),
+        actor: actor.to_owned(),
+        verdict: verdict.to_owned(),
+        rationale: rationale.to_owned(),
+    })
 }
 
 pub(super) fn receipt_to_trajectory_event(
@@ -446,6 +427,295 @@ pub(super) fn project_overlay_record(
         start_line: None,
         end_line: None,
         facets: of,
+    }
+}
+
+pub(super) fn project_head_record(snap: &MagitSnapshot) -> GraphRecordView {
+    let mut head_facets = HashMap::new();
+    head_facets.insert("revision".to_owned(), snap.revision.to_string());
+    head_facets.insert("backend".to_owned(), snap.backend.as_str().to_owned());
+    head_facets.insert("branch".to_owned(), snap.branch.clone());
+    if let Some(ref up) = snap.upstream {
+        head_facets.insert("upstream".to_owned(), up.clone());
+    }
+    if let Some(ref tag) = snap.latest_tag {
+        head_facets.insert("latest_tag".to_owned(), tag.clone());
+    }
+    if let Some(ref sha) = snap.head_sha {
+        head_facets.insert("head_sha".to_owned(), sha.as_str().to_owned());
+    }
+    if let Some(ref cid) = snap.change_id {
+        head_facets.insert("change_id".to_owned(), cid.as_str().to_owned());
+    }
+    head_facets.insert("ahead".to_owned(), snap.ahead.to_string());
+    head_facets.insert("behind".to_owned(), snap.behind.to_string());
+    head_facets.insert(
+        "aitia_evidence_id".to_owned(),
+        snap.aitia.evidence_id.clone(),
+    );
+    head_facets.insert(
+        "aitia_online".to_owned(),
+        if snap.aitia.aitia_online {
+            "true"
+        } else {
+            "false"
+        }
+        .to_owned(),
+    );
+    head_facets.insert(
+        "aitia_decision".to_owned(),
+        snap.aitia.aitia_decision.clone(),
+    );
+    head_facets.insert(
+        "aitia_engine_owner".to_owned(),
+        snap.aitia.aitia_engine_owner.clone(),
+    );
+    if let Some(ref digest) = snap.aitia.aitia_report_digest {
+        head_facets.insert("aitia_report_digest".to_owned(), digest.clone());
+    }
+    if let Some(acyc) = snap.aitia.causal_acyclic {
+        head_facets.insert(
+            "causal_acyclic".to_owned(),
+            if acyc { "true" } else { "false" }.to_owned(),
+        );
+    }
+    head_facets.insert(
+        "aitia_total_findings".to_owned(),
+        snap.aitia.aitia_total_findings.to_string(),
+    );
+    head_facets.insert("aitia_note".to_owned(), snap.aitia.aitia_note.clone());
+    if let Some(ref op) = snap.aitia.op_id {
+        head_facets.insert("op_id".to_owned(), op.as_str().to_owned());
+    }
+    head_facets.insert(
+        "high_risk_hunks".to_owned(),
+        snap.aitia.high_risk_hunks.to_string(),
+    );
+    head_facets.insert(
+        "medium_risk_hunks".to_owned(),
+        snap.aitia.medium_risk_hunks.to_string(),
+    );
+    head_facets.insert("total_hunks".to_owned(), snap.aitia.total_hunks.to_string());
+    head_facets.insert(
+        "conflict_count".to_owned(),
+        snap.aitia.conflict_count.to_string(),
+    );
+    GraphRecordView {
+        record_id: format!("magit-head:r{}", snap.revision),
+        surface: GraphVisibleSurface::Workspace as i32,
+        kind: "magit.head".to_owned(),
+        title: snap.repo_name.clone(),
+        summary: snap.head_description.clone(),
+        source_path: Some(snap.repo_root.clone()),
+        start_line: None,
+        end_line: None,
+        facets: head_facets,
+    }
+}
+
+pub(super) fn project_receipt_record(
+    receipt: &MagitActionReceipt,
+    repo_root: &str,
+) -> GraphRecordView {
+    let mut rf = HashMap::new();
+    rf.insert(
+        "ok".to_owned(),
+        if receipt.ok { "true" } else { "false" }.to_owned(),
+    );
+    rf.insert(
+        "aitia_evidence_id".to_owned(),
+        receipt.aitia_evidence_id.clone(),
+    );
+    if let Some(ref before) = receipt.op_id_before {
+        rf.insert("op_id_before".to_owned(), before.as_str().to_owned());
+    }
+    if let Some(ref after) = receipt.op_id_after {
+        rf.insert("op_id_after".to_owned(), after.as_str().to_owned());
+    }
+    GraphRecordView {
+        record_id: format!("magit-receipt:{}", receipt.aitia_evidence_id),
+        surface: GraphVisibleSurface::Evidence as i32,
+        kind: "magit.receipt".to_owned(),
+        title: receipt.action.clone(),
+        summary: receipt.summary.clone(),
+        source_path: Some(repo_root.to_owned()),
+        start_line: None,
+        end_line: None,
+        facets: rf,
+    }
+}
+
+pub(super) fn project_aitia_evidence_record(snap: &MagitSnapshot) -> GraphRecordView {
+    let mut af = HashMap::new();
+    af.insert("backend".to_owned(), snap.aitia.backend.as_str().to_owned());
+    af.insert(
+        "aitia_online".to_owned(),
+        if snap.aitia.aitia_online {
+            "true"
+        } else {
+            "false"
+        }
+        .to_owned(),
+    );
+    af.insert("decision".to_owned(), snap.aitia.aitia_decision.clone());
+    af.insert(
+        "engine_owner".to_owned(),
+        snap.aitia.aitia_engine_owner.clone(),
+    );
+    af.insert(
+        "total_findings".to_owned(),
+        snap.aitia.aitia_total_findings.to_string(),
+    );
+    if let Some(ref digest) = snap.aitia.aitia_report_digest {
+        af.insert("report_digest".to_owned(), digest.clone());
+    }
+    GraphRecordView {
+        record_id: snap.aitia.evidence_id.clone(),
+        surface: GraphVisibleSurface::Evidence as i32,
+        kind: "aitia.evidence".to_owned(),
+        title: format!(
+            "Lambda Aitia · {} ({})",
+            snap.aitia.aitia_decision, snap.aitia.aitia_engine_owner
+        ),
+        summary: snap.aitia.aitia_note.clone(),
+        source_path: Some(snap.repo_root.clone()),
+        start_line: None,
+        end_line: None,
+        facets: af,
+    }
+}
+
+pub(super) fn push_stash_records(records: &mut Vec<GraphRecordView>, stashes: &[MagitStashEntry]) {
+    for (idx, st) in stashes.iter().enumerate() {
+        let mut sf = HashMap::new();
+        sf.insert("reference".to_owned(), st.reference.clone());
+        sf.insert("relative_time".to_owned(), st.relative_time.clone());
+        records.push(GraphRecordView {
+            record_id: format!("magit-stash:{idx}:{}", st.reference),
+            surface: GraphVisibleSurface::Workspace as i32,
+            kind: "magit.stash".to_owned(),
+            title: st.summary.clone(),
+            summary: st.relative_time.clone(),
+            source_path: None,
+            start_line: None,
+            end_line: None,
+            facets: sf,
+        });
+    }
+}
+
+pub(super) fn push_oplog_records(records: &mut Vec<GraphRecordView>, op_log: &[MagitOpLogEntry]) {
+    for (idx, op) in op_log.iter().enumerate() {
+        let mut of = HashMap::new();
+        of.insert("op_id".to_owned(), op.op_id.as_str().to_owned());
+        of.insert(
+            "is_current".to_owned(),
+            if op.is_current { "true" } else { "false" }.to_owned(),
+        );
+        records.push(GraphRecordView {
+            record_id: format!("magit-op:{idx}:{}", op.op_id.as_str()),
+            surface: GraphVisibleSurface::Workspace as i32,
+            kind: "magit.oplog".to_owned(),
+            title: op.description.clone(),
+            summary: op.timestamp.clone(),
+            source_path: None,
+            start_line: None,
+            end_line: None,
+            facets: of,
+        });
+    }
+}
+
+pub(super) fn project_review_step_record(
+    review: &AitiaProgressiveReviewSnapshot,
+    repo_root: &str,
+) -> GraphRecordView {
+    let mut rf = HashMap::new();
+    rf.insert("choice_status".to_owned(), review.choice_status.clone());
+    rf.insert("world_count".to_owned(), review.world_count.to_string());
+    rf.insert(
+        "admissible".to_owned(),
+        if review.admissible { "true" } else { "false" }.to_owned(),
+    );
+    rf.insert("action_authorized".to_owned(), "false".to_owned());
+    rf.insert(
+        "human_disposition_required".to_owned(),
+        if review.human_disposition_required {
+            "true"
+        } else {
+            "false"
+        }
+        .to_owned(),
+    );
+    rf.insert(
+        "shared_prefix_cas_hit".to_owned(),
+        if review.shared_prefix_cas_hit {
+            "true"
+        } else {
+            "false"
+        }
+        .to_owned(),
+    );
+    rf.insert("plan_format".to_owned(), review.plan_format.clone());
+    rf.insert(
+        "plan_valid".to_owned(),
+        if review.plan_valid { "true" } else { "false" }.to_owned(),
+    );
+    rf.insert(
+        "plan_acyclic".to_owned(),
+        if review.plan_acyclic { "true" } else { "false" }.to_owned(),
+    );
+    rf.insert("context_digest".to_owned(), review.context_digest.clone());
+    rf.insert(
+        "open_obligations".to_owned(),
+        review.open_obligations.join(","),
+    );
+    rf.insert(
+        "active_rule_packs".to_owned(),
+        review.active_rule_packs.join(","),
+    );
+    rf.insert(
+        "findings_count".to_owned(),
+        review.findings.len().to_string(),
+    );
+    GraphRecordView {
+        record_id: format!("aitia-review:{}", review.context_digest),
+        surface: GraphVisibleSurface::Evidence as i32,
+        kind: "aitia.review.step".to_owned(),
+        title: format!(
+            "Aitia FunFlow Review · {} (worlds={})",
+            review.choice_status, review.world_count
+        ),
+        summary: format!(
+            "admissible={}, actionAuthorized=false, openObligations=[{}]",
+            review.admissible,
+            review.open_obligations.join(", ")
+        ),
+        source_path: Some(repo_root.to_owned()),
+        start_line: None,
+        end_line: None,
+        facets: rf,
+    }
+}
+
+pub(super) fn project_formal_recommendation_record(
+    rec: &AitiaFormalModelRecommendation,
+    repo_root: &str,
+) -> GraphRecordView {
+    let mut mf = HashMap::new();
+    mf.insert("model_id".to_owned(), rec.model_id.clone());
+    mf.insert("tool".to_owned(), rec.tool.clone());
+    mf.insert("library".to_owned(), rec.library.clone());
+    GraphRecordView {
+        record_id: format!("aitia-formal-rec:{}:{}", rec.tool, rec.model_id),
+        surface: GraphVisibleSurface::Evidence as i32,
+        kind: "aitia.formal.recommendation".to_owned(),
+        title: format!("{} ({})", rec.model_id, rec.tool),
+        summary: rec.rationale.clone(),
+        source_path: Some(repo_root.to_owned()),
+        start_line: None,
+        end_line: None,
+        facets: mf,
     }
 }
 

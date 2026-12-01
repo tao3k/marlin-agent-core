@@ -17,7 +17,7 @@ pub mod atomic_effect_substrate;
 #[cfg(feature = "grpc")]
 pub use atomic_effect_substrate::{
     AllowlistSandboxRunner, AtomicSandboxRunner, BoundedTokioSandboxRunner,
-    CompositeAtomicEffectExecutor, DenySandboxRunner, StorageCasStore,
+    CompositeAtomicEffectConfig, CompositeAtomicEffectExecutor, DenySandboxRunner, StorageCasStore,
 };
 #[cfg(feature = "grpc")]
 pub use marlin_agent_runtime::{RuntimeTask, TokioAgentRuntime};
@@ -28,6 +28,7 @@ pub mod task_actors;
 #[cfg(feature = "grpc")]
 pub use task_actors::{
     RegisterTaskActorRequest, TaskActorControlPlane, TaskActorPersistenceHandle,
+    TaskActorStorageSaveRequest,
 };
 
 #[cfg(feature = "client")]
@@ -40,8 +41,10 @@ pub mod wire;
 pub mod scheme_host_client;
 #[cfg(feature = "ui-grpc")]
 pub use scheme_host_client::{
-    CedarProbeResultView, FleetAuditCapsuleView, FleetTaskAction, GovernanceAuthoritySnapshotView,
-    GovernanceFactAction, GrpcCode, GrpcStatus, HostStatusSnapshot, MarlinSchemeHostClient,
+    CedarProbeResultView, CedarProbeWaitRequest, FleetAuditCapsuleView, FleetTaskAction,
+    GovernanceAuthoritySnapshotView, GovernanceFactAction, GrpcCode, GrpcStatus,
+    HostStatusSnapshot, MarlinSchemeHostClient, ProjectionRecordKind, RegisterDerivationAction,
+    SchemeWireCommand,
 };
 #[cfg(feature = "ui-grpc")]
 pub mod mygo_host;

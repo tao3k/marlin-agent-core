@@ -4,7 +4,7 @@
 
 //! Command-line selection and read-only session listing.
 
-use super::config;
+use super::runtime_host::config;
 use marlin_agent_storage::SessionEventStore;
 use marlin_agent_storage::{
     AgentId, ProjectId, SessionId, SessionPageRequest, StoragePageLimit, TursoAgentStorage,
@@ -74,9 +74,7 @@ pub(crate) fn enroll_context(
         .git_context
         .ok_or("--enroll-context requires a [git_context] repository")?;
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = marlin_agent_runtime::TokioAgentRuntime::build_current_thread_tokio_runtime()?;
     let owner = runtime.block_on(async {
         let context = GitOperations::context(&approval.repository).await?;
         Ok::<_, Box<dyn std::error::Error>>(
@@ -103,10 +101,9 @@ pub(crate) fn list_sessions(
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .max(4);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(worker_threads)
-        .enable_all()
-        .build()?;
+    let runtime = marlin_agent_runtime::TokioAgentRuntime::build_multi_thread_tokio_runtime(
+        std::num::NonZeroUsize::new(worker_threads),
+    )?;
     let page = runtime.block_on(async {
         let storage = TursoAgentStorage::open_local(TursoAgentStorageConfig {
             path: session.path,

@@ -17,7 +17,7 @@ use crate::{
         app_server_client::AppServerClient as V1AppServerClient,
     },
     wire::marlin::{
-        common::v1::TargetKind,
+        primitives::v1::TargetKind,
         gate::v1::{
             GateDecisionReceipt, GraphHumanDecision, ListPendingGatesRequest, PendingGate,
             SubmitGraphHumanDecisionRequest,
@@ -55,6 +55,17 @@ pub fn parse_bearer_header(
         }
         None => Ok(None),
     }
+}
+
+/// Named request for [`MarlinSchemeHostClient::probe_cedar_and_wait`].
+#[derive(Clone, Debug)]
+pub struct CedarProbeWaitRequest {
+    pub session_id: String,
+    pub actor: String,
+    pub action: String,
+    pub resource: String,
+    pub step_up_fresh: bool,
+    pub timeout: std::time::Duration,
 }
 
 /// Thin Bearer-authenticated HTTP/2 client for a live `marlin-scheme-host` daemon.
@@ -171,8 +182,8 @@ impl MarlinSchemeHostClient {
         session_id: impl Into<String>,
         action: &GovernanceFactAction,
     ) -> Result<DispatchUiEventResponse, Status> {
-        let (action_sym, arg) = action.to_wire_command();
-        self.dispatch_scheme_command(session_id, action_sym, arg.as_deref())
+        let cmd = action.to_wire_command();
+        self.dispatch_scheme_command(session_id, cmd.action_sym, cmd.arg.as_deref())
             .await
     }
 
@@ -182,8 +193,8 @@ impl MarlinSchemeHostClient {
         session_id: impl Into<String>,
         action: &FleetTaskAction,
     ) -> Result<DispatchUiEventResponse, Status> {
-        let (action_sym, arg) = action.to_wire_command();
-        self.dispatch_scheme_command(session_id, action_sym, arg.as_deref())
+        let cmd = action.to_wire_command();
+        self.dispatch_scheme_command(session_id, cmd.action_sym, cmd.arg.as_deref())
             .await
     }
 
@@ -192,12 +203,7 @@ impl MarlinSchemeHostClient {
     /// number (`probe.seq > prev_seq`).
     pub async fn probe_cedar_and_wait(
         &self,
-        session_id: impl Into<String>,
-        actor: impl Into<String>,
-        action: impl Into<String>,
-        resource: impl Into<String>,
-        step_up_fresh: bool,
-        timeout: std::time::Duration,
+        request: CedarProbeWaitRequest,
     ) -> Result<CedarProbeResultView, String> {
         let prev_seq = self
             .query_governance_authority_snapshot("default")
@@ -207,19 +213,19 @@ impl MarlinSchemeHostClient {
             .map(|p| p.seq)
             .unwrap_or(0);
         let fact = GovernanceFactAction::CheckCedar {
-            actor: actor.into(),
-            action: action.into(),
-            resource: resource.into(),
-            step_up_fresh,
+            actor: request.actor,
+            action: request.action,
+            resource: request.resource,
+            step_up_fresh: request.step_up_fresh,
         };
         let resp = self
-            .dispatch_governance_fact(session_id, &fact)
+            .dispatch_governance_fact(request.session_id, &fact)
             .await
             .map_err(|s| format!("dispatch governance-check-cedar: {s}"))?;
         if !resp.admitted {
             return Err("governance-check-cedar dispatch was not admitted".to_owned());
         }
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + request.timeout;
         loop {
             if let Some(probe) = self
                 .query_governance_authority_snapshot("default")
@@ -233,7 +239,7 @@ impl MarlinSchemeHostClient {
             if std::time::Instant::now() >= deadline {
                 return Err(format!(
                     "timed out after {}ms waiting for compiled Cedar probe result (prev_seq={prev_seq})",
-                    timeout.as_millis()
+                    request.timeout.as_millis()
                 ));
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;

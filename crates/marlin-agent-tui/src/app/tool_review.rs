@@ -14,7 +14,7 @@ use marlin_agent_sessions::{
 };
 use marlin_agent_ui::UiToolReviewDecision;
 
-pub(super) fn open_tool_review(app: &mut App, ui: &UiHost<'_>) -> bool {
+pub(crate) fn open_tool_review(app: &mut App, ui: &UiHost<'_>) -> bool {
     if !app.pending_tool_request
         || app.history_position.is_some()
         || app.tool_review_prompt.is_some()
@@ -72,7 +72,7 @@ pub(super) fn open_tool_review(app: &mut App, ui: &UiHost<'_>) -> bool {
     true
 }
 
-pub(super) fn submit_tool_review(app: &mut App, runtime: &tokio::runtime::Runtime) {
+pub(crate) fn submit_tool_review(app: &mut App, runtime: &tokio::runtime::Runtime) {
     let Some(prompt) = app.tool_review_prompt.take() else {
         return;
     };
@@ -129,7 +129,7 @@ pub(super) fn submit_tool_review(app: &mut App, runtime: &tokio::runtime::Runtim
     }));
 }
 
-pub(super) fn poll_tool_review<G: ModelStreamingGateway + Clone>(
+pub(crate) fn poll_tool_review<G: ModelStreamingGateway + Clone>(
     app: &mut App,
     gateway: &G,
     runtime: &tokio::runtime::Runtime,
@@ -169,7 +169,7 @@ pub(super) fn poll_tool_review<G: ModelStreamingGateway + Clone>(
     app.tool_review_inflight = None;
     app.tool_review_task = None;
     match result {
-        Ok(super::super::journal_gateway::JournalToolReviewOutcome::Rejected(receipt)) => {
+        Ok(super::JournalToolReviewOutcome::Rejected(receipt)) => {
             app.publish_message(MessageEvent {
                 source: MessageSource::Gateway,
                 severity: MessageSeverity::Info,
@@ -183,7 +183,7 @@ pub(super) fn poll_tool_review<G: ModelStreamingGateway + Clone>(
                 app.continue_tool_turn(gateway, runtime, tx, &messages);
             }
         }
-        Ok(super::super::journal_gateway::JournalToolReviewOutcome::Results(receipt)) => {
+        Ok(super::JournalToolReviewOutcome::Results(receipt)) => {
             app.sync_search_index_background(runtime.handle());
             let mut summaries = Vec::with_capacity(receipt.results().len());
             for result in receipt.results() {
@@ -288,18 +288,18 @@ fn compact_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 fn summarize_tool_output(output: &str) -> String {
-    let mut parts = Vec::new();
-    for line in output.lines().take(8) {
-        let trimmed = line.trim();
-        if trimmed.starts_with("mode:")
-            || trimmed.starts_with("hits:")
-            || trimmed.starts_with("results:")
-            || trimmed.starts_with("worlds:")
-            || trimmed.starts_with("elapsed_us:")
-        {
-            parts.push(trimmed);
-        }
-    }
+    let parts: Vec<&str> = output
+        .lines()
+        .take(8)
+        .map(str::trim)
+        .filter(|trimmed| {
+            trimmed.starts_with("mode:")
+                || trimmed.starts_with("hits:")
+                || trimmed.starts_with("results:")
+                || trimmed.starts_with("worlds:")
+                || trimmed.starts_with("elapsed_us:")
+        })
+        .collect();
     if parts.is_empty() {
         compact_single_line(output, 110)
     } else {

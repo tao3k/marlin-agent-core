@@ -25,7 +25,7 @@ use marlin_agent_gitops::{
 use marlin_agent_runtime::RuntimeTask;
 use tokio::runtime::Runtime;
 
-use super::{App, MessageEvent, MessageSeverity, MessageSource};
+use crate::app::{App, MessageEvent, MessageSeverity, MessageSource};
 use crate::linked_ui::{WorktreeOperation, artifacts_exchange, worktree_call};
 
 type Completion<T> = RuntimeTask<Result<T, String>>;
@@ -73,7 +73,7 @@ impl Pending<'_> {
     }
 }
 
-pub(super) struct GitContext<'vm> {
+pub(crate) struct GitContext<'vm> {
     scheme: &'vm GerbilRuntime,
     approved: PathBuf,
     directory: PathBuf,
@@ -82,7 +82,7 @@ pub(super) struct GitContext<'vm> {
 }
 
 impl<'vm> GitContext<'vm> {
-    pub(super) fn new(
+    pub(crate) fn new(
         scheme: &'vm GerbilRuntime,
         approved: PathBuf,
         directory: PathBuf,
@@ -122,7 +122,7 @@ impl<'vm> GitContext<'vm> {
         )));
     }
 
-    pub(super) fn switch(&mut self, app: &mut App, runtime: &Runtime, branch: String) {
+    pub(crate) fn switch(&mut self, app: &mut App, runtime: &Runtime, branch: String) {
         if matches!(self.pending, Some(Pending::Switch(_))) {
             publish(
                 app,
@@ -220,7 +220,7 @@ impl<'vm> GitContext<'vm> {
         )));
     }
 
-    pub(super) fn poll(&mut self, app: &mut App, runtime: &Runtime) -> bool {
+    pub(crate) fn poll(&mut self, app: &mut App, runtime: &Runtime) -> bool {
         if !self.pending.as_ref().is_some_and(Pending::is_finished) {
             return false;
         }
@@ -323,14 +323,15 @@ impl<'vm> GitContext<'vm> {
             })
             .map_err(|error| error.to_string())?;
         let selected = checkout.clone();
+        let runtime_owner = app.runtime_owner.clone();
         let task = app.runtime_owner.spawn_on(runtime, async move {
             // A cancelled hash worker can only finish reading. Its result is
             // published exclusively by the terminal holding the current slot.
-            let verified = tokio::task::spawn_blocking(move || {
-                draft.verify().map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())??;
+            let verified = runtime_owner
+                .spawn_blocking(move || draft.verify().map_err(|error| error.to_string()))
+                .join()
+                .await
+                .map_err(|error| error.to_string())??;
             let observed = GitOperations::committed_checkout(selected.root.as_path())
                 .await
                 .map_err(|error| error.to_string())?;

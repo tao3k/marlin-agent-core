@@ -19,9 +19,9 @@ use marlin_agent_kernel::{GovernanceAdmissionGate, GovernedSubjectName, ToolIfcC
 use marlin_agent_runtime::{
     AdmittedGovernedContext, AdmittedMarlinDispatch, DetourExitKind, DetourMode, DetourNodeId,
     DetourState, GovernedContextCapsule, GraphEngineOracle, MarlinDispatchEnvelope,
-    MarlinExecutionReceipt, ReceiptReconciliationDecision, TaskActorCursor, TaskActorId,
-    TaskActorRuntimeError, TaskActorRuntimeRegistry, TaskActorRuntimeSnapshot, TaskActorScopeMode,
-    WorkbenchTabProjection,
+    MarlinExecutionReceipt, ReceiptReconciliationDecision, RuntimeTask, TaskActorCursor,
+    TaskActorId, TaskActorRuntimeError, TaskActorRuntimeRegistry, TaskActorRuntimeSnapshot,
+    TaskActorScopeMode, TokioAgentRuntime, WorkbenchTabProjection,
 };
 use tokio::sync::watch;
 
@@ -38,11 +38,21 @@ pub struct RegisterTaskActorRequest {
     pub scope_mode: TaskActorScopeMode,
 }
 
+/// Named CAS snapshot persistence request for `TaskActorControlPlane::save_to_agent_storage`.
+#[derive(Clone, Copy, Debug)]
+pub struct TaskActorStorageSaveRequest<'a> {
+    pub project_id: &'a marlin_agent_storage::ProjectId,
+    pub pointer_key: &'a marlin_agent_storage::ArtifactPointerKey,
+    pub agent_id: &'a marlin_agent_storage::AgentId,
+    pub event_id: &'a marlin_agent_storage::EventId,
+}
+
 /// Handle controlling a background write-through persistence task for
 /// `TaskActorControlPlane` backed by `marlin-agent-storage::AgentStorage`.
 pub struct TaskActorPersistenceHandle {
+    _runtime: TokioAgentRuntime,
     shutdown_tx: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<Result<(), TaskActorRuntimeError>>,
+    task: RuntimeTask<Result<(), TaskActorRuntimeError>>,
 }
 
 impl TaskActorPersistenceHandle {
@@ -51,6 +61,7 @@ impl TaskActorPersistenceHandle {
     pub async fn flush_and_stop(self) -> Result<(), TaskActorRuntimeError> {
         let _ = self.shutdown_tx.send(true);
         self.task
+            .join()
             .await
             .map_err(|err| TaskActorRuntimeError::PersistenceError {
                 reason: format!("persistence task join error: {err}"),
@@ -302,10 +313,7 @@ impl TaskActorControlPlane {
     pub async fn save_to_agent_storage<S: marlin_agent_storage::AgentStorage>(
         &self,
         storage: &S,
-        project_id: &marlin_agent_storage::ProjectId,
-        pointer_key: &marlin_agent_storage::ArtifactPointerKey,
-        agent_id: &marlin_agent_storage::AgentId,
-        event_id: &marlin_agent_storage::EventId,
+        request: TaskActorStorageSaveRequest<'_>,
     ) -> Result<marlin_agent_storage::ArtifactHash, TaskActorRuntimeError> {
         let (body, digest_str) = self.registry.snapshot_json_with_sha256()?;
         let artifact_hash = marlin_agent_storage::ArtifactHash::new(digest_str).map_err(|err| {
@@ -323,7 +331,7 @@ impl TaskActorControlPlane {
             .unwrap_or(0);
         storage
             .put_artifact(marlin_agent_storage::ArtifactRecord {
-                project_id: project_id.clone(),
+                project_id: request.project_id.clone(),
                 artifact_hash: artifact_hash.clone(),
                 artifact_kind: marlin_agent_storage::ArtifactKind::new(
                     "graph-engine-task-actor-snapshot",
@@ -332,8 +340,8 @@ impl TaskActorControlPlane {
                     reason: format!("invalid artifact kind: {err}"),
                 })?,
                 producer_session_id: control_session.clone(),
-                producer_agent_id: agent_id.clone(),
-                producer_event_id: event_id.clone(),
+                producer_agent_id: request.agent_id.clone(),
+                producer_event_id: request.event_id.clone(),
                 media_type: marlin_agent_storage::ArtifactMediaType::new("application/json")
                     .map_err(|err| TaskActorRuntimeError::PersistenceError {
                         reason: format!("invalid media type: {err}"),
@@ -347,7 +355,7 @@ impl TaskActorControlPlane {
                 reason: format!("put_artifact failed: {err}"),
             })?;
         let expected_artifact_hash = storage
-            .get_artifact_pointer(project_id, pointer_key)
+            .get_artifact_pointer(request.project_id, request.pointer_key)
             .await
             .map_err(|err| TaskActorRuntimeError::PersistenceError {
                 reason: format!("get_artifact_pointer failed: {err}"),
@@ -355,13 +363,13 @@ impl TaskActorControlPlane {
             .map(|ptr| ptr.target_artifact_hash);
         storage
             .compare_and_swap_artifact_pointer(marlin_agent_storage::ArtifactPointerUpdate {
-                project_id: project_id.clone(),
-                pointer_key: pointer_key.clone(),
+                project_id: request.project_id.clone(),
+                pointer_key: request.pointer_key.clone(),
                 expected_artifact_hash,
                 new_artifact_hash: artifact_hash.clone(),
                 updated_by_session_id: control_session,
-                updated_by_agent_id: agent_id.clone(),
-                updated_by_event_id: event_id.clone(),
+                updated_by_agent_id: request.agent_id.clone(),
+                updated_by_event_id: request.event_id.clone(),
                 updated_at_unix_ms: now_ms,
             })
             .await
@@ -429,69 +437,94 @@ impl TaskActorControlPlane {
     where
         S: marlin_agent_storage::AgentStorage + Send + Sync + 'static,
     {
+        let (runtime, _events) = TokioAgentRuntime::new(8);
         let plane = self.clone();
-        let mut tabs_rx = plane.subscribe_workbench_tabs();
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let seq = AtomicU64::new(1);
-        let pid = std::process::id();
-        let boot_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let boot_seq = PERSIST_LOOP_BOOT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tabs_rx = plane.subscribe_workbench_tabs();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = runtime.spawn(run_storage_persistence_loop(
+            plane,
+            storage,
+            project_id,
+            pointer_key,
+            agent_id,
+            tabs_rx,
+            shutdown_rx,
+        ));
+        TaskActorPersistenceHandle {
+            _runtime: runtime,
+            shutdown_tx,
+            task,
+        }
+    }
+}
 
-        let task = tokio::spawn(async move {
-            let persist = |seq_num: u64| {
-                let plane = plane.clone();
-                let storage = &storage;
-                let project_id = &project_id;
-                let pointer_key = &pointer_key;
-                let agent_id = &agent_id;
-                async move {
-                    let event_id = marlin_agent_storage::EventId::new(format!(
-                        "ev-cp-{pid:x}-{boot_ns:x}-{boot_seq:x}-{seq_num:x}"
-                    ))
-                    .map_err(|err| {
-                        TaskActorRuntimeError::PersistenceError {
-                            reason: format!("invalid checkpoint event id: {err}"),
-                        }
-                    })?;
-                    plane
-                        .save_to_agent_storage(
-                            storage,
-                            project_id,
-                            pointer_key,
-                            agent_id,
-                            &event_id,
-                        )
-                        .await
-                        .map(|_| ())
-                }
-            };
+async fn run_storage_persistence_loop<S>(
+    plane: TaskActorControlPlane,
+    storage: S,
+    project_id: marlin_agent_storage::ProjectId,
+    pointer_key: marlin_agent_storage::ArtifactPointerKey,
+    agent_id: marlin_agent_storage::AgentId,
+    mut tabs_rx: watch::Receiver<WorkbenchTabProjection>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> Result<(), TaskActorRuntimeError>
+where
+    S: marlin_agent_storage::AgentStorage + Send + Sync + 'static,
+{
+    let seq = AtomicU64::new(1);
+    let pid = std::process::id();
+    let boot_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let boot_seq = PERSIST_LOOP_BOOT_SEQ.fetch_add(1, Ordering::Relaxed);
 
-            loop {
-                tokio::select! {
-                    changed = tabs_rx.changed() => {
-                        match changed {
-                            Ok(()) => {
-                                let n = seq.fetch_add(1, Ordering::Relaxed);
-                                persist(n).await?;
-                            }
-                            Err(_) => break,
-                        }
+    let persist = |seq_num: u64| {
+        let plane = plane.clone();
+        let storage = &storage;
+        let project_id = &project_id;
+        let pointer_key = &pointer_key;
+        let agent_id = &agent_id;
+        async move {
+            let event_id = marlin_agent_storage::EventId::new(format!(
+                "ev-cp-{pid:x}-{boot_ns:x}-{boot_seq:x}-{seq_num:x}"
+            ))
+            .map_err(|err| TaskActorRuntimeError::PersistenceError {
+                reason: format!("invalid checkpoint event id: {err}"),
+            })?;
+            plane
+                .save_to_agent_storage(
+                    storage,
+                    TaskActorStorageSaveRequest {
+                        project_id,
+                        pointer_key,
+                        agent_id,
+                        event_id: &event_id,
+                    },
+                )
+                .await
+                .map(|_| ())
+        }
+    };
+
+    loop {
+        tokio::select! {
+            changed = tabs_rx.changed() => {
+                match changed {
+                    Ok(()) => {
+                        let n = seq.fetch_add(1, Ordering::Relaxed);
+                        persist(n).await?;
                     }
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
-                            break;
-                        }
-                    }
+                    Err(_) => break,
                 }
             }
-
-            let final_n = seq.fetch_add(1, Ordering::Relaxed);
-            persist(final_n).await
-        });
-
-        TaskActorPersistenceHandle { shutdown_tx, task }
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+        }
     }
+
+    let final_n = seq.fetch_add(1, Ordering::Relaxed);
+    persist(final_n).await
 }

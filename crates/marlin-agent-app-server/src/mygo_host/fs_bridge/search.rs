@@ -18,7 +18,7 @@ use agent_semantic_search::WorkspaceSearchQuery;
 use crate::mygo_host::config::ParsedHelmQuery;
 use crate::wire::marlin::projection::v1::{GraphRecordView, GraphVisibleSurface};
 
-use super::common::{
+use super::confinement::{
     DiscoveredProject, IGNORED_DIRS, IndexedProjectFile, MAX_GIT_LS_FILES_BYTES, MAX_GREP_HITS,
     MAX_IMENU_HITS, MAX_PROJECT_FILES, MAX_SERVER_FILTER_RESULTS, canonical_or_self,
     capture_bounded_git_stdout, cmp_ignore_ascii_case, confine_workspace_path, detect_vcs_kind,
@@ -176,31 +176,25 @@ fn filter_project_files_orderless<'a>(
     let tokens: Vec<(bool, &str)> = q_lower
         .split_whitespace()
         .map(|raw| {
-            if let Some(neg) = raw.strip_prefix('!')
-                && !neg.is_empty()
-            {
-                (true, neg)
-            } else {
-                (false, raw)
-            }
+            raw.strip_prefix('!')
+                .filter(|neg| !neg.is_empty())
+                .map_or((false, raw), |neg| (true, neg))
         })
         .collect();
     if tokens.is_empty() {
         return files.iter().take(limit).collect();
     }
-    let mut tier0 = Vec::new();
-    let mut tier1 = Vec::new();
-    for f in files {
-        match match_orderless_tokens(&f.rel_lower, &tokens) {
-            Some(true) => tier0.push(f),
-            Some(false) => tier1.push(f),
-            None => {}
-        }
-    }
+    let (mut tier0, tier1): (Vec<_>, Vec<_>) = files
+        .iter()
+        .filter_map(|f| match_orderless_tokens(&f.rel_lower, &tokens).map(|is_prefix| (is_prefix, f)))
+        .partition(|(is_prefix, _)| *is_prefix);
     tier0.truncate(limit);
     let rem = limit.saturating_sub(tier0.len());
-    tier0.extend(tier1.into_iter().take(rem));
     tier0
+        .into_iter()
+        .chain(tier1.into_iter().take(rem))
+        .map(|(_, f)| f)
+        .collect()
 }
 
 pub(super) fn list_project_file_records(
@@ -323,69 +317,84 @@ pub(super) fn grep_project_records(
     };
 
     let mut emitted = 0usize;
-    'outer: for hit in report.hits {
-        let abs = if Path::new(&hit.path).is_absolute() {
-            hit.path.clone()
-        } else {
-            format!("{root_prefix}{}", hit.path)
-        };
-        let axes = hit.matched_axes.join("+");
-        if !hit.line_matches.is_empty() {
-            for lm in hit.line_matches {
-                let line_num = lm.line_number.max(1) as u32;
-                let snippet = trim_snippet(&lm.line_text, 200);
-                let mut facets = HashMap::with_capacity(6);
-                facets.insert("rel_path".to_owned(), hit.path.clone());
-                facets.insert("path".to_owned(), abs.clone());
-                facets.insert("line".to_owned(), line_num.to_string());
-                facets.insert("col".to_owned(), "1".to_owned());
-                facets.insert("snippet".to_owned(), snippet.clone());
-                facets.insert("axes".to_owned(), axes.clone());
-                records.push(GraphRecordView {
-                    record_id: format!("fs.grep:{emitted}:{}:{line_num}", hit.path),
-                    surface: GraphVisibleSurface::Workspace as i32,
-                    kind: "fs.grep_hit".to_owned(),
-                    title: format!("{}:{line_num}", hit.path),
-                    summary: snippet,
-                    source_path: Some(abs.clone()),
-                    start_line: Some(line_num),
-                    end_line: Some(line_num),
-                    facets,
-                });
-                emitted += 1;
-                if emitted >= MAX_GREP_HITS {
-                    break 'outer;
-                }
-            }
-        } else {
-            let line_num = hit.first_line.unwrap_or(1).max(1) as u32;
-            let snippet = trim_snippet(&hit.first_line_text, 200);
-            let mut facets = HashMap::with_capacity(6);
-            facets.insert("rel_path".to_owned(), hit.path.clone());
-            facets.insert("path".to_owned(), abs.clone());
-            facets.insert("line".to_owned(), line_num.to_string());
-            facets.insert("col".to_owned(), "1".to_owned());
-            facets.insert("snippet".to_owned(), snippet.clone());
-            facets.insert("axes".to_owned(), axes);
-            records.push(GraphRecordView {
-                record_id: format!("fs.grep:{emitted}:{}:{line_num}", hit.path),
-                surface: GraphVisibleSurface::Workspace as i32,
-                kind: "fs.grep_hit".to_owned(),
-                title: format!("{}:{line_num}", hit.path),
-                summary: snippet,
-                source_path: Some(abs),
-                start_line: Some(line_num),
-                end_line: Some(line_num),
-                facets,
-            });
-            emitted += 1;
-            if emitted >= MAX_GREP_HITS {
-                break;
-            }
+    for hit in report.hits {
+        if emitted >= MAX_GREP_HITS {
+            break;
         }
+        append_grep_hit_records(&mut records, &hit, &root_prefix, &mut emitted);
     }
 
     Ok(records)
+}
+
+fn append_grep_hit_records(
+    records: &mut Vec<GraphRecordView>,
+    hit: &agent_semantic_search::WorkspaceSearchHit,
+    root_prefix: &str,
+    emitted: &mut usize,
+) {
+    let abs = if Path::new(&hit.path).is_absolute() {
+        hit.path.clone()
+    } else {
+        format!("{root_prefix}{}", hit.path)
+    };
+    let axes = hit.matched_axes.join("+");
+    if !hit.line_matches.is_empty() {
+        for lm in &hit.line_matches {
+            if *emitted >= MAX_GREP_HITS {
+                return;
+            }
+            let line_num = lm.line_number.max(1) as u32;
+            records.push(build_grep_hit_record(
+                *emitted,
+                &hit.path,
+                &abs,
+                line_num,
+                trim_snippet(&lm.line_text, 200),
+                &axes,
+            ));
+            *emitted += 1;
+        }
+        return;
+    }
+    let line_num = hit.first_line.unwrap_or(1).max(1) as u32;
+    records.push(build_grep_hit_record(
+        *emitted,
+        &hit.path,
+        &abs,
+        line_num,
+        trim_snippet(&hit.first_line_text, 200),
+        &axes,
+    ));
+    *emitted += 1;
+}
+
+fn build_grep_hit_record(
+    emitted: usize,
+    rel_path: &str,
+    abs_path: &str,
+    line_num: u32,
+    snippet: String,
+    axes: &str,
+) -> GraphRecordView {
+    let mut facets = HashMap::with_capacity(6);
+    facets.insert("rel_path".to_owned(), rel_path.to_owned());
+    facets.insert("path".to_owned(), abs_path.to_owned());
+    facets.insert("line".to_owned(), line_num.to_string());
+    facets.insert("col".to_owned(), "1".to_owned());
+    facets.insert("snippet".to_owned(), snippet.clone());
+    facets.insert("axes".to_owned(), axes.to_owned());
+    GraphRecordView {
+        record_id: format!("fs.grep:{emitted}:{rel_path}:{line_num}"),
+        surface: GraphVisibleSurface::Workspace as i32,
+        kind: "fs.grep_hit".to_owned(),
+        title: format!("{rel_path}:{line_num}"),
+        summary: snippet,
+        source_path: Some(abs_path.to_owned()),
+        start_line: Some(line_num),
+        end_line: Some(line_num),
+        facets,
+    }
 }
 
 /// Live Doom Emacs `consult-imenu` / `consult-imenu-multi` (`fs:imenu[@root][?q=<sym>]`)

@@ -11,7 +11,7 @@ use std::{
 
 use marlin_agent_telemetry::{OpenTelemetry, TelemetryServiceName, TraceTarget};
 
-use super::runner;
+use super::event_loop;
 use crate::cli::{CliAction, list_sessions, parse_cli};
 
 fn start_telemetry() -> Result<Option<OpenTelemetry>, Box<dyn std::error::Error>> {
@@ -50,7 +50,7 @@ pub fn run_cli() {
         }
     };
     let result = match args.action {
-        CliAction::Open { session } => runner::run(args.config, session),
+        CliAction::Open { session } => event_loop::run(args.config, session),
         CliAction::List { after } => list_sessions(&args.config, after).map(|()| None),
         #[cfg(unix)]
         CliAction::EnrollContext { remote } => {

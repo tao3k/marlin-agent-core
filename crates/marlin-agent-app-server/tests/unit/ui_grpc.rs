@@ -60,7 +60,7 @@ async fn sm26_adv_l4_empty_bearer_prefix_and_estop_control_plane_confinement() {
         app::v1::{
             StartSessionTurnRequest, StreamTurnRequest, app_server_server::AppServer as AppServerRpc,
         },
-        common::v1::TargetKind,
+        primitives::v1::TargetKind,
         device::v1::{
             RegisterDeviceNodeRequest, device_bridge_service_server::DeviceBridgeService,
         },
@@ -213,7 +213,7 @@ async fn sm26_adv_l4_empty_bearer_prefix_and_estop_control_plane_confinement() {
 async fn watch_workbench_projects_live_task_actor_status_pill_on_transitions() {
     use marlin_agent_app_server::RegisterTaskActorRequest;
     use marlin_agent_app_server::wire::marlin::{
-        common::v1::TargetKind,
+        primitives::v1::TargetKind,
         ui::v1::{
             OpenWorkbenchRequest, WatchWorkbenchRequest, ui_region,
             ui_workbench_service_server::UiWorkbenchService,

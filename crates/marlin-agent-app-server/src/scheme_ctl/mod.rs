@@ -7,4 +7,4 @@
 pub mod args;
 mod runner;
 
-pub use runner::run_cli;
+pub use runner::run_scheme_ctl_cli;

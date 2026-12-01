@@ -550,21 +550,24 @@ impl MyGoBridgeHost {
     }
 
     /// Look up a DeviceInvocationResult returned by a connected device node.
-    pub fn device_result(&self, invocation_id: &str) -> Option<DeviceInvocationResult> {
+    pub fn device_result(
+        &self,
+        invocation_id: &super::state::DeviceInvocationId,
+    ) -> Option<DeviceInvocationResult> {
         let st = self.state.lock().ok()?;
-        st.device_results.get(invocation_id).cloned()
+        st.device_results.get(invocation_id.as_str()).cloned()
     }
 
     /// Inspect capabilities currently registered for `device_id`, or `None` if unregistered.
     pub fn registered_device_capabilities(
         &self,
-        device_id: &str,
+        device_id: &super::state::DeviceId,
     ) -> Option<Vec<DeviceCapabilityDescriptor>> {
         let st = self.state.lock().ok()?;
-        if !st.registered_devices.contains_key(device_id) {
+        if !st.registered_devices.contains_key(device_id.as_str()) {
             return None;
         }
-        st.device_capabilities.get(device_id).cloned()
+        st.device_capabilities.get(device_id.as_str()).cloned()
     }
 
     pub(super) fn lock_state(&self) -> Result<MutexGuard<'_, BridgeState>, Status> {

@@ -604,26 +604,33 @@ async fn fixture_marker(lines: &mut Lines<BufReader<ChildStdout>>, prefix: &str)
     panic!("server process exited before {prefix}");
 }
 
+fn build_turso_process_command(root: &std::path::Path, phase: &str) -> Command {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--ignored",
+        "--exact",
+        "--nocapture",
+        "turso_app_server_process",
+    ])
+    .env(FIXTURE_ROOT, root)
+    .env(FIXTURE_PHASE, phase)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .kill_on_drop(true);
+    cmd
+}
+
+fn spawn_turso_process(mut cmd: Command) -> (Child, Lines<BufReader<ChildStdout>>) {
+    let mut child = cmd.spawn().unwrap();
+    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    (child, lines)
+}
+
 fn start_turso_process(
     root: &std::path::Path,
     phase: &str,
 ) -> (Child, Lines<BufReader<ChildStdout>>) {
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "--nocapture",
-            "turso_app_server_process",
-        ])
-        .env(FIXTURE_ROOT, root)
-        .env(FIXTURE_PHASE, phase)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    (child, lines)
+    spawn_turso_process(build_turso_process_command(root, phase))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

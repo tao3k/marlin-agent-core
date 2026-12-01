@@ -9,9 +9,12 @@
 mod client;
 mod views;
 
-pub use client::{GrpcCode, GrpcStatus, MarlinSchemeHostClient, parse_bearer_header};
+pub use client::{
+    CedarProbeWaitRequest, GrpcCode, GrpcStatus, MarlinSchemeHostClient, parse_bearer_header,
+};
 pub use views::{
-    CedarProbeResultView, FleetAuditCapsuleView, FleetTaskAction,
-    GovernanceAuthoritySnapshotView, GovernanceFactAction, HostStatusSnapshot,
-    format_facets_sorted, graph_record_to_json, json_escape, workbench_tab_kind_label,
+    CedarProbeResultView, FleetAuditCapsuleView, FleetTaskAction, GovernanceAuthoritySnapshotView,
+    GovernanceFactAction, HostStatusSnapshot, ProjectionRecordKind, RegisterDerivationAction,
+    SchemeWireCommand, format_facets_sorted, graph_record_to_json, json_escape,
+    workbench_tab_kind_label,
 };

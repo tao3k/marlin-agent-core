@@ -172,13 +172,13 @@ pub(super) fn make_prod_turso_executor(
     storage: marlin_agent_storage::TursoAgentStorage,
 ) -> Arc<ProdTursoExecutor> {
     Arc::new(
-        CompositeAtomicEffectExecutor::new(
+        CompositeAtomicEffectExecutor::new(marlin_agent_app_server::CompositeAtomicEffectConfig {
             storage,
-            VmEchoModelGateway,
-            marlin_agent_storage::ProjectId::new("proj-vm-turso").unwrap(),
-            marlin_agent_storage::SessionId::new("vm-turso-pump").unwrap(),
-            marlin_agent_storage::AgentId::new("gerbil-vm-agent").unwrap(),
-        )
+            gateway: VmEchoModelGateway,
+            project_id: marlin_agent_storage::ProjectId::new("proj-vm-turso").unwrap(),
+            session_id: marlin_agent_storage::SessionId::new("vm-turso-pump").unwrap(),
+            agent_id: marlin_agent_storage::AgentId::new("gerbil-vm-agent").unwrap(),
+        })
         .with_sandbox(BoundedTokioSandboxRunner::new(
             Duration::from_secs(5),
             16 * 1024,

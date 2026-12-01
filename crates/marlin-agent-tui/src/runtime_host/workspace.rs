@@ -6,7 +6,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use super::viewport::Transcript;
+use crate::viewport::Transcript;
 use marlin_agent_gitops::{
     GitDiff, GitDiffRequest, GitDiffScope, GitOperations, GitRepositoryPath, GitStatus,
 };

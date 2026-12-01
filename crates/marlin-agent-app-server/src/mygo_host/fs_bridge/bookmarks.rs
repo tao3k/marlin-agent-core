@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::wire::marlin::projection::v1::{GraphRecordView, GraphVisibleSurface};
 
-use super::common::{BOOKMARK_TMP_SEQ, MAX_BOOKMARK_STORE_BYTES, confine_workspace_path};
+use super::confinement::{BOOKMARK_TMP_SEQ, MAX_BOOKMARK_STORE_BYTES, confine_workspace_path};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct BookmarkFileEnvelope {

@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use tonic::{Request, Response, Status};
 
 use crate::wire::marlin::{
-    common::v1::ReceiptRef,
+    primitives::v1::ReceiptRef,
     plugin::v1::{
         DisableWorkflowRequest, DisableWorkflowResponse, EnableWorkflowRequest,
         EnableWorkflowResponse, GetWorkflowEvidenceRequest, GetWorkflowEvidenceResponse,

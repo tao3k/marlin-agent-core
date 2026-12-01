@@ -4,7 +4,7 @@
 
 //! Store transient feedback for the Scheme-selected echo area.
 
-use crate::ui_host::KeySequenceState;
+use super::KeySequenceState;
 use marlin_agent_ui::UiEchoPolicy;
 use std::time::{Duration, Instant};
 
@@ -40,7 +40,7 @@ impl EchoArea {
         self.message = Some((text, now + self.timeout));
     }
 
-    pub(super) fn on_input(&mut self) {
+    pub(crate) fn on_input(&mut self) {
         if self.clear_on_input {
             self.message = None;
             if self

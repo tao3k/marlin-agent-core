@@ -13,4 +13,7 @@ mod state;
 mod workbench_gate;
 
 pub use host::MyGoBridgeHost;
-pub use state::{ClaimedGraphHumanDecision, DispatchedUiCommand, SchemeOverlayProjection};
+pub use state::{
+    ClaimedGraphHumanDecision, DeviceId, DeviceInvocationId, DispatchedUiCommand,
+    OverlayLayoutKind, SchemeOverlayProjection,
+};

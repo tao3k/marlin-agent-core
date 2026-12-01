@@ -2,12 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-//! gRPC `AppServer` service implementation and transport helper boundaries.
+//! gRPC `AppServer` service implementation and transport mapping boundaries.
 
-mod helpers;
+mod mapping;
 mod service;
 
-pub(crate) use helpers::{
+pub(crate) use mapping::{
     MAX_MESSAGES, MAX_REQUEST_BYTES, MAX_TURN_TIME, account_output, check_session_deadline,
     session_until,
 };

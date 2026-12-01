@@ -9,7 +9,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use marlin_agent_app_server::{
     SessionOpen,
     mygo_host::{
-        DeterministicLocalGateway, MAX_RESIDENT_SESSIONS, ResidentSessionTable,
+        DeterministicLocalGateway, HostSessionLookupRequest, MAX_RESIDENT_SESSIONS,
+        ResidentSessionTable,
         config::{
             HostModelConfig, HotSwappableModelGateway, ParsedHelmQuery, RouteEntry,
             WorkspaceHelmSearchBridge,
@@ -30,8 +31,8 @@ use tokio::sync::Mutex;
 mod stability_tests {
     use super::{
         AgentId, Arc, BTreeMap, DeterministicLocalGateway, DispatchedUiCommand, Duration,
-        InMemoryAgentStorage, MAX_RESIDENT_SESSIONS, ModelEndpoint, Mutex, MyGoBridgeHost,
-        ProjectId, ResidentSessionTable, SessionOpen, lookup_host_session,
+        HostSessionLookupRequest, InMemoryAgentStorage, MAX_RESIDENT_SESSIONS, ModelEndpoint,
+        Mutex, MyGoBridgeHost, ProjectId, ResidentSessionTable, SessionOpen, lookup_host_session,
         run_ui_command_router_loop,
     };
 
@@ -105,11 +106,13 @@ mod stability_tests {
                 .expect("session id");
             lookup_host_session(
                 &bindings,
-                storage.clone(),
-                project.clone(),
-                agent.clone(),
-                sid,
-                SessionOpen::Create,
+                HostSessionLookupRequest {
+                    storage: storage.clone(),
+                    project: project.clone(),
+                    agent: agent.clone(),
+                    id: sid,
+                    mode: SessionOpen::Create,
+                },
             )
             .await
             .unwrap_or_else(|err| {
@@ -126,11 +129,13 @@ mod stability_tests {
         let oldest = marlin_agent_storage::SessionId::new("sess-0000").expect("sid");
         let dup_err = lookup_host_session(
             &bindings,
-            storage.clone(),
-            project.clone(),
-            agent.clone(),
-            oldest.clone(),
-            SessionOpen::Create,
+            HostSessionLookupRequest {
+                storage: storage.clone(),
+                project: project.clone(),
+                agent: agent.clone(),
+                id: oldest.clone(),
+                mode: SessionOpen::Create,
+            },
         )
         .await
         .err()
@@ -140,11 +145,13 @@ mod stability_tests {
         // Re-opening evicted session 0 via Existing MUST rehydrate cleanly from durable storage.
         lookup_host_session(
             &bindings,
-            storage.clone(),
-            project.clone(),
-            agent.clone(),
-            oldest,
-            SessionOpen::Existing,
+            HostSessionLookupRequest {
+                storage: storage.clone(),
+                project: project.clone(),
+                agent: agent.clone(),
+                id: oldest,
+                mode: SessionOpen::Existing,
+            },
         )
         .await
         .expect("evicted session 0 must rehydrate from durable storage without lockout");

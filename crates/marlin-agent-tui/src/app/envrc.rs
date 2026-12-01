@@ -11,11 +11,11 @@ use gerbil_scheme::{
 };
 use marlin_agent_runtime::{EnvrcIntent, EnvrcPlan, EnvrcStatus, ProjectEnvrc, TokioAgentRuntime};
 
-use crate::command::EnvrcCommand;
+use super::EnvrcCommand;
 
 use super::{App, MessageEvent, MessageSeverity, MessageSource};
 
-pub(super) async fn project(directory: &Path) -> Option<ProjectEnvrc> {
+pub(crate) async fn project(directory: &Path) -> Option<ProjectEnvrc> {
     let root = marlin_agent_gitops::GitOperations::resolve_repository_root(directory)
         .await
         .ok()?;
@@ -39,7 +39,7 @@ pub(super) async fn project(directory: &Path) -> Option<ProjectEnvrc> {
     Some(ProjectEnvrc::new(root, base))
 }
 
-pub(super) fn apply(
+pub(crate) fn apply(
     app: &mut App,
     tokio: &tokio::runtime::Runtime,
     scheme: &GerbilRuntime,
@@ -73,7 +73,7 @@ pub(super) fn apply(
     }
 }
 
-pub(super) fn submit(
+pub(crate) fn submit(
     runtime: &TokioAgentRuntime,
     scheme: &GerbilRuntime,
     binding: &ProjectEnvrc,
@@ -87,7 +87,7 @@ pub(super) fn submit(
     }
 }
 
-pub(super) fn report_changes(app: &mut App, observed: &mut Option<EnvrcStatus>) -> bool {
+pub(crate) fn report_changes(app: &mut App, observed: &mut Option<EnvrcStatus>) -> bool {
     let status = app.runtime_owner.project_envrc_status();
     if *observed == status {
         return false;

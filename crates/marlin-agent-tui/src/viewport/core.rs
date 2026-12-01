@@ -302,14 +302,16 @@ impl ScrollAnchor {
             && snapshot.entries <= transcript.len()
         {
             let first = snapshot.entries - 1;
-            let mut new_rows = snapshot.layout.rows(&transcript[first], width) + pending_rows;
-            let mut layout = snapshot.layout;
-            let mut last_rows = new_rows - pending_rows;
-            for entry in &transcript[snapshot.entries..] {
-                layout = TailLayout::new(entry, width);
-                last_rows = layout.rows(entry, width);
-                new_rows += last_rows;
-            }
+            let base_rows = snapshot.layout.rows(&transcript[first], width);
+            let (layout, last_rows, added_rows) = transcript[snapshot.entries..].iter().fold(
+                (snapshot.layout, base_rows, base_rows + pending_rows),
+                |(_, _, total), entry| {
+                    let mut next_layout = TailLayout::new(entry, width);
+                    let rows = next_layout.rows(entry, width);
+                    (next_layout, rows, total + rows)
+                },
+            );
+            let new_rows = added_rows;
             let old_rows = snapshot.last_rows + snapshot.pending_rows;
             adjusted = scroll
                 .saturating_add(new_rows.saturating_sub(old_rows))
@@ -854,16 +856,8 @@ fn transcript_viewport_impl(
         fast_tail,
     };
     if !pending || !window.add("Waiting for gateway…", false) {
-        'entries: for (role, content) in transcript.iter().rev() {
-            if window.add("", false) {
-                break;
-            }
-            for line in content.split_terminator('\n').rev() {
-                if window.add(line, false) {
-                    break 'entries;
-                }
-            }
-            if !role.is_empty() && window.add(role, true) {
+        for (role, content) in transcript.iter().rev() {
+            if append_reversed_transcript_entry(&mut window, role, content) {
                 break;
             }
         }
@@ -879,6 +873,24 @@ fn transcript_viewport_impl(
         lines: window.lines,
         scroll_up,
     }
+}
+
+fn append_reversed_transcript_entry(
+    window: &mut ReverseWindow,
+    role: &str,
+    content: &str,
+) -> bool {
+    if window.add("", false) {
+        return true;
+    }
+    if content
+        .split_terminator('\n')
+        .rev()
+        .any(|line| window.add(line, false))
+    {
+        return true;
+    }
+    !role.is_empty() && window.add(role, true)
 }
 
 fn transcript_top(

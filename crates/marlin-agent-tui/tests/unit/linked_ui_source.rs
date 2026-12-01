@@ -126,15 +126,17 @@ fn linked_scheme_workbench_renders_through_the_native_boundary() {
             .draw(|frame| {
                 super::super::ui_elements::render_list(
                     frame,
-                    frame.area(),
-                    list,
-                    &host.view().theme,
-                    super::super::ui_elements::UiListData {
-                        count: 20,
-                        selected: Some(selected),
-                        extent: &|_| super::super::ui_elements::Extent::Cells(0),
-                        facts: &|_| false,
-                        bindings: &[],
+                    super::super::ui_elements::UiListRenderRequest {
+                        area: frame.area(),
+                        template: list,
+                        theme: &host.view().theme,
+                        data: super::super::ui_elements::UiListData {
+                            count: 20,
+                            selected: Some(selected),
+                            extent: &|_| super::super::ui_elements::Extent::Cells(0),
+                            facts: &|_| false,
+                            bindings: &[],
+                        },
                     },
                     &mut state,
                     |index| {

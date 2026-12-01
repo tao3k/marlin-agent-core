@@ -4,7 +4,7 @@
 
 //! Navigation over completed conversation prompts while preserving the draft.
 
-use super::composer::{Composer, MAX_DRAFT_BYTES};
+use crate::composer::{Composer, MAX_DRAFT_BYTES};
 use marlin_agent_protocol::{ModelGatewayMessage, ModelGatewayMessageRole};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -82,51 +82,23 @@ impl HistorySearch {
         let mut bytes = SEARCH_STEP_BYTES;
         let mut messages = SEARCH_STEP_MESSAGES;
         loop {
-            if scan.current.is_none() {
-                if scan.next == 0 {
-                    if let Some(end) = scan.wrap.take() {
-                        scan.next = end;
-                    } else {
-                        return true;
+            let (index, offset) = match select_next_scan_item(&mut scan, history, &mut messages) {
+                ScanItemStep::Ready(index, offset) => (index, offset),
+                ScanItemStep::Exhausted => return true,
+                ScanItemStep::YieldBudget => break,
+            };
+            match scan_history_chunk(&mut scan, index, offset, history, &self.query, &mut bytes) {
+                ChunkStep::Matched(matched_index) => {
+                    self.index = Some(matched_index);
+                    self.preview = Some(from_prompt(&history[matched_index].content));
+                    return true;
+                }
+                ChunkStep::Continue => {
+                    if bytes < 4 {
+                        break;
                     }
                 }
-                if messages == 0 {
-                    break;
-                }
-                messages -= 1;
-                scan.next -= 1;
-                if !eligible(&history[scan.next]) {
-                    continue;
-                }
-                scan.current = Some((scan.next, 0));
-            }
-            let (index, offset) = scan.current.expect("search item selected");
-            let text = &history[index].content;
-            let mut end = offset.saturating_add(bytes).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            if end == offset && offset < text.len() {
-                break;
-            }
-            // Include an overlap so matches spanning adjacent chunks survive.
-            let mut start = offset.saturating_sub(self.query.len().saturating_sub(1));
-            while !text.is_char_boundary(start) {
-                start -= 1;
-            }
-            if text[start..end].contains(&self.query) {
-                self.index = Some(index);
-                self.preview = Some(from_prompt(text));
-                return true;
-            }
-            bytes -= end - offset;
-            if end == text.len() {
-                scan.current = None;
-            } else {
-                scan.current = Some((index, end));
-            }
-            if bytes < 4 {
-                break;
+                ChunkStep::YieldBudget => break,
             }
         }
         self.scan = Some(scan);
@@ -136,6 +108,73 @@ impl HistorySearch {
     pub(crate) fn accept(self) -> Option<Composer> {
         self.preview
     }
+}
+
+enum ScanItemStep {
+    Ready(usize, usize),
+    Exhausted,
+    YieldBudget,
+}
+
+enum ChunkStep {
+    Matched(usize),
+    Continue,
+    YieldBudget,
+}
+
+fn select_next_scan_item(
+    scan: &mut SearchScan,
+    history: &[ModelGatewayMessage],
+    messages: &mut usize,
+) -> ScanItemStep {
+    loop {
+        if let Some((index, offset)) = scan.current {
+            return ScanItemStep::Ready(index, offset);
+        }
+        if scan.next == 0 {
+            let Some(end) = scan.wrap.take() else {
+                return ScanItemStep::Exhausted;
+            };
+            scan.next = end;
+        }
+        if *messages == 0 {
+            return ScanItemStep::YieldBudget;
+        }
+        *messages -= 1;
+        scan.next -= 1;
+        if eligible(&history[scan.next]) {
+            scan.current = Some((scan.next, 0));
+        }
+    }
+}
+
+fn scan_history_chunk(
+    scan: &mut SearchScan,
+    index: usize,
+    offset: usize,
+    history: &[ModelGatewayMessage],
+    query: &str,
+    bytes: &mut usize,
+) -> ChunkStep {
+    let text = &history[index].content;
+    let mut end = offset.saturating_add(*bytes).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == offset && offset < text.len() {
+        return ChunkStep::YieldBudget;
+    }
+    // Include an overlap so matches spanning adjacent chunks survive.
+    let mut start = offset.saturating_sub(query.len().saturating_sub(1));
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    if text[start..end].contains(query) {
+        return ChunkStep::Matched(index);
+    }
+    *bytes -= end - offset;
+    scan.current = (end < text.len()).then_some((index, end));
+    ChunkStep::Continue
 }
 
 #[derive(Default)]

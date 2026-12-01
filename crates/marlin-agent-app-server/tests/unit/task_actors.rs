@@ -191,7 +191,15 @@ async fn turso_wal_storage_persists_and_restores_task_actor_control_plane_with_e
         .unwrap();
 
     let saved_hash = plane
-        .save_to_agent_storage(&storage, &project_id, &pointer_key, &agent_id, &event_id)
+        .save_to_agent_storage(
+            &storage,
+            marlin_agent_app_server::TaskActorStorageSaveRequest {
+                project_id: &project_id,
+                pointer_key: &pointer_key,
+                agent_id: &agent_id,
+                event_id: &event_id,
+            },
+        )
         .await
         .expect("save snapshot to Turso WAL");
     assert!(saved_hash.as_str().starts_with("sha256:"));

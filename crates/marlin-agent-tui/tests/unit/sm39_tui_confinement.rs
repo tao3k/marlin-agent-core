@@ -7,7 +7,7 @@
 use std::fs;
 use std::time::Duration;
 
-use crate::config::Config;
+use crate::runtime_host::config::Config;
 
 #[test]
 fn sm39_tui_config_refuses_symlink_oversize_bad_timeout_and_ambient_credential_env() {

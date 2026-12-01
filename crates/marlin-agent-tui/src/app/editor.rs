@@ -8,13 +8,13 @@ use super::App;
 use marlin_agent_ui::{UiEditorAction, UiKeyMode};
 
 impl App {
-    pub(super) fn enter_insert_mode(&mut self, after: bool) {
+    pub(crate) fn enter_insert_mode(&mut self, after: bool) {
         self.composer.enter_insert(after);
         self.key_mode = UiKeyMode::Insert;
         self.editor_keyboard_active = true;
     }
 
-    pub(super) fn edit(&mut self, action: UiEditorAction, width: u16, accepts_text: bool) {
+    pub(crate) fn edit(&mut self, action: UiEditorAction, width: u16, accepts_text: bool) {
         if action == UiEditorAction::HistorySearch {
             self.start_history_search();
             return;

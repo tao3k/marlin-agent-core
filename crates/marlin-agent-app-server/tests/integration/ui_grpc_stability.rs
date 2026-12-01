@@ -341,11 +341,14 @@ async fn sm28_adv_l4_estop_blocks_approval_gate_and_device_channel() {
 /// while legitimate registered leases update their bound device cleanly.
 #[tokio::test]
 async fn sm28_adv_l4_forged_device_lease_update_cannot_evict_registered_devices() {
-    use marlin_agent_app_server::wire::marlin::{
-        common::v1::TargetKind,
-        device::v1::{
-            DeviceCapabilityDescriptor, DeviceCapabilityUpdate, OpenDeviceChannelRequest,
-            RegisterDeviceNodeRequest, open_device_channel_request,
+    use marlin_agent_app_server::{
+        ui_grpc::DeviceId,
+        wire::marlin::{
+            device::v1::{
+                DeviceCapabilityDescriptor, DeviceCapabilityUpdate, OpenDeviceChannelRequest,
+                RegisterDeviceNodeRequest, open_device_channel_request,
+            },
+            primitives::v1::TargetKind,
         },
     };
 
@@ -387,7 +390,7 @@ async fn sm28_adv_l4_forged_device_lease_update_cannot_evict_registered_devices(
     assert!(!reg.lease_id.is_empty());
     assert_eq!(
         host_inspect
-            .registered_device_capabilities("dev-victim-sm28")
+            .registered_device_capabilities(&DeviceId::new("dev-victim-sm28"))
             .unwrap()
             .len(),
         1
@@ -418,13 +421,13 @@ async fn sm28_adv_l4_forged_device_lease_update_cannot_evict_registered_devices(
 
     // Victim device MUST still be registered and untouched!
     let still_caps = host_inspect
-        .registered_device_capabilities("dev-victim-sm28")
+        .registered_device_capabilities(&DeviceId::new("dev-victim-sm28"))
         .expect("ADV-L4 SM28 FORGED-LEASE EVICTION DoS: victim device was evicted!");
     assert_eq!(still_caps.len(), 1);
     assert_eq!(still_caps[0].capability_id, "device.notify");
     assert!(
         host_inspect
-            .registered_device_capabilities("forged-lease-0")
+            .registered_device_capabilities(&DeviceId::new("forged-lease-0"))
             .is_none()
     );
 
@@ -457,7 +460,7 @@ async fn sm28_adv_l4_forged_device_lease_update_cannot_evict_registered_devices(
         item.expect("valid bound lease update must succeed");
     }
     let updated_caps = host_inspect
-        .registered_device_capabilities("dev-victim-sm28")
+        .registered_device_capabilities(&DeviceId::new("dev-victim-sm28"))
         .expect("victim device remains registered");
     assert_eq!(updated_caps.len(), 2);
 

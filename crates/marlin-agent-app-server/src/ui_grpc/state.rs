@@ -18,7 +18,7 @@ use tokio_stream::Stream;
 use tonic::{Status, metadata::MetadataMap};
 
 use crate::wire::marlin::{
-    common::v1::{DenialCode, ReceiptRef, TargetKind, TypedDenial},
+    primitives::v1::{DenialCode, ReceiptRef, TargetKind, TypedDenial},
     device::v1::{DeviceCapabilityDescriptor, DeviceInvocationResult},
     gate::v1::{GateDecisionReceipt, PendingGate},
     plugin::v1::PanelRuntimeKind,
@@ -34,13 +34,109 @@ use crate::wire::marlin::{
 pub(super) type AuthorizeFn = dyn Fn(&MetadataMap) -> Result<(), Status> + Send + Sync;
 pub(super) type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
 
+/// Typed semantic identifier for a connected MyGo device node.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DeviceId(String);
+
+impl DeviceId {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DeviceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for DeviceId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for DeviceId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// Typed semantic identifier for a host-dispatched `device.*` invocation.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DeviceInvocationId(String);
+
+impl DeviceInvocationId {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DeviceInvocationId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for DeviceInvocationId {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for DeviceInvocationId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// Typed layout kind projected from a `scheme/ui-mygo` Target Profile Overlay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OverlayLayoutKind(String);
+
+impl OverlayLayoutKind {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for OverlayLayoutKind {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for OverlayLayoutKind {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for OverlayLayoutKind {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
 /// Typed Rust projection of one `scheme/ui-mygo` Target Profile Overlay.
 /// Mirrors the native Scheme vector emitted by `project-profile-overlay`.
 #[derive(Clone, Debug)]
 pub struct SchemeOverlayProjection {
     pub target_kind: TargetKind,
     pub profile_name: String,
-    pub layout_kind: String,
+    pub layout_kind: OverlayLayoutKind,
     pub allowed_runtimes: Vec<PanelRuntimeKind>,
     pub device_protocols: Vec<String>,
     pub slots: Vec<SlotDeclaration>,
@@ -380,7 +476,7 @@ pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
         SchemeOverlayProjection {
             target_kind: TargetKind::DesktopMacos,
             profile_name: "desktop-dev".to_owned(),
-            layout_kind: "desktop-split".to_owned(),
+            layout_kind: OverlayLayoutKind::new("desktop-split"),
             allowed_runtimes: desktop_runtimes.clone(),
             device_protocols: desktop_protocols.clone(),
             slots: base_slots.clone(),
@@ -388,7 +484,7 @@ pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
         SchemeOverlayProjection {
             target_kind: TargetKind::DesktopLinux,
             profile_name: "desktop-dev".to_owned(),
-            layout_kind: "desktop-split".to_owned(),
+            layout_kind: OverlayLayoutKind::new("desktop-split"),
             allowed_runtimes: desktop_runtimes.clone(),
             device_protocols: desktop_protocols.clone(),
             slots: base_slots.clone(),
@@ -396,7 +492,7 @@ pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
         SchemeOverlayProjection {
             target_kind: TargetKind::DesktopWindows,
             profile_name: "desktop-dev".to_owned(),
-            layout_kind: "desktop-split".to_owned(),
+            layout_kind: OverlayLayoutKind::new("desktop-split"),
             allowed_runtimes: desktop_runtimes,
             device_protocols: desktop_protocols,
             slots: base_slots.clone(),
@@ -404,7 +500,7 @@ pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
         SchemeOverlayProjection {
             target_kind: TargetKind::MobileIos,
             profile_name: "ios-personal".to_owned(),
-            layout_kind: "mobile-stack".to_owned(),
+            layout_kind: OverlayLayoutKind::new("mobile-stack"),
             allowed_runtimes: vec![PanelRuntimeKind::Declarative],
             device_protocols: vec![
                 "device.ios.photos".to_owned(),
@@ -418,7 +514,7 @@ pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
         SchemeOverlayProjection {
             target_kind: TargetKind::MobileAndroid,
             profile_name: "android-personal".to_owned(),
-            layout_kind: "mobile-stack".to_owned(),
+            layout_kind: OverlayLayoutKind::new("mobile-stack"),
             allowed_runtimes: vec![PanelRuntimeKind::Declarative],
             device_protocols: vec![
                 "device.android.content-resolver".to_owned(),
@@ -430,7 +526,7 @@ pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
         SchemeOverlayProjection {
             target_kind: TargetKind::RemoteHeadless,
             profile_name: "remote-headless".to_owned(),
-            layout_kind: "desktop-split".to_owned(),
+            layout_kind: OverlayLayoutKind::new("desktop-split"),
             allowed_runtimes: vec![PanelRuntimeKind::Declarative],
             device_protocols: Vec::new(),
             slots: base_slots,

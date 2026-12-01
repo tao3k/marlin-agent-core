@@ -14,12 +14,44 @@ use crate::{
     },
 };
 
+/// Typed projection record kind emitted by `ProjectionQueryService`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectionRecordKind(String);
+
+impl ProjectionRecordKind {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ProjectionRecordKind {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for ProjectionRecordKind {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for ProjectionRecordKind {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
 /// Typed read-only view of a Scheme `FleetAuditCapsule` projected over
 /// `ProjectionQueryService::query_project_graph`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FleetAuditCapsuleView {
     pub record_id: String,
-    pub kind: String,
+    pub kind: ProjectionRecordKind,
     pub summary: String,
     pub active_actor_count: usize,
     pub archived_actor_count: usize,
@@ -51,7 +83,7 @@ impl FleetAuditCapsuleView {
         };
         Ok(Self {
             record_id: rec.record_id.clone(),
-            kind: rec.kind.clone(),
+            kind: ProjectionRecordKind::new(rec.kind.clone()),
             summary: rec.summary.clone(),
             active_actor_count: parse_usize("active_actor_count")?,
             archived_actor_count: parse_usize("archived_actor_count")?,
@@ -74,7 +106,7 @@ impl FleetAuditCapsuleView {
         format!(
             "{{\"record_id\":{},\"kind\":{},\"summary\":{},\"active_actor_count\":{},\"archived_actor_count\":{},\"peek_count\":{},\"total_active_defeaters\":{},\"total_human_inbox_items\":{},\"disclosure_level\":{},\"favored_path_collapsed\":{},\"authenticates_evidence\":{},\"authorizes_effect\":{}}}",
             json_escape(&self.record_id),
-            json_escape(&self.kind),
+            json_escape(self.kind.as_str()),
             json_escape(&self.summary),
             self.active_actor_count,
             self.archived_actor_count,
@@ -421,6 +453,28 @@ impl HostStatusSnapshot {
     }
 }
 
+/// Named wire command projected for `MarlinSchemeHostClient::dispatch_scheme_command`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemeWireCommand {
+    pub action_sym: &'static str,
+    pub arg: Option<String>,
+}
+
+impl SchemeWireCommand {
+    pub const fn new(action_sym: &'static str, arg: Option<String>) -> Self {
+        Self { action_sym, arg }
+    }
+}
+
+/// Named payload for [`GovernanceFactAction::RegisterDerivation`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegisterDerivationAction {
+    pub derivation_id: String,
+    pub policy_id: String,
+    pub subject_premises: Vec<String>,
+    pub parent_derivations: Vec<String>,
+}
+
 /// Typed incremental runtime fact-graph mutations accepted by `marlin-scheme-host` /
 /// `marlin-scheme-host-aot` (`scheme:governance-*` declarative commands).
 ///
@@ -457,12 +511,7 @@ pub enum GovernanceFactAction {
     Retract {
         subject: String,
     },
-    RegisterDerivation {
-        derivation_id: String,
-        policy_id: String,
-        subject_premises: Vec<String>,
-        parent_derivations: Vec<String>,
-    },
+    RegisterDerivation(RegisterDerivationAction),
     CheckCedar {
         actor: String,
         action: String,
@@ -472,10 +521,10 @@ pub enum GovernanceFactAction {
 }
 
 impl GovernanceFactAction {
-    /// Projects this typed action into the `(action_sym, arg)` wire pair expected by
+    /// Projects this typed action into the [`SchemeWireCommand`] expected by
     /// `MarlinSchemeHostClient::dispatch_scheme_command`.
-    pub fn to_wire_command(&self) -> (&'static str, Option<String>) {
-        match self {
+    pub fn to_wire_command(&self) -> SchemeWireCommand {
+        let (action_sym, arg) = match self {
             Self::EvalClean => ("governance-eval-clean", None),
             Self::EvalIncident => ("governance-eval-incident", None),
             Self::Delegate { parent, child } => {
@@ -501,12 +550,12 @@ impl GovernanceFactAction {
             ),
             Self::Declassify { entry } => ("governance-declassify", Some(entry.clone())),
             Self::Retract { subject } => ("governance-retract", Some(subject.clone())),
-            Self::RegisterDerivation {
+            Self::RegisterDerivation(RegisterDerivationAction {
                 derivation_id,
                 policy_id,
                 subject_premises,
                 parent_derivations,
-            } => {
+            }) => {
                 let premises = subject_premises.join(",");
                 let parents = if parent_derivations.is_empty() {
                     "none".to_owned()
@@ -527,7 +576,8 @@ impl GovernanceFactAction {
                 "governance-check-cedar",
                 Some(format!("{actor} {action} {resource} {step_up_fresh}")),
             ),
-        }
+        };
+        SchemeWireCommand::new(action_sym, arg)
     }
 }
 
@@ -564,16 +614,16 @@ pub enum FleetTaskAction {
 }
 
 impl FleetTaskAction {
-    /// Projects this typed fleet task command into the `(action_sym, arg)` wire pair expected
+    /// Projects this typed fleet task command into the [`SchemeWireCommand`] expected
     /// by `MarlinSchemeHostClient::dispatch_scheme_command`.
-    pub fn to_wire_command(&self) -> (&'static str, Option<String>) {
+    pub fn to_wire_command(&self) -> SchemeWireCommand {
         let trim_opt = |opt: &Option<String>| {
             opt.as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        match self {
+        let (action_sym, arg) = match self {
             Self::Drill { level: 0 } => ("task-drill-l0", None),
             Self::Drill { level: 1 } => ("task-drill-l1", None),
             Self::Drill { level: 2 } => ("task-drill-l2", None),
@@ -589,7 +639,8 @@ impl FleetTaskAction {
             Self::Reopen { actor_id } => ("task-reopen", trim_opt(actor_id)),
             Self::FleetStep => ("task-fleet-step", None),
             Self::SandboxVerify => ("task-sandbox-verify", None),
-        }
+        };
+        SchemeWireCommand::new(action_sym, arg)
     }
 }
 

@@ -4,7 +4,8 @@
 
 use criterion::{BenchmarkId, Criterion};
 use marlin_agent_tui::ui_elements::{
-    Extent, UiRenderInputs, UiSlotRenderer, render_input, render_with_slots,
+    Extent, UiInputRenderRequest, UiRenderInputs, UiSlotRenderRequest, UiSlotRenderer,
+    UiTreeRenderRequest, render_input, render_with_slots,
 };
 use marlin_agent_ui::{
     UiBackground, UiComponentId, UiElement, UiInputAdornment, UiTemplateSpan, UiTemplateValue,
@@ -52,9 +53,16 @@ pub(super) fn mapping(c: &mut Criterion) {
             b.iter(|| {
                 terminal
                     .draw(|frame| {
-                        render_input(frame, frame.area(), &input, &inputs, true, |_, _| {
-                            Some((vec!["draft".into(), "next".into()], (4, 1)))
-                        });
+                        render_input(
+                            frame,
+                            UiInputRenderRequest {
+                                area: frame.area(),
+                                element: &input,
+                                inputs: &inputs,
+                                show_cursor: true,
+                            },
+                            |_, _| Some((vec!["draft".into(), "next".into()], (4, 1))),
+                        );
                     })
                     .unwrap();
             });
@@ -93,25 +101,23 @@ pub(super) fn plain(c: &mut Criterion, theme: &UiTheme) {
         b.iter(|| {
             input_terminal
                 .draw(|frame| {
-                    render_input(frame, frame.area(), &input, &input_values, true, |_, _| {
-                        Some((vec![black_box("command").to_owned()], (7, 0)))
-                    });
+                    render_input(
+                        frame,
+                        UiInputRenderRequest {
+                            area: frame.area(),
+                            element: &input,
+                            inputs: &input_values,
+                            show_cursor: true,
+                        },
+                        |_, _| Some((vec![black_box("command").to_owned()], (7, 0))),
+                    );
                 })
                 .unwrap();
         })
     });
     struct Editor;
     impl UiSlotRenderer for Editor {
-        fn render(
-            &mut self,
-            _: &mut ratatui::Frame<'_>,
-            _: ratatui::layout::Rect,
-            _: &marlin_agent_ui::UiSlotSource,
-            _: Option<&UiElement>,
-            _: &UiRenderInputs<'_>,
-            _: usize,
-        ) {
-        }
+        fn render(&mut self, _: &mut ratatui::Frame<'_>, _: UiSlotRenderRequest<'_>) {}
         fn input(
             &mut self,
             frame: &mut ratatui::Frame<'_>,
@@ -119,9 +125,16 @@ pub(super) fn plain(c: &mut Criterion, theme: &UiTheme) {
             element: &UiElement,
             inputs: &UiRenderInputs<'_>,
         ) {
-            render_input(frame, area, element, inputs, true, |_, _| {
-                Some((vec![black_box("command").to_owned()], (7, 0)))
-            });
+            render_input(
+                frame,
+                UiInputRenderRequest {
+                    area,
+                    element,
+                    inputs,
+                    show_cursor: true,
+                },
+                |_, _| Some((vec![black_box("command").to_owned()], (7, 0))),
+            );
         }
     }
     let input_tree = UiElement::Rows(vec![UiElement::Sized {
@@ -134,10 +147,12 @@ pub(super) fn plain(c: &mut Criterion, theme: &UiTheme) {
                 .draw(|frame| {
                     render_with_slots(
                         frame,
-                        frame.area(),
-                        &input_tree,
+                        UiTreeRenderRequest {
+                            area: frame.area(),
+                            element: &input_tree,
+                            inputs: &input_values,
+                        },
                         &mut Vec::new(),
-                        &input_values,
                         &mut Editor,
                     )
                 })

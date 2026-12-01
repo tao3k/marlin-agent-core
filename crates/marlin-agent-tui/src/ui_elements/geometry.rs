@@ -3,13 +3,26 @@
 
 //! Generic layout, extent resolution and hit testing.
 
-use super::core::resolve_choice;
 use marlin_agent_ui::{UiComponentId, UiElement, UiScrollTarget, UiSize};
 use ratatui::{
     layout::Rect,
     widgets::{Block, Borders},
 };
 use std::cell::RefCell;
+
+/// Resolve Scheme's ordered conditional presentation against host-supplied facts.
+pub fn resolve_choice<'a>(
+    mut element: &'a UiElement,
+    facts: &dyn Fn(&UiComponentId) -> bool,
+) -> &'a UiElement {
+    while let UiElement::Choice { cases, fallback } = element {
+        element = cases
+            .iter()
+            .find_map(|(fact, view)| facts(fact).then_some(view))
+            .unwrap_or(fallback);
+    }
+    element
+}
 
 /// Compute the same title and body rectangles for painting and hit testing.
 pub(super) fn panel_areas(area: Rect, bordered: bool, titled: bool) -> (Rect, Rect) {
@@ -394,6 +407,15 @@ pub(super) fn layout_scrolled_children<'tree>(
 
 /// Map a declarative region tree to terminal rectangles without painting it.
 ///
+/// Inputs for laying out hit regions in a declarative UI tree.
+#[derive(Clone, Copy)]
+pub struct UiLayoutRequest<'a> {
+    pub element: &'a UiElement,
+    pub area: Rect,
+    pub extent: &'a dyn Fn(&UiComponentId) -> Extent,
+    pub facts: &'a dyn Fn(&UiComponentId) -> bool,
+}
+
 /// `regions` is appended in traversal order; callers clear it for each layout.
 pub fn layout_regions(
     element: &UiElement,
@@ -401,30 +423,37 @@ pub fn layout_regions(
     extent: &dyn Fn(&UiComponentId) -> Extent,
     regions: &mut Vec<HitRegion>,
 ) {
-    layout_regions_with_facts(element, area, extent, regions, &|_| false);
+    layout_regions_with_facts(
+        UiLayoutRequest {
+            element,
+            area,
+            extent,
+            facts: &|_| false,
+        },
+        regions,
+    );
 }
 
 /// Lay out the selected branches using the same facts as painting.
-pub fn layout_regions_with_facts(
-    element: &UiElement,
-    area: Rect,
-    extent: &dyn Fn(&UiComponentId) -> Extent,
-    regions: &mut Vec<HitRegion>,
-    facts: &dyn Fn(&UiComponentId) -> bool,
-) {
-    layout_regions_with_scroll(element, area, extent, regions, facts, &|_| 0);
+pub fn layout_regions_with_facts(request: UiLayoutRequest<'_>, regions: &mut Vec<HitRegion>) {
+    layout_regions_with_scroll(request, regions, &|_| 0);
 }
 
 /// Lay out the same scrolled tree as painting, retaining visible hit regions.
 pub fn layout_regions_with_scroll(
-    element: &UiElement,
-    area: Rect,
-    extent: &dyn Fn(&UiComponentId) -> Extent,
+    request: UiLayoutRequest<'_>,
     regions: &mut Vec<HitRegion>,
-    facts: &dyn Fn(&UiComponentId) -> bool,
     offset: &dyn Fn(&UiComponentId) -> usize,
 ) {
-    layout_regions_inner(element, area, extent, regions, facts, offset, 0);
+    layout_regions_inner(
+        request.element,
+        request.area,
+        request.extent,
+        regions,
+        request.facts,
+        offset,
+        0,
+    );
 }
 
 fn layout_regions_inner(

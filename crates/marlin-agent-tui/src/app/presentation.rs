@@ -207,14 +207,14 @@ impl App {
         self.echo_area.set_message(summary, Instant::now());
     }
 
-    pub(super) fn echo_key_sequence(
+    pub(crate) fn echo_key_sequence(
         &mut self,
-        (keys, state): (&[String], crate::ui_host::KeySequenceState),
+        (keys, state): (&[String], super::KeySequenceState),
     ) {
         self.echo_area.set_keys(keys, state, Instant::now());
     }
 
-    pub(super) fn set_key_hint(
+    pub(crate) fn set_key_hint(
         &mut self,
         prefix: Option<(marlin_agent_ui::UiElement, Duration)>,
         transient: Option<&marlin_agent_ui::UiElement>,
@@ -236,13 +236,13 @@ impl App {
         };
     }
 
-    pub(super) fn minibuffer_drawn(&mut self, now: Instant) {
+    pub(crate) fn minibuffer_drawn(&mut self, now: Instant) {
         if let Some(hint) = &mut self.pending_key_hint {
             hint.show_at.get_or_insert(now + hint.delay);
         }
     }
 
-    pub(super) fn update_minibuffer(&mut self, now: Instant) -> bool {
+    pub(crate) fn update_minibuffer(&mut self, now: Instant) -> bool {
         let echo_expired = self.echo_area.expire(now);
         let hint_ready = self
             .pending_key_hint
@@ -338,7 +338,7 @@ pub(crate) fn append_safe_text(output: &mut String, text: &str) {
     output.push_str(&text[start..]);
 }
 
-pub(super) fn publish_error(
+pub(crate) fn publish_error(
     app: &mut App,
     source: MessageSource,
     summary: &str,

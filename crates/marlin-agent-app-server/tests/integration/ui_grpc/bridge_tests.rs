@@ -16,7 +16,7 @@ use marlin_agent_app_server::{
     },
     wire::marlin::{
         app::v1::{GetCapabilitiesRequest, app_server_client::AppServerClient},
-        common::v1::{DenialCode, TargetKind},
+        primitives::v1::{DenialCode, TargetKind},
         device::v1::{
             IngestCaptureRequest, RegisterDeviceNodeRequest,
             device_bridge_service_client::DeviceBridgeServiceClient,
@@ -326,7 +326,7 @@ async fn real_app_server_cohosts_with_mygo_bridge_and_validates_scheme_overlays(
     let bad_ios = SchemeOverlayProjection {
         target_kind: TargetKind::MobileIos,
         profile_name: "ios-bad".to_owned(),
-        layout_kind: "mobile-stack".to_owned(),
+        layout_kind: marlin_agent_app_server::ui_grpc::OverlayLayoutKind::new("mobile-stack"),
         allowed_runtimes: vec![PanelRuntimeKind::WebviewUntrusted],
         device_protocols: Vec::new(),
         slots: vec![SlotDeclaration {
@@ -341,7 +341,7 @@ async fn real_app_server_cohosts_with_mygo_bridge_and_validates_scheme_overlays(
     let bad_legacy_ns = SchemeOverlayProjection {
         target_kind: TargetKind::DesktopMacos,
         profile_name: "legacy-bad".to_owned(),
-        layout_kind: "desktop-split".to_owned(),
+        layout_kind: marlin_agent_app_server::ui_grpc::OverlayLayoutKind::new("desktop-split"),
         allowed_runtimes: vec![PanelRuntimeKind::Declarative],
         device_protocols: Vec::new(),
         slots: vec![SlotDeclaration {
@@ -468,11 +468,13 @@ async fn mygo_bridge_cohosted_grpc_graph_human_gate_and_turso_atomic_pump_surviv
         .expect("enter blocker detour");
 
     let atomic1 = Arc::new(CompositeAtomicEffectExecutor::new(
-        storage1.clone(),
-        EchoGateway,
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_app_server::CompositeAtomicEffectConfig {
+            storage: storage1.clone(),
+            gateway: EchoGateway,
+            project_id: project.clone(),
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+        },
     ));
     let bridge1 = MyGoBridgeHost::new(ReleaseTrust::new(BTreeMap::new()), |meta| {
         match meta.get("authorization") {
@@ -717,11 +719,13 @@ async fn mygo_bridge_cohosted_grpc_graph_human_gate_and_turso_atomic_pump_surviv
     })
     .with_task_actors(task_actors2)
     .with_atomic_executor(Arc::new(CompositeAtomicEffectExecutor::new(
-        storage2,
-        EchoGateway,
-        project,
-        session,
-        agent,
+        marlin_agent_app_server::CompositeAtomicEffectConfig {
+            storage: storage2,
+            gateway: EchoGateway,
+            project_id: project,
+            session_id: session,
+            agent_id: agent,
+        },
     )));
 
     let rcpts2 = bridge2

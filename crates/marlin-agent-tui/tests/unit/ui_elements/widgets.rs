@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-use crate::ui_elements::{Extent, UiRenderInputs, render_template};
+use crate::ui_elements::{
+    Extent, UiContentRenderRequest, UiInputRenderRequest, UiListRenderRequest, UiRenderInputs,
+    UiTreeRenderRequest, render_template,
+};
 use marlin_agent_ui::{
     UiComponentId, UiElement, UiSpan, UiTemplateSpan, UiTemplateValue, UiTheme, UiTone,
 };
@@ -59,7 +62,15 @@ fn generic_bar_respects_priority_alignment_and_unicode_tail() {
     let mut hits = Vec::new();
     terminal
         .draw(|frame| {
-            crate::ui_elements::render_with_facts(frame, frame.area(), &tree, &mut hits, &inputs)
+            crate::ui_elements::render_with_facts(
+                frame,
+                UiTreeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    inputs: &inputs,
+                },
+                &mut hits,
+            )
         })
         .unwrap();
     let row: String = (0..10)
@@ -89,15 +100,18 @@ fn native_content_renderer_keeps_text_beyond_scheme_projection_limit() {
         bindings: &[],
     };
     let mut terminal = Terminal::new(TestBackend::new(260, 1)).unwrap();
+    let items = [marlin_agent_ui::UiContent::Text(text)];
     terminal
         .draw(|frame| {
             crate::ui_elements::render_content(
                 frame,
-                frame.area(),
-                &[marlin_agent_ui::UiContent::Text(text)],
-                &template,
-                &inputs,
-                0,
+                UiContentRenderRequest {
+                    area: frame.area(),
+                    content: &items,
+                    field_template: &template,
+                    inputs: &inputs,
+                    scroll: 0,
+                },
             );
         })
         .unwrap();
@@ -138,10 +152,12 @@ fn prompt_clips_at_graphemes_and_positions_cursor() {
         .draw(|frame| {
             crate::ui_elements::render_with_facts(
                 frame,
-                frame.area(),
-                &tree,
+                UiTreeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    inputs: &inputs,
+                },
                 &mut Vec::new(),
-                &inputs,
             )
         })
         .unwrap();
@@ -173,19 +189,22 @@ fn list_renders_selected_scheme_template_and_keeps_selection_visible() {
     let mut terminal = Terminal::new(TestBackend::new(12, 2)).unwrap();
     let generated = std::cell::Cell::new(0);
     let mut state = crate::ui_elements::UiListState::default();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             crate::ui_elements::render_list(
                 frame,
-                frame.area(),
-                &template,
-                &UiTheme::default(),
-                crate::ui_elements::UiListData {
-                    count: 4,
-                    selected: Some(3),
-                    extent: &|_| Extent::Cells(0),
-                    facts: &|_| false,
-                    bindings: &[],
+                UiListRenderRequest {
+                    area: frame.area(),
+                    template: &template,
+                    theme: &theme,
+                    data: crate::ui_elements::UiListData {
+                        count: 4,
+                        selected: Some(3),
+                        extent: &|_| Extent::Cells(0),
+                        facts: &|_| false,
+                        bindings: &[],
+                    },
                 },
                 &mut state,
                 |_| {
@@ -228,19 +247,22 @@ fn list_mapper_inherits_frame_scope_and_shadows_row_bindings() {
     };
     let mut terminal = Terminal::new(TestBackend::new(8, 1)).unwrap();
     let mut state = crate::ui_elements::UiListState::default();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             crate::ui_elements::render_list(
                 frame,
-                frame.area(),
-                &tree,
-                &UiTheme::default(),
-                crate::ui_elements::UiListData {
-                    count: 1,
-                    selected: None,
-                    extent: &|_| Extent::Cells(0),
-                    facts: &|fact| fact.as_str() == "active",
-                    bindings: &[("name", "parent"), ("suffix", "!")],
+                UiListRenderRequest {
+                    area: frame.area(),
+                    template: &tree,
+                    theme: &theme,
+                    data: crate::ui_elements::UiListData {
+                        count: 1,
+                        selected: None,
+                        extent: &|_| Extent::Cells(0),
+                        facts: &|fact| fact.as_str() == "active",
+                        bindings: &[("name", "parent"), ("suffix", "!")],
+                    },
                 },
                 &mut state,
                 |_| {
@@ -269,19 +291,22 @@ fn list_hit_uses_painted_row_identity_and_excludes_unrendered_rows() {
     let mut state = crate::ui_elements::UiListState::default();
     let mut terminal = Terminal::new(TestBackend::new(8, 2)).unwrap();
     state.begin_frame();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             crate::ui_elements::render_list(
                 frame,
-                frame.area(),
-                &template,
-                &UiTheme::default(),
-                crate::ui_elements::UiListData {
-                    count: 5,
-                    selected: Some(3),
-                    extent: &|_| Extent::Cells(0),
-                    facts: &|_| false,
-                    bindings: &[],
+                UiListRenderRequest {
+                    area: frame.area(),
+                    template: &template,
+                    theme: &theme,
+                    data: crate::ui_elements::UiListData {
+                        count: 5,
+                        selected: Some(3),
+                        extent: &|_| Extent::Cells(0),
+                        facts: &|_| false,
+                        bindings: &[],
+                    },
                 },
                 &mut state,
                 |index| {
@@ -302,15 +327,17 @@ fn list_hit_uses_painted_row_identity_and_excludes_unrendered_rows() {
         .draw(|frame| {
             crate::ui_elements::render_list(
                 frame,
-                Rect::default(),
-                &template,
-                &UiTheme::default(),
-                crate::ui_elements::UiListData {
-                    count: 5,
-                    selected: None,
-                    extent: &|_| Extent::Cells(0),
-                    facts: &|_| false,
-                    bindings: &[],
+                UiListRenderRequest {
+                    area: Rect::default(),
+                    template: &template,
+                    theme: &theme,
+                    data: crate::ui_elements::UiListData {
+                        count: 5,
+                        selected: None,
+                        extent: &|_| Extent::Cells(0),
+                        facts: &|_| false,
+                        bindings: &[],
+                    },
                 },
                 &mut state,
                 |_| None,
@@ -336,21 +363,24 @@ fn declared_list_offsets_are_independent_between_identities() {
     let right = list("right");
     let mut state = crate::ui_elements::UiListState::default();
     let mut terminal = Terminal::new(TestBackend::new(8, 2)).unwrap();
+    let theme = UiTheme::default();
     for (tree, expected) in [(&left, 1), (&left, 2), (&right, 1), (&left, 3)] {
         let mut visited = Vec::new();
         terminal
             .draw(|frame| {
                 crate::ui_elements::render_list(
                     frame,
-                    frame.area(),
-                    tree,
-                    &UiTheme::default(),
-                    crate::ui_elements::UiListData {
-                        count: 10,
-                        selected: None,
-                        extent: &|_| Extent::Cells(0),
-                        facts: &|_| false,
-                        bindings: &[],
+                    UiListRenderRequest {
+                        area: frame.area(),
+                        template: tree,
+                        theme: &theme,
+                        data: crate::ui_elements::UiListData {
+                            count: 10,
+                            selected: None,
+                            extent: &|_| Extent::Cells(0),
+                            facts: &|_| false,
+                            bindings: &[],
+                        },
                     },
                     &mut state,
                     |index| {
@@ -370,15 +400,17 @@ fn declared_list_offsets_are_independent_between_identities() {
         .draw(|frame| {
             crate::ui_elements::render_list(
                 frame,
-                Rect::default(),
-                &left,
-                &UiTheme::default(),
-                crate::ui_elements::UiListData {
-                    count: 10,
-                    selected: None,
-                    extent: &|_| Extent::Cells(0),
-                    facts: &|_| false,
-                    bindings: &[],
+                UiListRenderRequest {
+                    area: Rect::default(),
+                    template: &left,
+                    theme: &theme,
+                    data: crate::ui_elements::UiListData {
+                        count: 10,
+                        selected: None,
+                        extent: &|_| Extent::Cells(0),
+                        facts: &|_| false,
+                        bindings: &[],
+                    },
                 },
                 &mut state,
                 |_| {
@@ -395,15 +427,17 @@ fn declared_list_offsets_are_independent_between_identities() {
         .draw(|frame| {
             crate::ui_elements::render_list(
                 frame,
-                frame.area(),
-                &left,
-                &UiTheme::default(),
-                crate::ui_elements::UiListData {
-                    count: 10,
-                    selected: None,
-                    extent: &|_| Extent::Cells(0),
-                    facts: &|_| false,
-                    bindings: &[],
+                UiListRenderRequest {
+                    area: frame.area(),
+                    template: &left,
+                    theme: &theme,
+                    data: crate::ui_elements::UiListData {
+                        count: 10,
+                        selected: None,
+                        extent: &|_| Extent::Cells(0),
+                        facts: &|_| false,
+                        bindings: &[],
+                    },
                 },
                 &mut state,
                 |index| {
@@ -518,10 +552,12 @@ fn panel_maps_declared_tones_and_sanitizes_host_content() {
         .draw(|frame| {
             crate::ui_elements::render_with_slots(
                 frame,
-                frame.area(),
-                &panel,
+                UiTreeRenderRequest {
+                    area: frame.area(),
+                    element: &panel,
+                    inputs: &inputs,
+                },
                 &mut Vec::new(),
-                &inputs,
                 &mut slot,
             )
         })
@@ -642,10 +678,12 @@ fn input_component_uses_selected_presentation_and_literal_bindings() {
         .draw(|frame| {
             crate::ui_elements::render_input(
                 frame,
-                frame.area(),
-                &input,
-                &inputs,
-                true,
+                UiInputRenderRequest {
+                    area: frame.area(),
+                    element: &input,
+                    inputs: &inputs,
+                    show_cursor: true,
+                },
                 |width, height| {
                     measured = Some((width, height));
                     Some((vec!["help".into()], (4, 0)))
@@ -661,10 +699,12 @@ fn input_component_uses_selected_presentation_and_literal_bindings() {
         .draw(|frame| {
             crate::ui_elements::render_input(
                 frame,
-                frame.area(),
-                &input,
-                &inputs,
-                true,
+                UiInputRenderRequest {
+                    area: frame.area(),
+                    element: &input,
+                    inputs: &inputs,
+                    show_cursor: true,
+                },
                 |width, _| {
                     assert_eq!(width, 9);
                     Some((vec!["help".into()], (4, 0)))
@@ -714,10 +754,12 @@ fn input_adornment_reserves_width_and_follows_the_cursor_row() {
         .draw(|frame| {
             crate::ui_elements::render_input(
                 frame,
-                frame.area(),
-                &input,
-                &inputs,
-                true,
+                UiInputRenderRequest {
+                    area: frame.area(),
+                    element: &input,
+                    inputs: &inputs,
+                    show_cursor: true,
+                },
                 |width, _| {
                     assert_eq!(width, insets.text_width(30, true));
                     assert_eq!(width, 20);
@@ -775,10 +817,19 @@ proptest::proptest! {
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         let mut editable_width = 0;
         terminal.draw(|frame| {
-            crate::ui_elements::render_input(frame, frame.area(), &input, &inputs, true, |width, _| {
-                editable_width = width;
-                Some((vec!["x".repeat(usize::from(width))], (0, 0)))
-            });
+            crate::ui_elements::render_input(
+                frame,
+                UiInputRenderRequest {
+                    area: frame.area(),
+                    element: &input,
+                    inputs: &inputs,
+                    show_cursor: true,
+                },
+                |width, _| {
+                    editable_width = width;
+                    Some((vec!["x".repeat(usize::from(width))], (0, 0)))
+                },
+            );
         }).unwrap();
         let measured = crate::ui_elements::input_insets(&input, inputs.facts).unwrap();
         proptest::prop_assert_eq!(editable_width, measured.text_width(width, false));
@@ -832,10 +883,12 @@ fn input_column_width_can_use_available_width_fact() {
             .draw(|frame| {
                 crate::ui_elements::render_input(
                     frame,
-                    frame.area(),
-                    &input,
-                    &inputs,
-                    false,
+                    UiInputRenderRequest {
+                        area: frame.area(),
+                        element: &input,
+                        inputs: &inputs,
+                        show_cursor: false,
+                    },
                     |available, _| {
                         assert_eq!(available, expected);
                         None::<crate::ui_elements::UiInputValue>

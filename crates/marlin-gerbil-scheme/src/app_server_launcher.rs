@@ -182,10 +182,12 @@ pub fn run_dynamic_app_server() -> Result<(), AppServerLaunchError> {
                 marlin_agent_app_server::TokioAgentRuntime::build_multi_thread_tokio_runtime(None)
                     .map_err(|e| format!("tokio runtime: {e}"))?;
             let res = rt
-                .block_on(marlin_agent_app_server::mygo_host::run_cli_with_host_ready(
-                    None,
-                    Some(ready_tx),
-                ))
+                .block_on(
+                    marlin_agent_app_server::mygo_host::run_mygo_host_with_ready_hook(
+                        None,
+                        Some(ready_tx),
+                    ),
+                )
                 .map_err(|e| e.to_string());
             if res.is_ok() {
                 std::process::exit(0);
