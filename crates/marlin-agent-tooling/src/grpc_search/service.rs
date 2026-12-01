@@ -37,6 +37,7 @@ use super::kontinuum_bridge::{
 };
 use super::consult_pipeline::AsyncFrontierConsultPipeline;
 use super::frontier_adapter::EpochCompactionGovernor;
+use super::grounding_gate::VerbatimEvidenceGrounder;
 use super::peer_coordinator::{BridgeDriftMetrics, PeerSessionCoordinator};
 use super::structural_drift::{WorkspaceDriftReconcileReport, WorkspaceStructuralSnapshot};
 use super::proto::search_gateway_server::SearchGateway;
@@ -246,6 +247,14 @@ impl SearchGatewayService {
         &self,
     ) -> Result<EpochCompactionGovernor, KontinuumBridgeError> {
         Ok(EpochCompactionGovernor::new(self.peer_coordinator()?))
+    }
+
+    /// Returns a deterministic [`VerbatimEvidenceGrounder`] that verifies local
+    /// synthesis outputs against immutable source spans and forces raw-evidence
+    /// pull-through on any missing critical fact or recall deficit.
+    #[must_use]
+    pub fn grounding_verifier(&self) -> VerbatimEvidenceGrounder {
+        VerbatimEvidenceGrounder::new()
     }
 
     /// Snapshots automated structural-drift reconciliation telemetry counters.

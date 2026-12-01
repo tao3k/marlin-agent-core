@@ -16,6 +16,9 @@ mod kontinuum_consult_pipeline;
 #[path = "unit/kontinuum_frontier_governor.rs"]
 mod kontinuum_frontier_governor;
 #[cfg(feature = "grpc")]
+#[path = "unit/kontinuum_grounding_gate.rs"]
+mod kontinuum_grounding_gate;
+#[cfg(feature = "grpc")]
 #[path = "unit/kontinuum_peer_coordinator.rs"]
 mod kontinuum_peer_coordinator;
 #[path = "unit/l0_search.rs"]

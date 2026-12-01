@@ -18,7 +18,8 @@ use tokio::task::JoinHandle;
 use super::kontinuum_bridge::{
     ClaimKind, ConsultationAction, ConsultationCapability, ConsultationRouteRequest,
     DistilledFrontierPacket, FrontierWritebackResponse, KontinuumBridgeError,
-    KontinuumGraphKvHttpClient, TtlEnqueueRequest, WritebackTier,
+    KontinuumGraphKvHttpClient, TtlCoalescerStatsResponse, TtlEnqueueRequest, TtlKeepaliveAction,
+    TtlKeepaliveRequest, TtlKeepaliveResponse, WritebackTier,
 };
 use super::peer_coordinator::{FindingId, PeerAdvisoryWritebackRequest, PeerSessionCoordinator};
 use super::proto::EvidenceFrontier;
@@ -53,6 +54,8 @@ pub struct ConsultPipelineMetrics {
     pub ttl_enqueued_wait: u64,
     pub ttl_flushed_warm: u64,
     pub ttl_flushed_cold: u64,
+    pub ttl_keepalive_pings_sent: u64,
+    pub ttl_keepalive_noops: u64,
     pub async_consults_dispatched: u64,
     pub writebacks_admitted: u64,
     pub writebacks_stale_rejected: u64,
@@ -232,6 +235,34 @@ impl AsyncFrontierConsultPipeline {
             KontinuumBridgeError::Protocol("consult pipeline metrics mutex poisoned".to_owned())
         })?;
         Ok(guard.clone())
+    }
+
+    /// Evaluates Kontinuum's cost-gated Scenario A TTL keepalive policy
+    /// (`POST /v1/graph-kv/consult`, `action: "ttl_keepalive"`) and updates
+    /// pipeline telemetry counters.
+    pub async fn evaluate_ttl_keepalive(
+        &self,
+        req: &TtlKeepaliveRequest,
+    ) -> Result<TtlKeepaliveResponse, KontinuumBridgeError> {
+        let resp = self.client.ttl_keepalive(req).await?;
+        let mut m = self.metrics.lock().map_err(|_| {
+            KontinuumBridgeError::Protocol("consult pipeline metrics mutex poisoned".to_owned())
+        })?;
+        match resp.action {
+            TtlKeepaliveAction::SendKeepalive => {
+                m.ttl_keepalive_pings_sent = m.ttl_keepalive_pings_sent.saturating_add(1);
+            }
+            TtlKeepaliveAction::Noop => {
+                m.ttl_keepalive_noops = m.ttl_keepalive_noops.saturating_add(1);
+            }
+        }
+        Ok(resp)
+    }
+
+    /// Reads Kontinuum's live Scenario A TTL coalescer counters
+    /// (`POST /v1/graph-kv/consult`, `action: "ttl_stats"`).
+    pub async fn ttl_stats(&self) -> Result<TtlCoalescerStatsResponse, KontinuumBridgeError> {
+        self.client.ttl_stats().await
     }
 
     /// Evaluates Kontinuum's dual-trigger router (`action: "route"`), runs

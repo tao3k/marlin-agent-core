@@ -9,6 +9,7 @@ mod client;
 pub mod consult_pipeline;
 mod frontier;
 pub mod frontier_adapter;
+pub mod grounding_gate;
 mod index_handle;
 pub mod kontinuum_bridge;
 pub mod peer_coordinator;
@@ -33,6 +34,12 @@ pub use frontier_adapter::{
     EpochCompactionGovernor, FrontierUsageTelemetry, GovernorMetrics, OraclePromotionRequest,
     OracleVerdict, render_distilled_packet_prompt,
 };
+pub use grounding_gate::{
+    Arm2ComparisonInput, Arm2ComparisonMetrics, CampaignDisposition, CampaignEnvelopePolicy,
+    CampaignEvaluationResult, ExecutionRouteDecision, FactCheckSpec, GroundingReport,
+    GroundingVerdict, LocalModelTrustScope, RawEvidenceSpan, TaskDifficultyClass,
+    VerbatimEvidenceGrounder, evaluate_campaign_disposition, select_difficulty_route,
+};
 pub use index_handle::SearchGatewayIndexHandle;
 pub use kontinuum_bridge::{
     ClaimKind, ConsultationAction, ConsultationCapability, ConsultationRouteRequest,
@@ -43,7 +50,8 @@ pub use kontinuum_bridge::{
     KontinuumBridgeError, KontinuumGraphKvHttpClient, KontinuumLoopbackEndpoint,
     LiveSessionFactBindingRequest, LiveSessionFactBindingResponse, PeerTaskClaimRequest,
     PeerTaskClaimResponse, ReconcileInvalidationsRequest, ReconcileReclaimResponse,
-    SharedFeedbackConflict, SharedFeedbackEntry, SharedFeedbackResponse, TtlEnqueueRequest,
+    SharedFeedbackConflict, SharedFeedbackEntry, SharedFeedbackResponse, TtlCoalescerStatsResponse,
+    TtlEnqueueRequest, TtlKeepaliveAction, TtlKeepaliveRequest, TtlKeepaliveResponse,
     TtlWindowDecision, WritebackTier,
 };
 pub use peer_coordinator::{

@@ -430,6 +430,46 @@ pub struct SharedFeedbackResponse {
     pub conflicts: Vec<SharedFeedbackConflict>,
 }
 
+/// Fail-closed caller-supplied pricing and arrival request for
+/// `POST /v1/graph-kv/consult` (`action: "ttl_keepalive"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TtlKeepaliveRequest {
+    pub now_ms: u64,
+    pub expected_calls: u32,
+    pub c_ping: u32,
+    pub c_warm: u32,
+    pub c_cold: u32,
+}
+
+/// Strict parsed action returned by `POST /v1/graph-kv/consult` (`action: "ttl_keepalive"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TtlKeepaliveAction {
+    SendKeepalive,
+    Noop,
+}
+
+/// Strict typed response for `POST /v1/graph-kv/consult` (`action: "ttl_keepalive"`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TtlKeepaliveResponse {
+    pub action: TtlKeepaliveAction,
+    pub keepalive_pings: u64,
+    pub cache_expires_at: u64,
+}
+
+/// Strict typed response for `POST /v1/graph-kv/consult` (`action: "ttl_stats"`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TtlCoalescerStatsResponse {
+    pub ttl_ms: u64,
+    pub batch_target: u32,
+    pub max_wait_ms: u64,
+    pub pending_count: usize,
+    pub cold_writes: u64,
+    pub warm_hits: u64,
+    pub keepalive_pings: u64,
+    pub cache_expires_at: u64,
+}
+
 /// Request payload for `POST /v1/graph-kv/reconcile` (`action: "bind_live_session"`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveSessionFactBindingRequest<'a> {
@@ -494,6 +534,21 @@ struct WireTtlEnqueueRequest<'a> {
     payload: &'a str,
     now_ms: u64,
     urgent: bool,
+}
+
+#[derive(Serialize)]
+struct WireTtlKeepaliveRequest {
+    action: &'static str,
+    now_ms: u64,
+    expected_calls: u32,
+    c_ping: u32,
+    c_warm: u32,
+    c_cold: u32,
+}
+
+#[derive(Serialize)]
+struct WireActionOnlyRequest {
+    action: &'static str,
 }
 
 #[derive(Serialize)]
@@ -616,6 +671,36 @@ impl KontinuumGraphKvHttpClient {
             payload: req.payload,
             now_ms: req.now_ms,
             urgent: req.urgent,
+        };
+        self.post_typed("/v1/graph-kv/consult", &wire).await
+    }
+
+    /// `POST /v1/graph-kv/consult` (`action: "ttl_keepalive"`): cost-gated TTL keepalive ping.
+    /// Fails closed if `c_cold == 0` so callers must supply explicit provider pricing.
+    pub async fn ttl_keepalive(
+        &self,
+        req: &TtlKeepaliveRequest,
+    ) -> Result<TtlKeepaliveResponse, KontinuumBridgeError> {
+        if req.c_cold == 0 {
+            return Err(KontinuumBridgeError::Protocol(
+                "ttl_keepalive requires positive caller-supplied c_cold".to_owned(),
+            ));
+        }
+        let wire = WireTtlKeepaliveRequest {
+            action: "ttl_keepalive",
+            now_ms: req.now_ms,
+            expected_calls: req.expected_calls,
+            c_ping: req.c_ping,
+            c_warm: req.c_warm,
+            c_cold: req.c_cold,
+        };
+        self.post_typed("/v1/graph-kv/consult", &wire).await
+    }
+
+    /// `POST /v1/graph-kv/consult` (`action: "ttl_stats"`): inspect Scenario A coalescer counters.
+    pub async fn ttl_stats(&self) -> Result<TtlCoalescerStatsResponse, KontinuumBridgeError> {
+        let wire = WireActionOnlyRequest {
+            action: "ttl_stats",
         };
         self.post_typed("/v1/graph-kv/consult", &wire).await
     }
