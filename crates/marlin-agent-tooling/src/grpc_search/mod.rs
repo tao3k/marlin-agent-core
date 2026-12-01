@@ -6,6 +6,7 @@
 //! razor-thin `ToolRuntime` client replacing ad hoc cross-layer search glue.
 
 mod client;
+pub mod consult_pipeline;
 mod frontier;
 mod index_handle;
 pub mod kontinuum_bridge;
@@ -17,6 +18,11 @@ pub mod structural_drift;
 pub use client::{
     GrpcSearchToolHandler, LoopbackSearchGrpcServer, declaration_from_tool_schema_entry,
     tool_schema_entries_from_declarations,
+};
+pub use consult_pipeline::{
+    AsyncConsultDispatchRequest, AsyncFrontierConsultPipeline, ConsultDispatchOutcome,
+    ConsultPipelineMetrics, FrontierConsultReply, FrontierConsultSettled,
+    PendingFrontierConsultHandle, TtlWindowActionKind,
 };
 pub use index_handle::SearchGatewayIndexHandle;
 pub use kontinuum_bridge::{

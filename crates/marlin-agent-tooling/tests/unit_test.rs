@@ -10,6 +10,9 @@ mod grpc_search_concurrency;
 #[path = "unit/kontinuum_bridge.rs"]
 mod kontinuum_bridge;
 #[cfg(feature = "grpc")]
+#[path = "unit/kontinuum_consult_pipeline.rs"]
+mod kontinuum_consult_pipeline;
+#[cfg(feature = "grpc")]
 #[path = "unit/kontinuum_peer_coordinator.rs"]
 mod kontinuum_peer_coordinator;
 #[path = "unit/l0_search.rs"]

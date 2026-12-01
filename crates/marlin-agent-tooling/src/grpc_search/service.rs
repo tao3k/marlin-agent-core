@@ -35,6 +35,7 @@ use super::kontinuum_bridge::{
     KontinuumBridgeError, KontinuumGraphKvHttpClient, ReconcileInvalidationsRequest,
     ReconcileReclaimResponse,
 };
+use super::consult_pipeline::AsyncFrontierConsultPipeline;
 use super::peer_coordinator::{BridgeDriftMetrics, PeerSessionCoordinator};
 use super::structural_drift::{WorkspaceDriftReconcileReport, WorkspaceStructuralSnapshot};
 use super::proto::search_gateway_server::SearchGateway;
@@ -224,6 +225,17 @@ impl SearchGatewayService {
             )
         })?;
         Ok(PeerSessionCoordinator::new(client.clone()))
+    }
+
+    /// Returns a typed [`AsyncFrontierConsultPipeline`] bound to this service's Kontinuum bridge.
+    /// Fails closed if no bridge is configured.
+    pub fn consult_pipeline(&self) -> Result<AsyncFrontierConsultPipeline, KontinuumBridgeError> {
+        let client = self.kontinuum_bridge.as_ref().ok_or_else(|| {
+            KontinuumBridgeError::Protocol(
+                "Kontinuum bridge is not configured on SearchGatewayService".to_owned(),
+            )
+        })?;
+        Ok(AsyncFrontierConsultPipeline::new(client.clone()))
     }
 
     /// Snapshots automated structural-drift reconciliation telemetry counters.
