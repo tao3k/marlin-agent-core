@@ -137,6 +137,20 @@ pub struct PeerTaskCommitResponse {
     pub committed: bool,
 }
 
+/// Strict typed response for `POST /v1/graph-kv/epoch` (`action: "optimal_period"`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct OptimalEpochPeriodResponse {
+    pub optimal_period: u32,
+}
+
+/// Strict typed response for `POST /v1/graph-kv/epoch` (`action: "compact"`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct EpochCompactResponse {
+    pub epoch: u64,
+    pub frozen_l0_l1_hash: String,
+    pub compactions: u64,
+}
+
 #[derive(Serialize)]
 struct WireEpochIngestRequest<'a> {
     action: &'static str,
@@ -151,6 +165,20 @@ struct WirePeerTaskCommitRequest<'a> {
     task_id: &'a str,
     peer_id: &'a str,
     held_epoch: u64,
+}
+
+#[derive(Serialize)]
+struct WireOptimalEpochPeriodRequest {
+    action: &'static str,
+    peers: u32,
+    backbone_tokens: u32,
+    delta_scope_tokens: u32,
+}
+
+#[derive(Serialize)]
+struct WireEpochCompactRequest<'a> {
+    action: &'static str,
+    backbone: &'a str,
 }
 
 /// Multi-peer coordinator bridging Marlin gRPC peers to Kontinuum's shared
@@ -255,5 +283,52 @@ impl PeerSessionCoordinator {
     /// Reads shared M1 + M2 Frontier advisories inherited by all peer sessions.
     pub async fn read_shared_advisories(&self) -> Result<SharedFeedbackResponse, KontinuumBridgeError> {
         self.client.read_shared_feedback().await
+    }
+
+    /// Queries Kontinuum's Lean-verified discrete global optimal epoch compaction
+    /// period `R*` (`POST /v1/graph-kv/epoch`, `action: "optimal_period"`).
+    pub async fn optimal_epoch_period(
+        &self,
+        peers: u32,
+        backbone_tokens: u32,
+        delta_scope_tokens: u32,
+    ) -> Result<OptimalEpochPeriodResponse, KontinuumBridgeError> {
+        if peers == 0 || backbone_tokens == 0 {
+            return Err(KontinuumBridgeError::Protocol(
+                "optimal_epoch_period requires positive peers and backbone_tokens".to_owned(),
+            ));
+        }
+        let wire = WireOptimalEpochPeriodRequest {
+            action: "optimal_period",
+            peers,
+            backbone_tokens,
+            delta_scope_tokens,
+        };
+        let resp: OptimalEpochPeriodResponse =
+            self.client.post_typed("/v1/graph-kv/epoch", &wire).await?;
+        if resp.optimal_period == 0 {
+            return Err(KontinuumBridgeError::Protocol(
+                "Kontinuum optimal_period must be positive".to_owned(),
+            ));
+        }
+        Ok(resp)
+    }
+
+    /// Compacts the shared Org-mode frozen L0/L1 backbone and advances the
+    /// authoritative epoch counter (`POST /v1/graph-kv/epoch`, `action: "compact"`).
+    pub async fn compact_epoch_backbone(
+        &self,
+        backbone: &str,
+    ) -> Result<EpochCompactResponse, KontinuumBridgeError> {
+        if backbone.trim().is_empty() {
+            return Err(KontinuumBridgeError::Protocol(
+                "compact_epoch_backbone requires non-empty backbone".to_owned(),
+            ));
+        }
+        let wire = WireEpochCompactRequest {
+            action: "compact",
+            backbone,
+        };
+        self.client.post_typed("/v1/graph-kv/epoch", &wire).await
     }
 }

@@ -36,6 +36,7 @@ use super::kontinuum_bridge::{
     ReconcileReclaimResponse,
 };
 use super::consult_pipeline::AsyncFrontierConsultPipeline;
+use super::frontier_adapter::EpochCompactionGovernor;
 use super::peer_coordinator::{BridgeDriftMetrics, PeerSessionCoordinator};
 use super::structural_drift::{WorkspaceDriftReconcileReport, WorkspaceStructuralSnapshot};
 use super::proto::search_gateway_server::SearchGateway;
@@ -236,6 +237,15 @@ impl SearchGatewayService {
             )
         })?;
         Ok(AsyncFrontierConsultPipeline::new(client.clone()))
+    }
+
+    /// Returns a typed [`EpochCompactionGovernor`] enforcing sound `M2 -> M1`
+    /// oracle promotion and dynamic `R*` epoch compaction on Kontinuum.
+    /// Fails closed if no bridge is configured.
+    pub fn epoch_compaction_governor(
+        &self,
+    ) -> Result<EpochCompactionGovernor, KontinuumBridgeError> {
+        Ok(EpochCompactionGovernor::new(self.peer_coordinator()?))
     }
 
     /// Snapshots automated structural-drift reconciliation telemetry counters.

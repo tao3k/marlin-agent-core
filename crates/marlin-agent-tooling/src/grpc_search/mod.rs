@@ -8,6 +8,7 @@
 mod client;
 pub mod consult_pipeline;
 mod frontier;
+pub mod frontier_adapter;
 mod index_handle;
 pub mod kontinuum_bridge;
 pub mod peer_coordinator;
@@ -24,6 +25,14 @@ pub use consult_pipeline::{
     ConsultPipelineMetrics, FrontierConsultReply, FrontierConsultSettled,
     PendingFrontierConsultHandle, TtlWindowActionKind,
 };
+pub use frontier_adapter::{
+    AnthropicFrontierConfig, AnthropicFrontierConsultClient, CompactionOutcome,
+    DEFAULT_FRONTIER_MAX_TOKENS, DEFAULT_FRONTIER_PROVIDER, DEFAULT_FRONTIER_TIMEOUT,
+    ENV_ANTHROPIC_API_KEY, ENV_ANTHROPIC_AUTH_TOKEN, ENV_ANTHROPIC_BASE_URL, ENV_ANTHROPIC_MODEL,
+    ENV_MARLIN_FRONTIER_MAX_TOKENS, ENV_MARLIN_FRONTIER_PROVIDER, ENV_MARLIN_FRONTIER_TIMEOUT_MS,
+    EpochCompactionGovernor, FrontierUsageTelemetry, GovernorMetrics, OraclePromotionRequest,
+    OracleVerdict, render_distilled_packet_prompt,
+};
 pub use index_handle::SearchGatewayIndexHandle;
 pub use kontinuum_bridge::{
     ClaimKind, ConsultationAction, ConsultationCapability, ConsultationRouteRequest,
@@ -38,8 +47,9 @@ pub use kontinuum_bridge::{
     TtlWindowDecision, WritebackTier,
 };
 pub use peer_coordinator::{
-    BridgeDriftMetrics, EpochIngestRequest, EpochIngestResponse, FindingId, LiveSessionId,
-    PeerAdvisoryWritebackRequest, PeerId, PeerSessionCoordinator, PeerTaskCommitResponse, TaskId,
+    BridgeDriftMetrics, EpochCompactResponse, EpochIngestRequest, EpochIngestResponse, FindingId,
+    LiveSessionId, OptimalEpochPeriodResponse, PeerAdvisoryWritebackRequest, PeerId,
+    PeerSessionCoordinator, PeerTaskCommitResponse, TaskId,
 };
 pub use structural_drift::{
     WorkspaceDriftReconcileReport, WorkspaceStructuralDrift, WorkspaceStructuralSnapshot,
