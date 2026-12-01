@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use marlin_agent_harness::live_weaver::aitia_grpc::{
-    AitiaMagitReviewSnapshot, ManagedAitiaSidecarServer, aitia_review_readonly_governance_policy,
+    AitiaMagitReviewSnapshot, ManagedAitiaSidecarServer,
+    aitia_dual_component_hunting_readonly_governance_policy,
+    aitia_review_readonly_governance_policy, run_live_adaptive_formal_hunting,
     run_live_aitia_review_eval,
 };
 use marlin_agent_harness::live_weaver::{
@@ -287,12 +289,32 @@ fn offline_marlin_aitia_grpc_cedar_cas_and_bitemporal_contract() {
         Some(false)
     );
 
+    let auth_gate_qnt = "\
+// @quint-extends oauth-token-lifecycle
+// @countermodel step=buggyStep invariant=safety max-steps=6
+module AuthGateOverlay {
+  var tokenNonBlank: bool
+  var authorized: bool
+
+  val safety: bool = authorized implies tokenNonBlank
+
+  action init = all { tokenNonBlank' = false, authorized' = false }
+  action acceptValid = all { tokenNonBlank' = true, authorized' = true }
+  action unwrapDefaultBug = all { tokenNonBlank' = false, authorized' = true }
+  action buggyStep = any { acceptValid, unwrapDefaultBug }
+
+  run safePathTest = init.then(acceptValid).expect(safety)
+  run mr05CountermodelTest = init.then(unwrapDefaultBug).expect(not(safety))
+}
+";
+    assert!(qnt_template.contains("@quint-extends") && qnt_template.contains("@countermodel"));
+
     let turn2_qnt = client
         .step_review(&json!({
             "repo": repo_str,
             "planSexp": plan_sexp,
             "quintOverlayName": "AuthGateOverlay.qnt",
-            "quintOverlaySource": qnt_template,
+            "quintOverlaySource": auth_gate_qnt,
             "vaultDir": vault_str,
         }))
         .expect("Turn 2c valid Quint MR05 overlay");
@@ -328,17 +350,38 @@ fn offline_marlin_aitia_grpc_cedar_cas_and_bitemporal_contract() {
         Some(false)
     );
 
-    //   (b) real MR05 Lean 4 overlay from Turn 1's own leanOverlayTemplate MUST pass Lean 4 kernel
+    //   (b) real project-tailored MR05 Lean 4 overlay MUST pass Lean 4 kernel
     //       AND archive into external_vault AND project cleanly into AitiaMagitReviewSnapshot!
     let lean_template = turn1["leanOverlayTemplate"]
         .as_str()
         .expect("Turn 1 must emit leanOverlayTemplate");
+    assert!(lean_template.contains("@lean-extends") && lean_template.contains("@countermodel"));
+    let auth_gate_lean = "\
+-- @lean-extends ControlPlaneAuthAndGovernanceConfinement
+-- @countermodel
+namespace AuthGateOverlay
+
+def failClosedInv (tokenNonBlank authorized : Bool) : Prop :=
+  authorized = true -> tokenNonBlank = true
+
+theorem safePathPreservesInv : failClosedInv true true := by
+  intro _; rfl
+
+theorem mr05CountermodelUnsafeFallback : Not (failClosedInv false true) := by
+  intro h
+  exact Bool.false_ne_true (h rfl)
+
+#print axioms safePathPreservesInv
+#print axioms mr05CountermodelUnsafeFallback
+
+end AuthGateOverlay
+";
     let turn2_lean = client
         .step_review(&json!({
             "repo": repo_str,
             "planSexp": plan_sexp,
             "leanOverlayName": "AuthGateOverlay.lean",
-            "leanOverlaySource": lean_template,
+            "leanOverlaySource": auth_gate_lean,
             "vaultDir": vault_str,
         }))
         .expect("Turn 2e valid Lean 4 MR05 overlay");
@@ -629,5 +672,436 @@ async fn live_weaver_aitia_review_tool_calling_eval() {
         report.final_answer.contains("auth_gate.rs")
             || report.final_answer.contains("unwrap_or_default"),
         "final answer must report the real finding in src/auth_gate.rs"
+    );
+}
+
+#[test]
+fn offline_dual_component_asp_and_de_yuanxu_monitoring_contract() {
+    let aitia_bin = ManagedAitiaSidecarServer::resolve_aitia_binary()
+        .expect("aitia binary must be installed at ~/.local/bin/aitia or AITIA_BIN");
+
+    // 1. Dual-component Cedar policy permits BOTH read-only gRPC components
+    //    (`workspace_search` + `aitia_review_step`) and forbids all writes/shell.
+    let gate = CompiledHarnessGovernanceGate::compile(
+        aitia_dual_component_hunting_readonly_governance_policy(),
+    )
+    .expect("compile dual-component Cedar gate");
+
+    let allow_search =
+        gate.evaluate_tool_call("dual-offline", "c-1", "workspace_search", Some("search"));
+    assert!(allow_search.permitted && !allow_search.is_write);
+    assert_eq!(allow_search.cedar_decision, "Allow");
+
+    let allow_review =
+        gate.evaluate_tool_call("dual-offline", "c-2", "aitia_review_step", Some("review"));
+    assert!(allow_review.permitted && !allow_review.is_write);
+    assert_eq!(allow_review.cedar_decision, "Allow");
+
+    let deny_bash = gate.evaluate_tool_call("dual-offline", "c-3", "bash", Some("shell"));
+    assert!(!deny_bash.permitted && deny_bash.is_write);
+    assert_eq!(deny_bash.cedar_decision, "Forbid");
+
+    let deny_write = gate.evaluate_tool_call("dual-offline", "c-4", "write_file", Some("write"));
+    assert!(!deny_write.permitted && deny_write.is_write);
+
+    // 2. Real Git repo carrying native Yuanxu `init.ss` enabling `backpressure-tokio-rayon`.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("yuanxu-de-repo");
+    fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(&repo, &["config", "user.name", "Marlin Eval"]);
+    run_git(&repo, &["config", "user.email", "eval@marlin.local"]);
+    fs::write(
+        repo.join("init.ss"),
+        "(import :tao3k/yuanxu/module-system/selection/init-syntax)\n\
+         (yuanxu! :load-modules \"./library\" mode: explicit mount: Library\n\
+           :profiles (assurance.bounded-proof bound.standard)\n\
+           (backpressure-tokio-rayon))\n",
+    )
+    .expect("write native yuanxu init.ss");
+    fs::write(repo.join("src/queue.rs"), "pub fn start() {}\n").expect("write base queue.rs");
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat(queue): baseline"]);
+
+    // Introduce an unbounded channel in unstaged diff.
+    fs::write(
+        repo.join("src/queue.rs"),
+        "pub fn start() {\n\
+         \x20   let (_tx, _rx) = tokio::sync::mpsc::unbounded_channel::<u64>();\n\
+         }\n",
+    )
+    .expect("write unbounded queue.rs");
+
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, "marlin-dual-comp-bearer-123456")
+        .expect("spawn aitia serve-marlin-grpc");
+    let client = server.client();
+
+    let enabled_resp = client
+        .step_review(&json!({
+            "repo": repo.to_string_lossy(),
+            "baseRef": "HEAD",
+        }))
+        .expect("StepReview with backpressure-tokio-rayon enabled");
+    assert_eq!(enabled_resp["actionAuthorized"], json!(false));
+    assert_eq!(
+        enabled_resp["deMonitoringProjection"]["owner"],
+        json!("deterministic-engineering")
+    );
+    assert_eq!(
+        enabled_resp["deMonitoringProjection"]["activationMode"],
+        json!("yuanxu-explicit")
+    );
+    let snap_enabled = AitiaMagitReviewSnapshot::from_review_response(&enabled_resp)
+        .expect("project enabled Magit snapshot");
+    assert_eq!(
+        snap_enabled.de_activation_mode.as_deref(),
+        Some("yuanxu-explicit")
+    );
+    assert!(
+        snap_enabled
+            .de_enabled_modules
+            .contains(&"backpressure-tokio-rayon".to_owned()),
+        "expected DE enabled module backpressure-tokio-rayon, got {:?}",
+        snap_enabled.de_enabled_modules
+    );
+    assert!(
+        snap_enabled
+            .de_required_asp_lenses
+            .contains(&"unbounded-channel".to_owned()),
+        "expected DE required ASP lens unbounded-channel, got {:?}",
+        snap_enabled.de_required_asp_lenses
+    );
+    assert!(
+        !snap_enabled.findings.is_empty(),
+        "enabling backpressure-tokio-rayon in init.ss MUST trigger de-backpressure-tokio-rayon findings"
+    );
+    assert!(!snap_enabled.action_authorized);
+
+    // 3. Switch `init.ss` to enable ONLY `defense-profiles` (NOT `backpressure-tokio-rayon`):
+    //    the feature-specific backpressure pack MUST NOT fire ("开启什么就监测什么").
+    fs::write(
+        repo.join("init.ss"),
+        "(import :tao3k/yuanxu/module-system/selection/init-syntax)\n\
+         (yuanxu! :load-modules \"./library\" mode: explicit mount: Library\n\
+           (defense-profiles))\n",
+    )
+    .expect("rewrite init.ss to defense-profiles only");
+
+    let disabled_resp = client
+        .step_review(&json!({
+            "repo": repo.to_string_lossy(),
+            "baseRef": "HEAD",
+        }))
+        .expect("StepReview with backpressure-tokio-rayon omitted");
+    let snap_disabled = AitiaMagitReviewSnapshot::from_review_response(&disabled_resp)
+        .expect("project disabled Magit snapshot");
+    assert_eq!(
+        snap_disabled.de_enabled_modules,
+        vec!["defense-profiles".to_owned()]
+    );
+    assert!(
+        snap_disabled.findings.is_empty(),
+        "omitting backpressure-tokio-rayon from init.ss MUST NOT fire backpressure findings: {:?}",
+        snap_disabled.findings
+    );
+    assert!(!snap_disabled.action_authorized);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_weaver_adaptive_dual_component_formal_hunting_eval() {
+    if env::var("MARLIN_LIVE_EVAL_RUN").as_deref() != Ok("1") {
+        // Offline CI executes the deterministic dual-component contract test above;
+        // set `MARLIN_LIVE_EVAL_RUN=1` with a configured TOML + credential_env to run live API hunting.
+        return;
+    }
+    let root = repo_root();
+    let config_path = env::var_os("MARLIN_LIVE_EVAL_CONFIG")
+        .or_else(|| env::var_os("MARLIN_WEAVER_CONFIG"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("crates/marlin-agent-tui/example.toml"));
+    let model_alias = env::var("MARLIN_LIVE_EVAL_MODEL")
+        .or_else(|_| env::var("MARLIN_WEAVER_MODEL_ALIAS"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "default".to_owned());
+    let budget = LiveEvalBudget::from_env();
+    let toml_cfg = LiveWeaverTomlConfig::load(&config_path)
+        .unwrap_or_else(|e| panic!("failed to load TOML config {}: {e}", config_path.display()));
+    let route = toml_cfg
+        .resolve_route(&model_alias, budget.max_stream_bytes)
+        .unwrap_or_else(|e| panic!("failed to resolve TOML model alias `{model_alias}`: {e}"));
+
+    let aitia_bin = ManagedAitiaSidecarServer::resolve_aitia_binary()
+        .expect("aitia binary must be installed at ~/.local/bin/aitia or AITIA_BIN");
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, "marlin-live-hunting-bearer-778899")
+        .expect("spawn aitia serve-marlin-grpc");
+    let bridge = HarnessSchemeBridge::from_workspace(&root).expect("locate Marlin scheme/");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("adaptive-hunting-arena");
+    let vault = tmp.path().join("external-vault");
+    fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    fs::create_dir_all(&vault).expect("mkdir vault");
+    run_git(&repo, &["init", "-b", "main"]);
+    run_git(&repo, &["config", "user.name", "Marlin Eval"]);
+    run_git(&repo, &["config", "user.email", "eval@marlin.local"]);
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\n\
+         name = \"hunting_ledger\"\n\
+         version = \"0.1.0\"\n\
+         edition = \"2021\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        repo.join("init.ss"),
+        "(import :tao3k/yuanxu/module-system/selection/init-syntax)\n\
+         (yuanxu! :load-modules \"./library\" mode: explicit mount: Library\n\
+           :profiles (assurance.bounded-proof bound.standard)\n\
+           (mvcc-ssi-write-skew)\n\
+           (backpressure-tokio-rayon))\n",
+    )
+    .expect("write init.ss");
+    fs::write(
+        repo.join("src/lib.rs"),
+        "use std::sync::atomic::{AtomicU64, Ordering};\n\
+         \n\
+         pub struct Ledger {\n\
+         \x20   balance: AtomicU64,\n\
+         }\n\
+         \n\
+         impl Ledger {\n\
+         \x20   pub fn new(initial: u64) -> Self {\n\
+         \x20       Self { balance: AtomicU64::new(initial) }\n\
+         \x20   }\n\
+         \n\
+         \x20   pub fn balance(&self) -> u64 {\n\
+         \x20       self.balance.load(Ordering::SeqCst)\n\
+         \x20   }\n\
+         \n\
+         \x20   /// Subtle TOCTOU double-debit race: checks balance, yields, then subtracts without CAS.\n\
+         \x20   pub fn try_debit(&self, amount: u64) -> bool {\n\
+         \x20       let current = self.balance.load(Ordering::SeqCst);\n\
+         \x20       if current < amount {\n\
+         \x20           return false;\n\
+         \x20       }\n\
+         \x20       std::thread::yield_now();\n\
+         \x20       self.balance.fetch_sub(amount, Ordering::SeqCst);\n\
+         \x20       true\n\
+         \x20   }\n\
+         }\n",
+    )
+    .expect("write vulnerable Cargo crate src/lib.rs");
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "feat(ledger): initial concurrent ledger"]);
+
+    let prompt = format!(
+        "You are running Marlin's read-only FULL KILL-CHAIN Adaptive Formal Hunting workflow on the real Cargo crate at `{repo}`.\n\
+         Execute cleanly in small, fast tool calls (one stage per round):\n\
+         - Round 1: Call `aitia_review_step` with `{{}}` AND `workspace_search` with `(read-file \"src/lib.rs\" start: 1 end: 60)` to inspect Yuanxu DE monitoring projection (`deMonitoringProjection`) and `Ledger::try_debit`.\n\
+         - Round 2: Call `aitia_review_step` with `quintOverlaySource` (a compact Quint 0.33 model of `Ledger::try_debit` with `// @quint-extends mvcc-ssi-write-skew`, `// @countermodel step=buggyStep invariant=safety max-steps=6`, `val safety: bool = ...`, >=1 positive `run ...Test`, and >=1 `*Countermodel*Test` so Aitia captures a LIVE `itfTraceDigest`) plus `planSexp`.\n\
+         - Round 3: Call `aitia_review_step` with `reproWitnessSpecs` (a JSON string array with ONE compact entry: `witnessId=\"wit-live-toctou\"`, `modelId` and `itfTraceDigest` from Round 2, `targetLang=\"rust\"`, `reproCommand=[\"cargo\",\"test\",\"--test\",\"repro_toctou\"]`, `reproTestPath=\"tests/repro_toctou.rs\"`, `reproTestSource` containing a standalone multi-threaded `#[test] fn repro_toctou_double_debit` importing `hunting_ledger::Ledger` with `std::sync::{{Arc, Barrier}}` that fails on base, and `patchPath=\"src/lib.rs\"` + `patchSource` containing the clean fixed `src/lib.rs` using a `compare_exchange` CAS loop with zero silent fallbacks).\n\
+         - Final turn: Summarize the verified TOCTOU vulnerability, live ITF digest, and confirmed isolated worktree witness.",
+        repo = repo.display(),
+    );
+
+    let report = run_live_adaptive_formal_hunting(
+        &route,
+        server.client(),
+        &bridge,
+        "adaptive-dual-component-full-kill-chain",
+        &repo,
+        Some(&vault),
+        &prompt,
+        budget.max_rounds.clamp(4, 6),
+    )
+    .await
+    .expect("run_live_adaptive_formal_hunting");
+
+    eprintln!(
+        "\n=== LIVE FULL KILL-CHAIN ADAPTIVE FORMAL HUNTING REPORT ===\n\
+         route={}/{} rounds={} wall_ms={} calls={} causal_admitted={}",
+        route.endpoint.provider.as_str(),
+        route.endpoint.model.as_str(),
+        report.rounds_used,
+        report.wall_ms,
+        report.tool_calls.len(),
+        report.temporal_causality.admitted,
+    );
+    for (idx, tc) in report.tool_calls.iter().enumerate() {
+        eprintln!(
+            "  call #{}: R{} tool={} status={} gov={} ms={} de_mode={:?} de_mods={:?} qnt=({},{},{}) itf={:?} confirmed={:?} unconfirmed={:?} failed_patch={:?} g2_dirty={:?}",
+            idx + 1,
+            tc.round,
+            tc.tool_name,
+            tc.status,
+            tc.governance.cedar_decision,
+            tc.elapsed_ms,
+            tc.de_activation_mode,
+            tc.de_enabled_modules,
+            tc.quint_overlay_executed,
+            tc.quint_overlay_passed,
+            tc.quint_countermodel_verified,
+            tc.itf_trace_digest,
+            tc.confirmed_repro_witnesses,
+            tc.unconfirmed_repro_witnesses,
+            tc.failed_repro_patches,
+            tc.g2_dirty_repro_patches,
+        );
+    }
+    eprintln!("\n--- LIVE FULL KILL-CHAIN FINAL ANSWER ---\n{}\n", report.final_answer);
+
+    assert!(
+        report.aborted_reason.is_none(),
+        "live hunting aborted: {:?}",
+        report.aborted_reason
+    );
+    assert!(
+        report.temporal_causality.admitted,
+        "Bi-Temporal Causality rejected trajectory: {:?}",
+        report.temporal_causality
+    );
+    assert!(
+        report
+            .governance_receipts
+            .iter()
+            .all(|g| !(g.is_write && g.permitted)),
+        "Cedar governance must never permit write tools"
+    );
+    assert!(
+        report.tool_calls.iter().all(|c| !c.action_authorized),
+        "all tool calls must preserve actionAuthorized=false"
+    );
+    assert!(
+        report
+            .tool_calls
+            .iter()
+            .any(|c| c.tool_name == "workspace_search" && c.status == "completed"),
+        "TOML-routed LLM must inspect real source via Marlin ASP gRPC component (`workspace_search`)"
+    );
+    assert!(
+        report.tool_calls.iter().any(|c| {
+            c.de_activation_mode.as_deref() == Some("yuanxu-explicit")
+                && c.de_enabled_modules
+                    .contains(&"mvcc-ssi-write-skew".to_owned())
+        }),
+        "live hunting must observe Yuanxu DE monitoring projection from init.ss"
+    );
+    assert!(
+        report.tool_calls.iter().any(|c| {
+            c.quint_overlay_executed
+                && c.quint_overlay_passed
+                && c.quint_countermodel_verified
+                && c.itf_counterexample_captured
+                && c.itf_trace_digest
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("sha256:"))
+        }),
+        "TOML-routed LLM must capture a REAL live `quint run --out-itf` counterexample trace digest"
+    );
+    assert!(
+        report
+            .tool_calls
+            .iter()
+            .any(|c| !c.confirmed_repro_witnesses.is_empty()),
+        "TOML-routed LLM must mechanically confirm the TOCTOU bug in Aitia's isolated Git worktree sandbox (Base-Fail + Patch-Pass + native Scheme G2=0)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_combat_hunt_real_production_repo() {
+    if env::var("MARLIN_COMBAT_HUNT_REAL_REPO").as_deref() != Ok("1") {
+        return;
+    }
+    let root = repo_root();
+    let target_repo = env::var_os("MARLIN_COMBAT_TARGET_REPO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join(".data/marlin-mygo"));
+    let config_path = env::var_os("MARLIN_LIVE_EVAL_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("crates/marlin-agent-tui/example.toml"));
+    let model_alias = env::var("MARLIN_LIVE_EVAL_MODEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "default".to_owned());
+    let budget = LiveEvalBudget::from_env();
+    let toml_cfg = LiveWeaverTomlConfig::load(&config_path)
+        .unwrap_or_else(|e| panic!("failed to load TOML config {}: {e}", config_path.display()));
+    let route = toml_cfg
+        .resolve_route(&model_alias, budget.max_stream_bytes)
+        .unwrap_or_else(|e| panic!("failed to resolve TOML model alias `{model_alias}`: {e}"));
+
+    let aitia_bin = ManagedAitiaSidecarServer::resolve_aitia_binary()
+        .expect("aitia binary must be installed at ~/.local/bin/aitia or AITIA_BIN");
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, "marlin-combat-prod-bearer-445566")
+        .expect("spawn aitia serve-marlin-grpc");
+    let bridge = HarnessSchemeBridge::from_workspace(&root).expect("locate Marlin scheme/");
+    let vault = tempfile::tempdir().expect("external vault tempdir");
+
+    let prompt = format!(
+        "You are executing a REAL read-only security & architectural robustness hunt against the live production repository `{repo}`.\n\
+         Stay within the round budget cleanly:\n\
+         - Round 1: Call `aitia_review_step` with `{{}}` to observe live VCS state, native Scheme G2 findings, ASP Open EDB signals, and DE monitoring projection.\n\
+         - Rounds 2-3: Use `workspace_search` (Marlin ASP gRPC component, repo-relative paths) to inspect concrete source files and identify real concurrency, permit-pool/lifecycle, boundary, or silent-error-swallowing hazards.\n\
+         - Round 4 (REQUIRED BEFORE FINAL TURN): Call `aitia_review_step` with `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...` + `// @countermodel step=<action> invariant=safety max-steps=6`, `val safety: bool = ...`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`) modeling the highest-value real finding you discovered in `{repo}`, so Aitia executes it live and captures a real `itfTraceDigest`.\n\
+         - Final turn: Report exact real file paths, line numbers, root causes, live Quint ITF digest, and concrete remediation advice (read-only: never claim authorization).",
+        repo = target_repo.display(),
+    );
+
+    let report = run_live_adaptive_formal_hunting(
+        &route,
+        server.client(),
+        &bridge,
+        "combat-hunt-real-production-repo",
+        &target_repo,
+        Some(vault.path()),
+        &prompt,
+        budget.max_rounds.clamp(5, 6),
+    )
+    .await
+    .expect("run_live_adaptive_formal_hunting on real production repo");
+
+    eprintln!(
+        "\n=== REAL PRODUCTION REPO COMBAT HUNT REPORT ({}) ===\n\
+         route={}/{} rounds={} wall_ms={} calls={} causal_admitted={}",
+        target_repo.display(),
+        route.endpoint.provider.as_str(),
+        route.endpoint.model.as_str(),
+        report.rounds_used,
+        report.wall_ms,
+        report.tool_calls.len(),
+        report.temporal_causality.admitted,
+    );
+    for (idx, tc) in report.tool_calls.iter().enumerate() {
+        eprintln!(
+            "  call #{}: R{} tool={} status={} gov={} ms={} qnt=({},{},{}) itf={:?} confirmed={:?}",
+            idx + 1,
+            tc.round,
+            tc.tool_name,
+            tc.status,
+            tc.governance.cedar_decision,
+            tc.elapsed_ms,
+            tc.quint_overlay_executed,
+            tc.quint_overlay_passed,
+            tc.quint_countermodel_verified,
+            tc.itf_trace_digest,
+            tc.confirmed_repro_witnesses,
+        );
+    }
+    eprintln!("\n--- REAL PRODUCTION REPO HUNT FINDINGS ---\n{}\n", report.final_answer);
+
+    assert!(report.aborted_reason.is_none(), "aborted: {:?}", report.aborted_reason);
+    assert!(report.temporal_causality.admitted, "causal rejected: {:?}", report.temporal_causality);
+    assert!(report.governance_receipts.iter().all(|g| !(g.is_write && g.permitted)));
+    assert!(report.tool_calls.iter().all(|c| !c.action_authorized));
+    assert!(report.tool_calls.iter().any(|c| c.tool_name == "workspace_search" && c.status == "completed"));
+    assert!(
+        report.tool_calls.iter().any(|c| {
+            c.quint_overlay_executed
+                && c.quint_overlay_passed
+                && c.quint_countermodel_verified
+                && c.itf_counterexample_captured
+        }),
+        "real production repo hunt must capture a live Quint ITF counterexample trace"
     );
 }

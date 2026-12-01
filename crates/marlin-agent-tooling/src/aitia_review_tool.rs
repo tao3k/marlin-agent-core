@@ -648,6 +648,13 @@ fn inspect_edb_entity<F>(
             "unsync-shared-mutation",
             "state-reentry",
             "concurrent-entry",
+            "unbounded-channel",
+            "blocking-in-async",
+            "unbounded-buffer-alloc",
+            "resource-lease-unbounded",
+            "auth-boundary-check",
+            "subprocess-exec",
+            "storage-state-mutation",
         ] {
             if k_lc == direct || v_lc.contains(direct) {
                 record(
@@ -753,6 +760,13 @@ fn inspect_edb_edge<F>(
         "unsync-shared-mutation",
         "state-reentry",
         "concurrent-entry",
+        "unbounded-channel",
+        "blocking-in-async",
+        "unbounded-buffer-alloc",
+        "resource-lease-unbounded",
+        "auth-boundary-check",
+        "subprocess-exec",
+        "storage-state-mutation",
     ] {
         if rel_lc == direct || rel_lc.replace('_', "-") == direct {
             record(
@@ -878,6 +892,93 @@ fn inspect_edb_edge<F>(
             .entry(edge.path.clone())
             .or_default()
             .note_external_call(edge.line, &edge.dst);
+    }
+
+    if dst_lc.contains("unbounded_channel") || dst_lc.contains("mpsc::unbounded") {
+        record(
+            "unbounded-channel",
+            &edge.path,
+            edge.line,
+            &edge.src,
+            format!(
+                "ASP Open EDB unbounded channel `{}` -> `{}`",
+                edge.src, edge.dst
+            ),
+        );
+    }
+
+    if dst_lc.contains("thread::sleep") || dst_lc.contains("std::thread::sleep") {
+        record(
+            "blocking-in-async",
+            &edge.path,
+            edge.line,
+            &edge.src,
+            format!(
+                "ASP Open EDB blocking sleep `{}` -> `{}`",
+                edge.src, edge.dst
+            ),
+        );
+    }
+
+    if dst_lc.contains("read_to_end") || dst_lc.contains("read_to_string") {
+        record(
+            "unbounded-buffer-alloc",
+            &edge.path,
+            edge.line,
+            &edge.src,
+            format!(
+                "ASP Open EDB unbounded buffer read `{}` -> `{}`",
+                edge.src, edge.dst
+            ),
+        );
+    }
+
+    if matches_any_stem(
+        &dst_lc,
+        &[
+            "verify_token",
+            "check_token",
+            "validate_nonce",
+            "authorize",
+            "bearer",
+        ],
+    ) {
+        record(
+            "auth-boundary-check",
+            &edge.path,
+            edge.line,
+            &edge.src,
+            format!("ASP Open EDB auth boundary `{}` -> `{}`", edge.src, edge.dst),
+        );
+    }
+
+    if matches_any_stem(
+        &dst_lc,
+        &["command::new", "exec.command", "open-process", "sh -c"],
+    ) {
+        record(
+            "subprocess-exec",
+            &edge.path,
+            edge.line,
+            &edge.src,
+            format!(
+                "ASP Open EDB subprocess spawn `{}` -> `{}`",
+                edge.src, edge.dst
+            ),
+        );
+    }
+
+    if matches_any_stem(&dst_lc, &["wal_append", "cas_put", "fsync", "sqlite"]) {
+        record(
+            "storage-state-mutation",
+            &edge.path,
+            edge.line,
+            &edge.src,
+            format!(
+                "ASP Open EDB durable storage mutation `{}` -> `{}`",
+                edge.src, edge.dst
+            ),
+        );
     }
 }
 
@@ -1268,6 +1369,10 @@ pub struct AitiaMagitReviewSnapshot {
     pub unconfirmed_repro_witnesses: Vec<String>,
     pub failed_repro_patches: Vec<String>,
     pub g2_dirty_repro_patches: Vec<String>,
+    pub de_activation_mode: Option<String>,
+    pub de_enabled_modules: Vec<String>,
+    pub de_required_asp_lenses: Vec<String>,
+    pub de_adversarial_obligations: Vec<String>,
     pub human_disposition_required: bool,
     pub action_authorized: bool,
 }
@@ -1368,6 +1473,27 @@ impl AitiaMagitReviewSnapshot {
         let failed_repro_patches = string_array("failedReproPatches");
         let g2_dirty_repro_patches = string_array("g2DirtyReproPatches");
 
+        let de_proj = resp.get("deMonitoringProjection");
+        let de_activation_mode = de_proj
+            .and_then(|v| v.get("activationMode"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let de_proj_str_array = |key: &str| -> Vec<String> {
+            de_proj
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let de_enabled_modules = de_proj_str_array("enabledModules");
+        let de_required_asp_lenses = de_proj_str_array("requiredAspLenses");
+        let de_adversarial_obligations = de_proj_str_array("adversarialObligations");
+
         Ok(Self {
             target_repo,
             base_ref,
@@ -1387,6 +1513,10 @@ impl AitiaMagitReviewSnapshot {
             unconfirmed_repro_witnesses,
             failed_repro_patches,
             g2_dirty_repro_patches,
+            de_activation_mode,
+            de_enabled_modules,
+            de_required_asp_lenses,
+            de_adversarial_obligations,
             human_disposition_required: true,
             action_authorized: false,
         })

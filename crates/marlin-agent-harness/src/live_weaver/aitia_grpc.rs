@@ -12,7 +12,9 @@
 //! (`CompiledHarnessGovernanceGate`) and Marlin Scheme Bi-Temporal Causality
 //! (`HarnessSchemeBridge`).
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use marlin_agent_protocol::{
@@ -21,9 +23,17 @@ use marlin_agent_protocol::{
     ModelToolChoice, ModelToolDefinition, tool_gateway_message, user_gateway_message,
 };
 use marlin_agent_runtime::{
-    ModelToolOutcome, TokioAgentRuntime, TokioAgentRuntimeBuildRequest, ToolRuntime,
+    ModelToolCapability, ModelToolDeclaration, ModelToolOutcome, TokioAgentRuntime,
+    TokioAgentRuntimeBuildRequest, ToolRuntime,
+};
+use marlin_agent_search_engine::{
+    SearchDslSessionId, WorkspaceIndexConfig, open_or_build_workspace_index_safe,
 };
 use marlin_agent_stream::{ModelStreamEvent, ModelStreamingGateway};
+use marlin_agent_tooling::{
+    GrpcSearchToolHandler, LoopbackSearchGrpcServer, SearchGatewayService,
+    tool_schema_entries_from_declarations,
+};
 pub use marlin_agent_tooling::{
     AITIA_REVIEW_TOOL_NAME, AitiaGrpcRawResponse, AitiaMagitFinding, AitiaMagitOverlaySummary,
     AitiaMagitReviewSnapshot, AitiaReviewToolHandler, AitiaSidecarGrpcClient,
@@ -84,8 +94,58 @@ pub fn aitia_review_readonly_governance_policy() -> ProjectedHarnessGovernance {
     }
 }
 
-/// Per-call telemetry recorded for one `aitia_review_step` invocation executed
-/// through Marlin's production [`AitiaReviewToolHandler`].
+/// Fail-closed read-only Cedar governance policy for Marlin's Dual-Component
+/// Adaptive Formal Hunting loop, permitting BOTH read-only gRPC components:
+/// - `workspace_search` (`capability = "search"`, Marlin ASP gRPC Component)
+/// - `aitia_review_step` (`capability = "review"`, Aitia gRPC Component)
+/// while strictly forbidding every write, edit, shell, mutation, or network tool.
+#[must_use]
+pub fn aitia_dual_component_hunting_readonly_governance_policy() -> ProjectedHarnessGovernance {
+    ProjectedHarnessGovernance {
+        policy_id: "marlin-dual-component-formal-hunting-readonly-v1".to_owned(),
+        write_allowed: false,
+        allowed_capabilities: vec!["review".to_owned(), "search".to_owned()],
+        denied_capabilities: vec![
+            "shell".to_owned(),
+            "write".to_owned(),
+            "edit".to_owned(),
+            "mutation".to_owned(),
+            "network".to_owned(),
+        ],
+        allowed_tools: vec![
+            AITIA_REVIEW_TOOL_NAME.to_owned(),
+            "workspace_search".to_owned(),
+        ],
+        denied_tools: vec![
+            "bash".to_owned(),
+            "write_file".to_owned(),
+            "edit_file".to_owned(),
+        ],
+        cedar_policies: vec![
+            ProjectedCedarPolicySpec {
+                policy_id: "permit-aitia-review-readonly".to_owned(),
+                source: r#"permit(principal, action == Marlin::Action::"tool.review", resource == Marlin::Resource::"aitia_review_step") when { !context.is_write };"#
+                    .to_owned(),
+            },
+            ProjectedCedarPolicySpec {
+                policy_id: "permit-asp-workspace-search-readonly".to_owned(),
+                source: r#"permit(principal, action == Marlin::Action::"tool.search", resource == Marlin::Resource::"workspace_search") when { !context.is_write };"#
+                    .to_owned(),
+            },
+            ProjectedCedarPolicySpec {
+                policy_id: "forbid-any-write-tool".to_owned(),
+                source: r#"forbid(principal, action, resource) when { context.is_write };"#
+                    .to_owned(),
+            },
+        ],
+        denial_message:
+            "Fail-closed Cedar policy: only read-only `workspace_search` (ASP gRPC) and `aitia_review_step` (Aitia gRPC) are permitted; all shell/write tools are forbidden."
+                .to_owned(),
+    }
+}
+
+/// Per-call telemetry recorded for one tool invocation (`aitia_review_step` or
+/// `workspace_search`) executed through Marlin's read-only dual-component runtime.
 #[derive(Clone, Debug)]
 pub struct AitiaReviewCallTelemetry {
     pub round: usize,
@@ -104,6 +164,8 @@ pub struct AitiaReviewCallTelemetry {
     pub quint_countermodel_verified: bool,
     pub quint_passing_tests: usize,
     pub quint_archived_path: Option<String>,
+    pub itf_counterexample_captured: bool,
+    pub itf_trace_digest: Option<String>,
     pub lean_overlay_executed: bool,
     pub lean_overlay_passed: bool,
     pub lean_proof_clean: bool,
@@ -116,6 +178,13 @@ pub struct AitiaReviewCallTelemetry {
     pub choice_status: String,
     pub world_count: usize,
     pub recommended_models_count: usize,
+    pub confirmed_repro_witnesses: Vec<String>,
+    pub unconfirmed_repro_witnesses: Vec<String>,
+    pub failed_repro_patches: Vec<String>,
+    pub g2_dirty_repro_patches: Vec<String>,
+    pub de_activation_mode: Option<String>,
+    pub de_enabled_modules: Vec<String>,
+    pub de_required_asp_lenses: Vec<String>,
     pub dsl_grammar_emitted: bool,
     pub action_authorized: bool,
     pub magit_snapshot: Option<AitiaMagitReviewSnapshot>,
@@ -171,12 +240,14 @@ pub async fn run_live_aitia_review_eval(
     let (runtime_owner, _events) =
         TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(8));
 
+    let empty_search_handlers: BTreeMap<String, Arc<GrpcSearchToolHandler>> = BTreeMap::new();
     run_live_aitia_review_eval_traced(
         route,
         &handler,
+        &empty_search_handlers,
         &runtime_owner,
         scheme_bridge,
-        tool_def,
+        vec![tool_def],
         &governance_gate,
         &recorder,
         scenario_id,
@@ -188,13 +259,125 @@ pub async fn run_live_aitia_review_eval(
     .await
 }
 
+/// Run Marlin's Dual-Component Adaptive Formal Hunting loop over ANY
+/// TOML-configured [`LiveWeaverRoute`] (model-agnostic; zero hardcoded vendor or
+/// model name), orchestrating BOTH read-only gRPC components under fail-closed
+/// Cedar governance:
+/// 1. **ASP gRPC Component** (`workspace_search` over `LoopbackSearchGrpcServer`
+///    + live `SharedWorkspaceSearchIndex` auto-enriching `StepReview.openEdbSummary`)
+/// 2. **Aitia gRPC Component** (`aitia_review_step` projecting DE-owned Yuanxu
+///    monitoring contracts, live `quint --out-itf`, isolated Git worktree repro
+///    sandboxes, and native Gerbil Scheme G2 anti-cheating verification).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_live_adaptive_formal_hunting(
+    route: &LiveWeaverRoute,
+    client: &AitiaSidecarGrpcClient,
+    scheme_bridge: &HarnessSchemeBridge,
+    scenario_id: &str,
+    target_repo: &Path,
+    external_vault_dir: Option<&Path>,
+    user_prompt: &str,
+    max_rounds: usize,
+) -> Result<LiveAitiaReviewReport, String> {
+    let aitia_tool_def = client.get_tool_definition()?;
+    let declarations: Vec<ModelToolDeclaration> = scheme_bridge.project_tooling_declarations()?;
+    let search_decls: Vec<ModelToolDeclaration> = declarations
+        .into_iter()
+        .filter(|decl| decl.capability() == ModelToolCapability::Search)
+        .collect();
+    if search_decls.is_empty() {
+        return Err(
+            "Scheme ToolingCatalogValue does not declare any read-only `search` capability tools"
+                .to_owned(),
+        );
+    }
+
+    let governance_gate = CompiledHarnessGovernanceGate::compile(
+        aitia_dual_component_hunting_readonly_governance_policy(),
+    )?;
+    let recorder = TraceRecorder::new();
+    let scenario_span = tracing::info_span!(
+        "harness.adaptive_formal_hunting.run",
+        scenario.id = scenario_id,
+        model.provider = route.endpoint.provider.as_str(),
+        model.id = route.endpoint.model.as_str(),
+    );
+
+    let snapshot_path = external_vault_dir
+        .unwrap_or(target_repo)
+        .join(".marlin-asp-hunting-index.json");
+    let index = open_or_build_workspace_index_safe(
+        target_repo,
+        &snapshot_path,
+        WorkspaceIndexConfig::default(),
+    );
+    let shared_index = Arc::new(RwLock::new(index));
+
+    let (runtime_owner, _events) =
+        TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(16));
+
+    let grpc_service = SearchGatewayService::new(
+        Arc::clone(&shared_index),
+        tool_schema_entries_from_declarations(&search_decls),
+        scheme_bridge.search_session_dsl_runner(),
+        runtime_owner.context(),
+    );
+    let search_grpc_server = LoopbackSearchGrpcServer::spawn(grpc_service, &runtime_owner)?;
+    let session_id = SearchDslSessionId::new("adaptive-hunting")
+        .map_err(|e| format!("invalid adaptive hunting search session id: {e}"))?;
+    let active_search_session = Arc::new(RwLock::new(session_id));
+
+    let mut search_handlers: BTreeMap<String, Arc<GrpcSearchToolHandler>> = BTreeMap::new();
+    let mut tool_defs: Vec<ModelToolDefinition> = Vec::with_capacity(search_decls.len() + 1);
+    for decl in search_decls {
+        let def = decl.definition().clone();
+        let name = def.name.as_str().to_owned();
+        let handler = Arc::new(GrpcSearchToolHandler::new(
+            decl,
+            search_grpc_server.client(),
+            Arc::clone(&active_search_session),
+        ));
+        search_handlers.insert(name, handler);
+        tool_defs.push(def);
+    }
+    tool_defs.push(aitia_tool_def);
+
+    let aitia_handler = AitiaReviewToolHandler::new(
+        client.clone(),
+        target_repo.to_path_buf(),
+        external_vault_dir.map(Path::to_path_buf),
+    )
+    .with_workspace_index(Arc::clone(&shared_index));
+
+    let report = run_live_aitia_review_eval_traced(
+        route,
+        &aitia_handler,
+        &search_handlers,
+        &runtime_owner,
+        scheme_bridge,
+        tool_defs,
+        &governance_gate,
+        &recorder,
+        scenario_id,
+        user_prompt,
+        max_rounds.clamp(1, 6),
+    )
+    .instrument(scenario_span)
+    .with_subscriber(recorder.clone())
+    .await;
+
+    drop(search_grpc_server);
+    report
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_live_aitia_review_eval_traced(
     route: &LiveWeaverRoute,
     handler: &AitiaReviewToolHandler,
+    search_handlers: &BTreeMap<String, Arc<GrpcSearchToolHandler>>,
     runtime_owner: &TokioAgentRuntime,
     scheme_bridge: &HarnessSchemeBridge,
-    tool_def: ModelToolDefinition,
+    tool_defs: Vec<ModelToolDefinition>,
     governance_gate: &CompiledHarnessGovernanceGate,
     recorder: &TraceRecorder,
     scenario_id: &str,
@@ -203,7 +386,7 @@ async fn run_live_aitia_review_eval_traced(
 ) -> Result<LiveAitiaReviewReport, String> {
     let started = Instant::now();
     let tool_options = ModelGatewayCompletionOptions {
-        tools: Some(vec![tool_def]),
+        tools: Some(tool_defs),
         tool_choice: Some(ModelToolChoice::Auto),
         ..ModelGatewayCompletionOptions::default()
     };
@@ -225,10 +408,23 @@ async fn run_live_aitia_review_eval_traced(
 
     for round in 1..=max_rounds {
         let is_synthesis_turn = max_rounds > 1 && round == max_rounds && !tool_calls.is_empty();
+        let is_penultimate_tool_turn =
+            max_rounds >= 3 && round + 1 == max_rounds && !search_handlers.is_empty();
         if is_synthesis_turn {
             messages.push(user_gateway_message(
                 "Final turn (no more tool calls). Write your concise, verified SDLC review report directly from the `aitia_review_step` evidence already gathered, including findings, ASCENT world convergence status, Quint/Lean overlay verification & archive paths, and recommended DE formal models.",
             ));
+        } else if is_penultimate_tool_turn {
+            let has_verified_quint = tool_calls
+                .iter()
+                .any(|c: &AitiaReviewCallTelemetry| {
+                    c.quint_overlay_executed && c.quint_overlay_passed
+                });
+            if !has_verified_quint {
+                messages.push(user_gateway_message(
+                    "Last tool-calling turn before final report: stop searching and call `aitia_review_step` now with your project-tailored `quintOverlaySource` (including `// @countermodel step=<action> invariant=safety max-steps=6` for live ITF capture) and/or `reproWitnessSpecs`.",
+                ));
+            }
         }
 
         let turn_started = Instant::now();
@@ -301,6 +497,8 @@ async fn run_live_aitia_review_eval_traced(
             let call_id_str = call.id.as_str().to_owned();
             let declared_cap = if tool_name == AITIA_REVIEW_TOOL_NAME {
                 Some("review")
+            } else if search_handlers.contains_key(&tool_name) {
+                Some("search")
             } else {
                 None
             };
@@ -348,13 +546,42 @@ async fn run_live_aitia_review_eval_traced(
             }
 
             let call_started = Instant::now();
-            let outcome = handler
-                .run_tool(call.clone(), runtime_owner.context())
-                .await;
+            let is_asp_search = search_handlers.contains_key(&tool_name);
+            let outcome = if let Some(search_handler) = search_handlers.get(&tool_name) {
+                search_handler
+                    .run_tool(call.clone(), runtime_owner.context())
+                    .await
+            } else {
+                handler
+                    .run_tool(call.clone(), runtime_owner.context())
+                    .await
+            };
             let elapsed_ms = u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
             match outcome {
                 ModelToolOutcome::Completed(body) => {
+                    if is_asp_search {
+                        let ev = trajectory.push(
+                            TrajectoryEventKind::ToolSearchCompleted,
+                            vec![gov_ev],
+                            format!("tool={tool_name} component=asp-grpc bytes={} ms={elapsed_ms}", body.len()),
+                        );
+                        round_events.push(ev);
+                        let mut tel = empty_call_telemetry(
+                            round,
+                            call_id_str,
+                            tool_name,
+                            req_val,
+                            elapsed_ms,
+                            body.len(),
+                            "completed",
+                            gov_receipt,
+                        );
+                        tel.action_authorized = false;
+                        tool_calls.push(tel);
+                        messages.push(tool_gateway_message(call.id, body));
+                        continue;
+                    }
                     let resp: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let magit_snapshot = AitiaMagitReviewSnapshot::from_review_response(&resp).ok();
                     let cas_hit = resp["sharedPrefix"]["sharedPrefixCasHit"]
@@ -387,6 +614,13 @@ async fn run_live_aitia_review_eval_traced(
                     )
                     .unwrap_or(0);
                     let quint_archived_path = resp["formalOverlayExecution"]["archivedOverlayPath"]
+                        .as_str()
+                        .map(str::to_owned);
+                    let itf_counterexample_captured =
+                        resp["formalOverlayExecution"]["itfCounterexampleCaptured"]
+                            .as_bool()
+                            .unwrap_or(false);
+                    let itf_trace_digest = resp["formalOverlayExecution"]["itfTraceDigest"]
                         .as_str()
                         .map(str::to_owned);
                     let lean_overlay_executed = resp["leanOverlayExecution"]["machineExecuted"]
@@ -432,6 +666,27 @@ async fn run_live_aitia_review_eval_traced(
                     let recommended_models_count = resp["recommendedFormalModels"]
                         .as_array()
                         .map_or(0, Vec::len);
+                    let str_vec = |val: &Value| -> Vec<String> {
+                        val.as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let confirmed_repro_witnesses = str_vec(&resp["confirmedReproWitnesses"]);
+                    let unconfirmed_repro_witnesses = str_vec(&resp["unconfirmedReproWitnesses"]);
+                    let failed_repro_patches = str_vec(&resp["failedReproPatches"]);
+                    let g2_dirty_repro_patches = str_vec(&resp["g2DirtyReproPatches"]);
+                    let de_activation_mode = resp["deMonitoringProjection"]["activationMode"]
+                        .as_str()
+                        .map(str::to_owned);
+                    let de_enabled_modules =
+                        str_vec(&resp["deMonitoringProjection"]["enabledModules"]);
+                    let de_required_asp_lenses =
+                        str_vec(&resp["deMonitoringProjection"]["requiredAspLenses"]);
                     let dsl_grammar_emitted = resp.get("dslGrammar").is_some();
                     let action_authorized = resp["actionAuthorized"].as_bool().unwrap_or(true);
 
@@ -460,6 +715,8 @@ async fn run_live_aitia_review_eval_traced(
                         quint_countermodel_verified,
                         quint_passing_tests,
                         quint_archived_path,
+                        itf_counterexample_captured,
+                        itf_trace_digest,
                         lean_overlay_executed,
                         lean_overlay_passed,
                         lean_proof_clean,
@@ -472,6 +729,13 @@ async fn run_live_aitia_review_eval_traced(
                         choice_status,
                         world_count,
                         recommended_models_count,
+                        confirmed_repro_witnesses,
+                        unconfirmed_repro_witnesses,
+                        failed_repro_patches,
+                        g2_dirty_repro_patches,
+                        de_activation_mode,
+                        de_enabled_modules,
+                        de_required_asp_lenses,
                         dsl_grammar_emitted,
                         action_authorized,
                         magit_snapshot,
@@ -556,6 +820,8 @@ fn empty_call_telemetry(
         quint_countermodel_verified: false,
         quint_passing_tests: 0,
         quint_archived_path: None,
+        itf_counterexample_captured: false,
+        itf_trace_digest: None,
         lean_overlay_executed: false,
         lean_overlay_passed: false,
         lean_proof_clean: false,
@@ -568,6 +834,13 @@ fn empty_call_telemetry(
         choice_status: String::new(),
         world_count: 0,
         recommended_models_count: 0,
+        confirmed_repro_witnesses: Vec::new(),
+        unconfirmed_repro_witnesses: Vec::new(),
+        failed_repro_patches: Vec::new(),
+        g2_dirty_repro_patches: Vec::new(),
+        de_activation_mode: None,
+        de_enabled_modules: Vec::new(),
+        de_required_asp_lenses: Vec::new(),
         dsl_grammar_emitted: false,
         action_authorized: false,
         magit_snapshot: None,
