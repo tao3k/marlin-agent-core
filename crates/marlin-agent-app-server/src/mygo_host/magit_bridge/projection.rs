@@ -5,7 +5,10 @@
 //! `GraphRecordView` projection and Emacs Magit command parsing helpers
 //! for `WorkspaceMagitBridge`.
 
-use std::{collections::HashMap, path::{Component, Path}};
+use std::{
+    collections::HashMap,
+    path::{Component, Path},
+};
 
 use marlin_agent_gitops::magit::{
     AitiaFormalModelRecommendation, AitiaFormalOverlayProjection, AitiaProgressiveReviewSnapshot,
@@ -35,10 +38,12 @@ pub(super) fn validate_magit_rel_path(raw: &str, cmd_name: &str) -> Result<Strin
             "{cmd_name} refuses flag-like, absolute, or control-bearing path {path:?}"
         ));
     }
-    if Path::new(path)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
+    if Path::new(path).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
         return Err(format!(
             "{cmd_name} refuses parent-directory traversal in path {path:?}"
         ));
@@ -62,7 +67,6 @@ pub(super) fn validate_magit_ref_arg(raw: &str, cmd_name: &str) -> Result<String
     }
     Ok(name.to_owned())
 }
-
 
 pub(super) fn push_log_record(
     records: &mut Vec<GraphRecordView>,
@@ -137,7 +141,11 @@ pub(super) fn push_file_records(records: &mut Vec<GraphRecordView>, file: &Magit
     }
 }
 
-pub(super) fn push_hunk_record(records: &mut Vec<GraphRecordView>, section: &str, hunk: &MagitDiffHunk) {
+pub(super) fn push_hunk_record(
+    records: &mut Vec<GraphRecordView>,
+    section: &str,
+    hunk: &MagitDiffHunk,
+) {
     let mut hf = HashMap::new();
     hf.insert("section".to_owned(), section.to_owned());
     hf.insert("added".to_owned(), hunk.added.to_string());
@@ -401,6 +409,25 @@ pub(super) fn project_overlay_record(
         .to_owned(),
     );
     of.insert("item_count".to_owned(), overlay.item_count.to_string());
+    of.insert(
+        "itf_counterexample_captured".to_owned(),
+        if overlay.itf_counterexample_captured {
+            "true"
+        } else {
+            "false"
+        }
+        .to_owned(),
+    );
+    of.insert(
+        "itf_step_count".to_owned(),
+        overlay.itf_step_count.to_string(),
+    );
+    if let Some(ref digest) = overlay.itf_trace_digest {
+        of.insert("itf_trace_digest".to_owned(), digest.clone());
+    }
+    if let Some(ref p) = overlay.archived_itf_path {
+        of.insert("archived_itf_path".to_owned(), p.clone());
+    }
     if let Some(ref ext) = overlay.extends_model {
         of.insert("extends_model".to_owned(), ext.clone());
     }
@@ -410,6 +437,18 @@ pub(super) fn project_overlay_record(
     if let Some(ref p) = overlay.archived_receipt_path {
         of.insert("archived_receipt_path".to_owned(), p.clone());
     }
+    let base_summary = overlay
+        .archived_overlay_path
+        .clone()
+        .unwrap_or_else(|| "ephemeral sidecar vault".to_owned());
+    let summary = if overlay.itf_counterexample_captured {
+        format!(
+            "{base_summary} · ITF counterexample ({} steps)",
+            overlay.itf_step_count
+        )
+    } else {
+        base_summary
+    };
     GraphRecordView {
         record_id: format!("aitia-formal-overlay:{}", overlay.tool),
         surface: GraphVisibleSurface::Evidence as i32,
@@ -419,10 +458,7 @@ pub(super) fn project_overlay_record(
             overlay.tool,
             if overlay.passed { "PASSED" } else { "FAILED" }
         ),
-        summary: overlay
-            .archived_overlay_path
-            .clone()
-            .unwrap_or_else(|| "ephemeral sidecar vault".to_owned()),
+        summary,
         source_path: Some(repo_root.to_owned()),
         start_line: None,
         end_line: None,
@@ -678,6 +714,38 @@ pub(super) fn project_review_step_record(
         "findings_count".to_owned(),
         review.findings.len().to_string(),
     );
+    rf.insert(
+        "confirmed_repro_witnesses".to_owned(),
+        review.confirmed_repro_witnesses.join(","),
+    );
+    rf.insert(
+        "unconfirmed_repro_witnesses".to_owned(),
+        review.unconfirmed_repro_witnesses.join(","),
+    );
+    rf.insert(
+        "failed_repro_patches".to_owned(),
+        review.failed_repro_patches.join(","),
+    );
+    rf.insert(
+        "g2_dirty_repro_patches".to_owned(),
+        review.g2_dirty_repro_patches.join(","),
+    );
+    rf.insert(
+        "confirmed_repro_witness_count".to_owned(),
+        review.confirmed_repro_witnesses.len().to_string(),
+    );
+    rf.insert(
+        "unconfirmed_repro_witness_count".to_owned(),
+        review.unconfirmed_repro_witnesses.len().to_string(),
+    );
+    rf.insert(
+        "failed_repro_patch_count".to_owned(),
+        review.failed_repro_patches.len().to_string(),
+    );
+    rf.insert(
+        "g2_dirty_repro_patch_count".to_owned(),
+        review.g2_dirty_repro_patches.len().to_string(),
+    );
     GraphRecordView {
         record_id: format!("aitia-review:{}", review.context_digest),
         surface: GraphVisibleSurface::Evidence as i32,
@@ -687,14 +755,77 @@ pub(super) fn project_review_step_record(
             review.choice_status, review.world_count
         ),
         summary: format!(
-            "admissible={}, actionAuthorized=false, openObligations=[{}]",
+            "admissible={}, actionAuthorized=false, openObligations=[{}], reproWitnesses(confirmed={}, unconfirmed={}, failedPatch={}, g2Dirty={})",
             review.admissible,
-            review.open_obligations.join(", ")
+            review.open_obligations.join(", "),
+            review.confirmed_repro_witnesses.len(),
+            review.unconfirmed_repro_witnesses.len(),
+            review.failed_repro_patches.len(),
+            review.g2_dirty_repro_patches.len(),
         ),
         source_path: Some(repo_root.to_owned()),
         start_line: None,
         end_line: None,
         facets: rf,
+    }
+}
+
+pub(super) fn push_repro_witness_records(
+    records: &mut Vec<GraphRecordView>,
+    review: &AitiaProgressiveReviewSnapshot,
+    repo_root: &str,
+) {
+    let itf_digest = review
+        .quint_overlay
+        .as_ref()
+        .and_then(|q| q.itf_trace_digest.as_deref());
+    let buckets: [(&str, &str, &[String]); 4] = [
+        (
+            "confirmed",
+            "Confirmed Repro Witness",
+            &review.confirmed_repro_witnesses,
+        ),
+        (
+            "unconfirmed",
+            "Unconfirmed Repro Claim (Not Promoted)",
+            &review.unconfirmed_repro_witnesses,
+        ),
+        (
+            "failed-patch",
+            "Failed Repro Patch (SWE-083 Blocker)",
+            &review.failed_repro_patches,
+        ),
+        (
+            "g2-dirty-patch",
+            "G2-Dirty Repro Patch (SWE-083 Blocker)",
+            &review.g2_dirty_repro_patches,
+        ),
+    ];
+    for (bucket, label, items) in buckets {
+        for witness_id in items {
+            let mut wf = HashMap::new();
+            wf.insert("witness_id".to_owned(), witness_id.clone());
+            wf.insert("bucket".to_owned(), bucket.to_owned());
+            wf.insert("context_digest".to_owned(), review.context_digest.clone());
+            wf.insert("action_authorized".to_owned(), "false".to_owned());
+            if let Some(digest) = itf_digest {
+                wf.insert("itf_trace_digest".to_owned(), digest.to_owned());
+            }
+            records.push(GraphRecordView {
+                record_id: format!("aitia-repro-witness:{bucket}:{witness_id}"),
+                surface: GraphVisibleSurface::Evidence as i32,
+                kind: "aitia.repro.witness".to_owned(),
+                title: format!("{label} · {witness_id}"),
+                summary: format!(
+                    "bucket={bucket}, contextDigest={}, actionAuthorized=false",
+                    review.context_digest
+                ),
+                source_path: Some(repo_root.to_owned()),
+                start_line: None,
+                end_line: None,
+                facets: wf,
+            });
+        }
     }
 }
 
@@ -718,4 +849,3 @@ pub(super) fn project_formal_recommendation_record(
         facets: mf,
     }
 }
-

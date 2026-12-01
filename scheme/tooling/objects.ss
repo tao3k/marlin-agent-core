@@ -126,10 +126,26 @@
               required?: #f)
           ToolParam.)))
 
+(def AitiaReviewOpenEdbSummaryParam
+  (seal-object!
+    (.mix (.o name: 'open_edb_summary
+              type: 'string
+              description: "Optional JSON or comma-separated ASP semantic-open-edb.v1 concurrency/security signal summary (auto-populated from WorkspaceSearchIndex when omitted)."
+              required?: #f)
+          ToolParam.)))
+
+(def AitiaReviewReproWitnessesParam
+  (seal-object!
+    (.mix (.o name: 'repro_witnesses
+              type: 'string
+              description: "Optional JSON array of concrete repro witness receipts bound to contextDigest and itfTraceDigest evaluated fail-closed by Aitia ASCENT."
+              required?: #f)
+          ToolParam.)))
+
 (def AitiaReviewToolDeclaration
   (seal-object!
     (.mix (.o name: 'aitia_review_step
-              description: "Execute one read-only progressive FunFlow/ASCENT SDLC review step via aitia sidecar (actionAuthorized=false). Call with empty args or repo for discovery, then submit plan_sexp and optional Quint/Lean formal overlays."
+              description: "Execute one read-only progressive FunFlow/ASCENT SDLC review step via aitia sidecar (actionAuthorized=false). Call with empty args or repo for discovery, then submit plan_sexp, optional Quint/Lean formal overlays, ASP open_edb_summary, and concrete repro_witnesses."
               capability: 'review
               governance: 'ask
               parameters: (list AitiaReviewRepoParam
@@ -139,7 +155,9 @@
                                 AitiaReviewQuintOverlaySourceParam
                                 AitiaReviewLeanOverlayNameParam
                                 AitiaReviewLeanOverlaySourceParam
-                                AitiaReviewVaultDirParam)
+                                AitiaReviewVaultDirParam
+                                AitiaReviewOpenEdbSummaryParam
+                                AitiaReviewReproWitnessesParam)
               timeout-seconds: 60
               output-bytes: 131072)
           ToolDeclaration.)))

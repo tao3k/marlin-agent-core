@@ -24,7 +24,7 @@ use super::projection::{
     parse_magit_ui_command, project_aitia_evidence_record, project_formal_recommendation_record,
     project_head_record, project_overlay_record, project_receipt_record,
     project_review_step_record, push_file_records, push_log_record, push_oplog_records,
-    push_stash_records, receipt_to_trajectory_event,
+    push_repro_witness_records, push_stash_records, receipt_to_trajectory_event,
 };
 use crate::mygo_host::bridge_framework::{BridgeCommandOutcome, PackageBridge, SwrCache};
 
@@ -48,7 +48,9 @@ fn confine_magit_subpath(
 ) -> Result<PathBuf, String> {
     let raw = target.to_string_lossy();
     if raw.chars().any(char::is_control) {
-        return Err(format!("magit {label} contains forbidden control characters"));
+        return Err(format!(
+            "magit {label} contains forbidden control characters"
+        ));
     }
     let canon_root = fs::canonicalize(workspace_root).map_err(|err| {
         format!(
@@ -123,7 +125,11 @@ impl WorkspaceMagitBridge {
         force_refresh: bool,
     ) -> Result<MagitSnapshot, String> {
         let confined_override = match repo_override {
-            Some(p) => Some(confine_magit_subpath(&self.workspace_root, p, "repo_override")?),
+            Some(p) => Some(confine_magit_subpath(
+                &self.workspace_root,
+                p,
+                "repo_override",
+            )?),
             None => None,
         };
         let target_dir = confined_override
@@ -310,12 +316,13 @@ impl WorkspaceMagitBridge {
             backend: snap.backend,
             ok: true,
             summary: format!(
-                "ASCENT choice={} worlds={} admissible={} cas_hit={} open_obligations={}",
+                "ASCENT choice={} worlds={} admissible={} cas_hit={} open_obligations={} confirmed_witnesses={}",
                 review.choice_status,
                 review.world_count,
                 review.admissible,
                 review.shared_prefix_cas_hit,
                 review.open_obligations.len(),
+                review.confirmed_repro_witnesses.len(),
             ),
             op_id_before: snap.aitia.op_id.clone(),
             op_id_after: snap.aitia.op_id.clone(),
@@ -471,6 +478,7 @@ impl WorkspaceMagitBridge {
                 .iter()
                 .map(|rec| project_formal_recommendation_record(rec, repo_root)),
         );
+        push_repro_witness_records(&mut records, review, repo_root);
         records
     }
 
@@ -575,4 +583,3 @@ impl PackageBridge for WorkspaceMagitBridge {
         Some(Self::to_workspace_diff_snapshot(&snap))
     }
 }
-

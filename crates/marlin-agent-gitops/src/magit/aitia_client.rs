@@ -45,10 +45,15 @@ pub struct AitiaStepReviewRequest {
     pub formal_overlay_name: Option<String>,
     pub lean_overlay_source: Option<String>,
     pub lean_overlay_name: Option<String>,
+    #[serde(default)]
+    pub open_edb_summary: Option<String>,
+    #[serde(default)]
+    pub repro_witnesses: Option<String>,
 }
 
 /// Read-only projection of a machine-executed Quint 0.33 or Lean 4.36 MR05
-/// ephemeral formal overlay (plus external sidecar vault archive paths).
+/// ephemeral formal overlay (plus external sidecar vault archive paths and
+/// live Quint ITF counterexample trace metadata).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AitiaFormalOverlayProjection {
     pub tool: String, // "quint" | "lean4"
@@ -60,6 +65,14 @@ pub struct AitiaFormalOverlayProjection {
     pub archived_overlay_path: Option<String>,
     pub archived_receipt_path: Option<String>,
     pub item_count: usize,
+    #[serde(default)]
+    pub itf_counterexample_captured: bool,
+    #[serde(default)]
+    pub itf_step_count: usize,
+    #[serde(default)]
+    pub itf_trace_digest: Option<String>,
+    #[serde(default)]
+    pub archived_itf_path: Option<String>,
 }
 
 /// Recommended upstream Deterministic Engineering formal model from the catalog.
@@ -91,6 +104,14 @@ pub struct AitiaProgressiveReviewSnapshot {
     pub quint_overlay: Option<AitiaFormalOverlayProjection>,
     pub lean_overlay: Option<AitiaFormalOverlayProjection>,
     pub recommended_formal_models: Vec<AitiaFormalModelRecommendation>,
+    #[serde(default)]
+    pub confirmed_repro_witnesses: Vec<String>,
+    #[serde(default)]
+    pub unconfirmed_repro_witnesses: Vec<String>,
+    #[serde(default)]
+    pub failed_repro_patches: Vec<String>,
+    #[serde(default)]
+    pub g2_dirty_repro_patches: Vec<String>,
 }
 
 impl AitiaProgressiveReviewSnapshot {
@@ -263,11 +284,23 @@ impl AitiaProgressiveReviewSnapshot {
                     .get("archivedReceiptPath")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned),
-                item_count: q
-                    .get("passingTests")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or(0),
+                item_count: match q.get("passingTests").and_then(Value::as_array) {
+                    Some(arr) => arr.len(),
+                    None => 0,
+                },
+                itf_counterexample_captured: q
+                    .get("itfCounterexampleCaptured")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                itf_step_count: json_u64_to_usize(q.get("itfStepCount")),
+                itf_trace_digest: q
+                    .get("itfTraceDigest")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                archived_itf_path: q
+                    .get("archivedItfPath")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
             });
 
         let lean_overlay = val
@@ -300,49 +333,72 @@ impl AitiaProgressiveReviewSnapshot {
                     .get("archivedReceiptPath")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned),
-                item_count: l
-                    .get("theorems")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or(0),
+                item_count: match l.get("theorems").and_then(Value::as_array) {
+                    Some(arr) => arr.len(),
+                    None => 0,
+                },
+                itf_counterexample_captured: false,
+                itf_step_count: 0,
+                itf_trace_digest: None,
+                archived_itf_path: None,
             });
 
-        let recommended_formal_models = val
-            .get("recommendedFormalModels")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
+        let recommended_formal_models =
+            match val.get("recommendedFormalModels").and_then(Value::as_array) {
+                Some(arr) => arr
+                    .iter()
                     .filter_map(|m| {
                         let model_id = m.get("modelId")?.as_str()?.to_owned();
                         Some(AitiaFormalModelRecommendation {
                             model_id,
                             tool: m
-                                .get("tool")
+                                .get("formalKind")
+                                .or_else(|| m.get("tool"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("unknown")
                                 .to_owned(),
                             library: m
-                                .get("library")
+                                .get("libraryPackage")
+                                .or_else(|| m.get("library"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_owned(),
                             rationale: m
-                                .get("rationale")
+                                .get("whyMatched")
+                                .or_else(|| m.get("rationale"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_owned(),
                         })
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .collect(),
+                None => Vec::new(),
+            };
+
+        let string_array = |key: &str| -> Vec<String> {
+            match val.get(key).and_then(Value::as_array) {
+                Some(arr) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        let confirmed_repro_witnesses = string_array("confirmedReproWitnesses");
+        let unconfirmed_repro_witnesses = string_array("unconfirmedReproWitnesses");
+        let failed_repro_patches = string_array("failedReproPatches");
+        let g2_dirty_repro_patches = string_array("g2DirtyReproPatches");
 
         Ok(Self {
             choice_status,
             world_count,
             admissible,
             action_authorized: false,
-            human_disposition_required: !admissible || !open_obligations.is_empty(),
+            human_disposition_required: !admissible
+                || !open_obligations.is_empty()
+                || !failed_repro_patches.is_empty()
+                || !g2_dirty_repro_patches.is_empty(),
             shared_prefix_cas_hit,
             plan_format,
             plan_valid,
@@ -354,7 +410,21 @@ impl AitiaProgressiveReviewSnapshot {
             quint_overlay,
             lean_overlay,
             recommended_formal_models,
+            confirmed_repro_witnesses,
+            unconfirmed_repro_witnesses,
+            failed_repro_patches,
+            g2_dirty_repro_patches,
         })
+    }
+}
+
+fn json_u64_to_usize(v: Option<&Value>) -> usize {
+    match v.and_then(Value::as_u64) {
+        Some(n) => match usize::try_from(n) {
+            Ok(parsed) => parsed,
+            Err(_) => usize::MAX,
+        },
+        None => 0,
     }
 }
 
@@ -539,16 +609,22 @@ impl AitiaMarlinGrpcClient {
             payload["planSexp"] = json!(plan);
         }
         if let Some(ref src) = req.formal_overlay_source {
-            payload["formalOverlaySource"] = json!(src);
+            payload["quintOverlaySource"] = json!(src);
         }
         if let Some(ref name) = req.formal_overlay_name {
-            payload["formalOverlayName"] = json!(name);
+            payload["quintOverlayName"] = json!(name);
         }
         if let Some(ref src) = req.lean_overlay_source {
             payload["leanOverlaySource"] = json!(src);
         }
         if let Some(ref name) = req.lean_overlay_name {
             payload["leanOverlayName"] = json!(name);
+        }
+        if let Some(ref summary) = req.open_edb_summary {
+            payload["openEdbSummary"] = json!(summary);
+        }
+        if let Some(ref witnesses) = req.repro_witnesses {
+            payload["reproWitnesses"] = json!(witnesses);
         }
         let raw = invoke_grpc_json_with_timeout(
             &addr,
@@ -713,7 +789,10 @@ async fn invoke_grpc_json_with_timeout(
             if let Some((k, v)) = line.split_once(':') {
                 match k.trim().to_ascii_lowercase().as_str() {
                     "content-length" => {
-                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                        content_len = v
+                            .trim()
+                            .parse::<usize>()
+                            .map_err(|e| format!("invalid content-length header: {e}"))?;
                     }
                     "grpc-status" => {
                         grpc_status = v.trim().parse::<u8>().unwrap_or(2);
@@ -895,7 +974,11 @@ mod tests {
                 "extendsModel": "oauth-token-lifecycle",
                 "archivedOverlayPath": "/tmp/vault/a.qnt",
                 "archivedReceiptPath": "/tmp/vault/a.qnt.receipt.json",
-                "passingTests": ["safePathTest", "mr05CountermodelTest"]
+                "passingTests": ["safePathTest", "mr05CountermodelTest"],
+                "itfCounterexampleCaptured": true,
+                "itfStepCount": 5,
+                "itfTraceDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "archivedItfPath": "/tmp/vault/a.qnt.itf.json"
             },
             "leanOverlayExecution": {
                 "passed": true,
@@ -910,11 +993,15 @@ mod tests {
             "recommendedFormalModels": [
                 {
                     "modelId": "oauth-token-lifecycle",
-                    "tool": "quint",
-                    "library": "@deterministic-engineering/quint-models",
-                    "rationale": "Auth token lifecycle invariants"
+                    "formalKind": "quint",
+                    "libraryPackage": "@deterministic-engineering/quint-models",
+                    "whyMatched": "Auth token lifecycle invariants"
                 }
-            ]
+            ],
+            "confirmedReproWitnesses": ["wit-confirmed-1"],
+            "unconfirmedReproWitnesses": ["wit-unconfirmed-2"],
+            "failedReproPatches": ["wit-failed-3"],
+            "g2DirtyReproPatches": ["wit-g2-4"]
         });
 
         let snap = AitiaProgressiveReviewSnapshot::from_step_review_json(&valid)
@@ -928,6 +1015,16 @@ mod tests {
         assert!(q.passed && q.countermodel_verified && q.stored_in_sidecar_vault);
         assert_eq!(q.archived_overlay_path.as_deref(), Some("/tmp/vault/a.qnt"));
         assert_eq!(q.item_count, 2);
+        assert!(q.itf_counterexample_captured);
+        assert_eq!(q.itf_step_count, 5);
+        assert_eq!(
+            q.itf_trace_digest.as_deref(),
+            Some("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            q.archived_itf_path.as_deref(),
+            Some("/tmp/vault/a.qnt.itf.json")
+        );
         let l = snap.lean_overlay.expect("lean overlay");
         assert!(l.passed && l.proof_clean && l.countermodel_verified);
         assert_eq!(
@@ -935,5 +1032,14 @@ mod tests {
             Some("/tmp/vault/b.lean")
         );
         assert_eq!(snap.recommended_formal_models.len(), 1);
+        assert_eq!(snap.recommended_formal_models[0].tool, "quint");
+        assert_eq!(
+            snap.recommended_formal_models[0].library,
+            "@deterministic-engineering/quint-models"
+        );
+        assert_eq!(snap.confirmed_repro_witnesses, vec!["wit-confirmed-1"]);
+        assert_eq!(snap.unconfirmed_repro_witnesses, vec!["wit-unconfirmed-2"]);
+        assert_eq!(snap.failed_repro_patches, vec!["wit-failed-3"]);
+        assert_eq!(snap.g2_dirty_repro_patches, vec!["wit-g2-4"]);
     }
 }
