@@ -151,6 +151,21 @@ pub struct EpochCompactResponse {
     pub compactions: u64,
 }
 
+/// Strict typed response for `POST /v1/graph-kv/epoch` (`action: "render_context"`).
+///
+/// Guarantees append-only chronological rendering of `frozen_l0_l1` followed by
+/// scoped `delta_tail` entries so linear-prefix dense-causal COW KV slabs stay
+/// 100% byte-identical across deltas until compaction at `R*`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct EpochRenderContextResponse {
+    pub epoch: u64,
+    pub frozen_l0_l1_hash: String,
+    pub delta_tail_count: usize,
+    pub frozen_prefix_bytes: usize,
+    pub delta_tail_bytes: usize,
+    pub rendered_context: String,
+}
+
 #[derive(Serialize)]
 struct WireEpochIngestRequest<'a> {
     action: &'static str,
@@ -179,6 +194,11 @@ struct WireOptimalEpochPeriodRequest {
 struct WireEpochCompactRequest<'a> {
     action: &'static str,
     backbone: &'a str,
+}
+
+#[derive(Serialize)]
+struct WireEpochRenderContextRequest {
+    action: &'static str,
 }
 
 /// Multi-peer coordinator bridging Marlin gRPC peers to Kontinuum's shared
@@ -330,5 +350,36 @@ impl PeerSessionCoordinator {
             backbone,
         };
         self.client.post_typed("/v1/graph-kv/epoch", &wire).await
+    }
+
+    /// Renders the prefix-stable shared Org context (`frozen_l0_l1` + chronological
+    /// append-only `delta_tail`) from Kontinuum (`POST /v1/graph-kv/epoch`,
+    /// `action: "render_context"`). Fails closed if reported byte lengths disagree
+    /// with the rendered payload.
+    pub async fn render_epoch_context(
+        &self,
+    ) -> Result<EpochRenderContextResponse, KontinuumBridgeError> {
+        let wire = WireEpochRenderContextRequest {
+            action: "render_context",
+        };
+        let resp: EpochRenderContextResponse =
+            self.client.post_typed("/v1/graph-kv/epoch", &wire).await?;
+        let expected_len = resp
+            .frozen_prefix_bytes
+            .checked_add(resp.delta_tail_bytes)
+            .ok_or_else(|| {
+                KontinuumBridgeError::Protocol(
+                    "Kontinuum render_context byte lengths overflowed usize".to_owned(),
+                )
+            })?;
+        if resp.rendered_context.len() != expected_len {
+            return Err(KontinuumBridgeError::Protocol(format!(
+                "Kontinuum render_context byte-length mismatch: rendered {} != frozen {} + delta {}",
+                resp.rendered_context.len(),
+                resp.frozen_prefix_bytes,
+                resp.delta_tail_bytes
+            )));
+        }
+        Ok(resp)
     }
 }

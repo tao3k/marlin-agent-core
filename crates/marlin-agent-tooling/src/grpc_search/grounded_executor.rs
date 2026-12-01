@@ -21,7 +21,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use tokio::task::JoinSet;
+
+use super::component_audit::{
+    ComponentAuditCallRecord, DeltaTailUpdateOutcome, PartitionedAuditOutcome,
+    PartitionedAuditRequest, partition_modules_by_dependency_edges, render_component_audit_prompt,
+};
 use super::consult_pipeline::{AsyncFrontierConsultPipeline, FrontierConsultReply};
 use super::frontier_adapter::{
     AnthropicFrontierConsultClient, CompactionOutcome, EpochCompactionGovernor,
@@ -35,7 +42,9 @@ use super::grounding_gate::{
 use super::kontinuum_bridge::{
     ClaimKind, FrontierWritebackResponse, KontinuumBridgeError, WritebackTier,
 };
-use super::peer_coordinator::{FindingId, PeerAdvisoryWritebackRequest, PeerSessionCoordinator};
+use super::peer_coordinator::{
+    EpochIngestRequest, FindingId, PeerAdvisoryWritebackRequest, PeerSessionCoordinator,
+};
 
 /// Explicit telemetry counters for [`GroundedConsultationExecutor`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -362,6 +371,208 @@ impl GroundedConsultationExecutor {
         self.governor
             .record_delta_and_maybe_compact(peers, backbone_tokens, delta_scope_tokens, next_backbone)
             .await
+    }
+
+    /// Executes an `R*`-governed prefix-stable Org update:
+    /// - When `delta_tail_count + 1 < R*`, appends ONLY `scoped_delta_payload`
+    ///   via `ingest_epoch_tasks(replace_backbone: false)` so immutable
+    ///   `frozen_l0_l1` COW prefix slabs stay 100% byte-identical (0-ULP
+    ///   dense-causal KV hit), then renders the updated context via
+    ///   `render_epoch_context`.
+    /// - When `delta_tail_count + 1 >= R*`, folds deltas into `compacted_backbone`
+    ///   via `compact_epoch_backbone`, advancing the authoritative epoch counter.
+    pub async fn apply_delta_tail_or_compact(
+        &self,
+        peers: u32,
+        backbone_tokens: u32,
+        delta_scope_tokens: u32,
+        scoped_delta_payload: &str,
+        compacted_backbone: &str,
+    ) -> Result<DeltaTailUpdateOutcome, KontinuumBridgeError> {
+        if scoped_delta_payload.trim().is_empty() {
+            return Err(KontinuumBridgeError::Protocol(
+                "scoped_delta_payload must be non-empty".to_owned(),
+            ));
+        }
+        if compacted_backbone.trim().is_empty() {
+            return Err(KontinuumBridgeError::Protocol(
+                "compacted_backbone must be non-empty".to_owned(),
+            ));
+        }
+        let optimal_period = self
+            .coordinator
+            .optimal_epoch_period(peers, backbone_tokens, delta_scope_tokens)
+            .await?
+            .optimal_period;
+        let before = self.coordinator.render_epoch_context().await?;
+        let next_delta_count = u32::try_from(before.delta_tail_count.saturating_add(1))
+            .map_err(|_| {
+                KontinuumBridgeError::Protocol("delta_tail_count overflowed u32".to_owned())
+            })?;
+
+        if next_delta_count < optimal_period {
+            self.coordinator
+                .ingest_epoch_tasks(&EpochIngestRequest {
+                    progressive_org: scoped_delta_payload,
+                    ready_tasks: &[],
+                    replace_backbone: false,
+                })
+                .await?;
+            let rendered = self.coordinator.render_epoch_context().await?;
+            Ok(DeltaTailUpdateOutcome::AppendedDeltaTail {
+                optimal_period,
+                rendered,
+            })
+        } else {
+            let compacted = self
+                .coordinator
+                .compact_epoch_backbone(compacted_backbone)
+                .await?;
+            let rendered = self.coordinator.render_epoch_context().await?;
+            Ok(DeltaTailUpdateOutcome::CompactedBackbone {
+                optimal_period,
+                compacted,
+                rendered,
+            })
+        }
+    }
+
+    /// Partitions `req.target_modules` along Marlin Open EDB dependency edges
+    /// into disjoint connected components and executes bounded, concurrent
+    /// component-scoped Frontier audits via official `tokio::task::JoinSet`,
+    /// recording exact per-request wall-clock telemetry and writing back every
+    /// component's finding under Anti-LWW epoch fencing (`oracle_verified = false`).
+    pub async fn execute_component_partitioned_audit(
+        &self,
+        req: &PartitionedAuditRequest<'_>,
+    ) -> Result<PartitionedAuditOutcome, KontinuumBridgeError> {
+        if req.finding_id_prefix.trim().is_empty() {
+            return Err(KontinuumBridgeError::Protocol(
+                "PartitionedAuditRequest.finding_id_prefix must be non-empty".to_owned(),
+            ));
+        }
+        if req.system_prompt.trim().is_empty() {
+            return Err(KontinuumBridgeError::Protocol(
+                "PartitionedAuditRequest.system_prompt must be non-empty".to_owned(),
+            ));
+        }
+        if req.component_question.trim().is_empty() {
+            return Err(KontinuumBridgeError::Protocol(
+                "PartitionedAuditRequest.component_question must be non-empty".to_owned(),
+            ));
+        }
+        if req.max_parallel_wall_sla_ms == 0 {
+            return Err(KontinuumBridgeError::Protocol(
+                "PartitionedAuditRequest.max_parallel_wall_sla_ms must be positive".to_owned(),
+            ));
+        }
+
+        let components =
+            partition_modules_by_dependency_edges(req.target_modules, req.dependency_edges)?;
+
+        // Resolve ALL immutable raw spans BEFORE spawning any concurrent request (fail closed!).
+        let mut prepared: Vec<(String, Vec<String>, String, FindingId)> =
+            Vec::with_capacity(components.len());
+        for comp in components {
+            let id_refs: Vec<&str> = comp.module_ids.iter().map(String::as_str).collect();
+            let spans = pull_direct_raw_spans(&id_refs, req.raw_catalog)?;
+            let prompt = render_component_audit_prompt(&comp, &spans, req.component_question)?;
+            let fid = FindingId::try_new(format!(
+                "{}-{}",
+                req.finding_id_prefix.trim(),
+                comp.component_id
+            ))?;
+            prepared.push((comp.component_id, comp.module_ids, prompt, fid));
+        }
+
+        let total_started = Instant::now();
+        let mut join_set: JoinSet<Result<ComponentAuditCallRecord, KontinuumBridgeError>> =
+            JoinSet::new();
+
+        for (comp_id, mod_ids, prompt, fid) in prepared {
+            let frontier = self.frontier.clone();
+            let coordinator = self.coordinator.clone();
+            let system_prompt = req.system_prompt.to_owned();
+            let claim_kind = req.claim_kind.clone();
+            let consult_epoch = req.consult_epoch;
+            let target_key = format!("component_audit::{comp_id}");
+
+            join_set.spawn(async move {
+                let call_started = Instant::now();
+                let (reply, usage) = frontier.consult_packet(&system_prompt, &prompt).await?;
+                let writeback = coordinator
+                    .writeback_advisory(&PeerAdvisoryWritebackRequest {
+                        consult_epoch,
+                        finding_id: &fid,
+                        claim_kind: &claim_kind,
+                        target_key: &target_key,
+                        value: &reply.finding_value,
+                        oracle_verified: false,
+                        provider: &reply.provider,
+                    })
+                    .await?;
+                let request_wall_ms =
+                    u64::try_from(call_started.elapsed().as_millis()).map_err(|_| {
+                        KontinuumBridgeError::Protocol(
+                            "component request wall_ms overflowed u64".to_owned(),
+                        )
+                    })?;
+                Ok(ComponentAuditCallRecord {
+                    component_id: comp_id,
+                    module_ids: mod_ids,
+                    request_wall_ms,
+                    usage,
+                    reply,
+                    writeback,
+                })
+            });
+        }
+
+        let mut records: Vec<ComponentAuditCallRecord> = Vec::with_capacity(join_set.len());
+        while let Some(joined) = join_set.join_next().await {
+            let rec = joined.map_err(|e| {
+                KontinuumBridgeError::Io(format!("component audit task join failed: {e}"))
+            })??;
+            self.record_cloud_turn_metrics(true, &rec.writeback)?;
+            records.push(rec);
+        }
+
+        let total_parallel_wall_ms =
+            u64::try_from(total_started.elapsed().as_millis()).map_err(|_| {
+                KontinuumBridgeError::Protocol("parallel wall_ms overflowed u64".to_owned())
+            })?;
+        records.sort_by(|a, b| a.component_id.cmp(&b.component_id));
+
+        let mut sum_component_wall_ms: u64 = 0;
+        let mut max_component_wall_ms: u64 = 0;
+        let mut total_input_tokens: u64 = 0;
+        let mut total_output_tokens: u64 = 0;
+        for rec in &records {
+            sum_component_wall_ms = sum_component_wall_ms.saturating_add(rec.request_wall_ms);
+            if rec.request_wall_ms > max_component_wall_ms {
+                max_component_wall_ms = rec.request_wall_ms;
+            }
+            total_input_tokens = total_input_tokens.saturating_add(rec.usage.input_tokens);
+            total_output_tokens = total_output_tokens.saturating_add(rec.usage.output_tokens);
+        }
+
+        let parallel_speedup_ratio = if total_parallel_wall_ms > 0 {
+            sum_component_wall_ms as f64 / total_parallel_wall_ms as f64
+        } else {
+            1.0
+        };
+        let within_wall_sla = total_parallel_wall_ms <= req.max_parallel_wall_sla_ms;
+
+        Ok(PartitionedAuditOutcome {
+            components: records,
+            total_parallel_wall_ms,
+            sum_component_wall_ms,
+            max_component_wall_ms,
+            parallel_speedup_ratio,
+            within_wall_sla,
+            total_input_tokens,
+            total_output_tokens,
+        })
     }
 
     fn record_cloud_turn_metrics(

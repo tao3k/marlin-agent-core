@@ -6,6 +6,7 @@
 //! razor-thin `ToolRuntime` client replacing ad hoc cross-layer search glue.
 
 mod client;
+pub mod component_audit;
 pub mod consult_pipeline;
 mod frontier;
 pub mod frontier_adapter;
@@ -21,6 +22,11 @@ pub mod structural_drift;
 pub use client::{
     GrpcSearchToolHandler, LoopbackSearchGrpcServer, declaration_from_tool_schema_entry,
     tool_schema_entries_from_declarations,
+};
+pub use component_audit::{
+    AuditComponent, ComponentAuditCallRecord, DeltaTailUpdateOutcome, ModuleDependencyEdge,
+    PartitionedAuditOutcome, PartitionedAuditRequest, partition_modules_by_dependency_edges,
+    render_component_audit_prompt,
 };
 pub use consult_pipeline::{
     AsyncConsultDispatchRequest, AsyncFrontierConsultPipeline, ConsultDispatchOutcome,
@@ -60,9 +66,9 @@ pub use kontinuum_bridge::{
     TtlWindowDecision, WritebackTier,
 };
 pub use peer_coordinator::{
-    BridgeDriftMetrics, EpochCompactResponse, EpochIngestRequest, EpochIngestResponse, FindingId,
-    LiveSessionId, OptimalEpochPeriodResponse, PeerAdvisoryWritebackRequest, PeerId,
-    PeerSessionCoordinator, PeerTaskCommitResponse, TaskId,
+    BridgeDriftMetrics, EpochCompactResponse, EpochIngestRequest, EpochIngestResponse,
+    EpochRenderContextResponse, FindingId, LiveSessionId, OptimalEpochPeriodResponse,
+    PeerAdvisoryWritebackRequest, PeerId, PeerSessionCoordinator, PeerTaskCommitResponse, TaskId,
 };
 pub use structural_drift::{
     WorkspaceDriftReconcileReport, WorkspaceStructuralDrift, WorkspaceStructuralSnapshot,
