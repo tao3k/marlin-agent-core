@@ -9,6 +9,7 @@ mod client;
 pub mod consult_pipeline;
 mod frontier;
 pub mod frontier_adapter;
+pub mod grounded_executor;
 pub mod grounding_gate;
 mod index_handle;
 pub mod kontinuum_bridge;
@@ -33,6 +34,10 @@ pub use frontier_adapter::{
     ENV_MARLIN_FRONTIER_MAX_TOKENS, ENV_MARLIN_FRONTIER_PROVIDER, ENV_MARLIN_FRONTIER_TIMEOUT_MS,
     EpochCompactionGovernor, FrontierUsageTelemetry, GovernorMetrics, OraclePromotionRequest,
     OracleVerdict, render_distilled_packet_prompt,
+};
+pub use grounded_executor::{
+    GroundedConsultationExecutor, GroundedExecutorMetrics, GroundedTurnOutcome,
+    GroundedTurnRequest,
 };
 pub use grounding_gate::{
     Arm2ComparisonInput, Arm2ComparisonMetrics, CampaignDisposition, CampaignEnvelopePolicy,

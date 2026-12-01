@@ -300,6 +300,7 @@ fn arm2_centric_campaign_evaluator_reproduces_phase6_breakeven_and_gating() {
         require_zero_missed_critical_facts: true,
         require_raw_evidence_pull_through: true,
         require_all_benchmark_defects_detected: true,
+        max_benchmark_decoy_false_positives: 0,
     };
 
     // Reproduce Phase 6 Arm 4b (Qwen2.5-3B) exact numbers vs Arm 2 ($0.004856, 13,422.7 ms):
@@ -319,6 +320,8 @@ fn arm2_centric_campaign_evaluator_reproduces_phase6_breakeven_and_gating() {
         secondary_facts_total: 32,
         benchmark_defects_detected: 2,
         benchmark_defects_total: 2,
+        benchmark_decoys_falsely_flagged: 0,
+        benchmark_decoys_total: 0,
         raw_evidence_pull_through_enabled: false,
     };
 
@@ -396,12 +399,23 @@ fn arm2_centric_campaign_evaluator_reproduces_phase6_breakeven_and_gating() {
     let p7_3b_grounded_admitted = Arm2ComparisonInput {
         critical_facts_matched: 32,
         secondary_facts_matched: 32,
+        benchmark_defects_detected: 4,
+        benchmark_defects_total: 4,
+        benchmark_decoys_falsely_flagged: 0,
+        benchmark_decoys_total: 2,
         raw_evidence_pull_through_enabled: true,
         assumed_shadow_usd_per_gpu_hr: 0.50,
-        ..phase6_3b_ungrounded
+        ..phase6_3b_ungrounded.clone()
     };
     let res_admitted = evaluate_campaign_disposition(&p7_3b_grounded_admitted, &strict_policy)
         .expect("admitted eval");
+    assert_eq!(res_admitted.metrics.decoy_false_positive_ratio, Some(0.0));
+    assert!(
+        res_admitted
+            .metrics
+            .benchmark_defect_summary
+            .contains("4/4 defects detected (0 missed), 0/2 red-herring decoys falsely flagged in benchmark suite; does not generalize to universal FN/FP rates")
+    );
     match res_admitted.disposition {
         CampaignDisposition::ConditionalAdopt {
             model_version,
@@ -416,9 +430,42 @@ fn arm2_centric_campaign_evaluator_reproduces_phase6_breakeven_and_gating() {
                     .iter()
                     .any(|c| c.contains("raw_evidence_pull_through=enabled"))
             );
+            assert!(
+                conditions
+                    .iter()
+                    .any(|c| c.contains("benchmark_decoy_fp=0/2 <= max 0"))
+            );
         }
         other => panic!("expected ConditionalAdopt, got {other:?}"),
     }
+
+    // False-positive red-herring decoy alarm (1/2 decoys falsely flagged) MUST reject full path BEFORE economics!
+    let p8_decoy_fp = Arm2ComparisonInput {
+        benchmark_decoys_falsely_flagged: 1,
+        ..p7_3b_grounded_admitted.clone()
+    };
+    let res_fp = evaluate_campaign_disposition(&p8_decoy_fp, &strict_policy).expect("fp eval");
+    assert_eq!(res_fp.metrics.decoy_false_positive_ratio, Some(0.5));
+    match res_fp.disposition {
+        CampaignDisposition::RejectFullPath { reasons, .. } => {
+            assert!(
+                reasons
+                    .iter()
+                    .any(|r| r.contains("falsely flagged 1/2 clean red-herring decoys"))
+            );
+        }
+        other => panic!("expected RejectFullPath on decoy FP, got {other:?}"),
+    }
+
+    // Invalid decoy FP > total fails closed
+    let p8_bad_decoy = Arm2ComparisonInput {
+        benchmark_decoys_falsely_flagged: 3,
+        ..p7_3b_grounded_admitted
+    };
+    assert!(matches!(
+        evaluate_campaign_disposition(&p8_bad_decoy, &strict_policy),
+        Err(KontinuumBridgeError::Protocol(_))
+    ));
 }
 
 #[tokio::test]

@@ -466,6 +466,8 @@ pub struct Arm2ComparisonInput {
     pub secondary_facts_total: usize,
     pub benchmark_defects_detected: usize,
     pub benchmark_defects_total: usize,
+    pub benchmark_decoys_falsely_flagged: usize,
+    pub benchmark_decoys_total: usize,
     pub raw_evidence_pull_through_enabled: bool,
 }
 
@@ -477,6 +479,7 @@ pub struct CampaignEnvelopePolicy {
     pub require_zero_missed_critical_facts: bool,
     pub require_raw_evidence_pull_through: bool,
     pub require_all_benchmark_defects_detected: bool,
+    pub max_benchmark_decoy_false_positives: usize,
 }
 
 impl CampaignEnvelopePolicy {
@@ -512,6 +515,7 @@ pub struct Arm2ComparisonMetrics {
     pub breakeven_usd_per_gpu_hr: Option<f64>,
     pub critical_recall_ratio: f64,
     pub secondary_recall_ratio: f64,
+    pub decoy_false_positive_ratio: Option<f64>,
     pub benchmark_defect_summary: String,
 }
 
@@ -610,6 +614,11 @@ pub fn evaluate_campaign_disposition(
             "benchmark_defects_detected cannot exceed benchmark_defects_total".to_owned(),
         ));
     }
+    if input.benchmark_decoys_falsely_flagged > input.benchmark_decoys_total {
+        return Err(KontinuumBridgeError::Protocol(
+            "benchmark_decoys_falsely_flagged cannot exceed benchmark_decoys_total".to_owned(),
+        ));
+    }
 
     let local_gpu_hours = input.candidate_local_gpu_ms / MS_PER_HOUR;
     let local_compute_usd = local_gpu_hours * input.assumed_shadow_usd_per_gpu_hr;
@@ -642,10 +651,25 @@ pub fn evaluate_campaign_disposition(
         input.secondary_facts_matched as f64 / input.secondary_facts_total as f64
     };
     let missed_defects = input.benchmark_defects_total - input.benchmark_defects_detected;
-    let benchmark_defect_summary = format!(
-        "{}/{} detected ({missed_defects} missed in benchmark suite; does not generalize to universal FN rate)",
-        input.benchmark_defects_detected, input.benchmark_defects_total
-    );
+    let decoy_false_positive_ratio = if input.benchmark_decoys_total == 0 {
+        None
+    } else {
+        Some(input.benchmark_decoys_falsely_flagged as f64 / input.benchmark_decoys_total as f64)
+    };
+    let benchmark_defect_summary = if input.benchmark_decoys_total == 0 {
+        format!(
+            "{}/{} detected ({missed_defects} missed in benchmark suite; does not generalize to universal FN rate)",
+            input.benchmark_defects_detected, input.benchmark_defects_total
+        )
+    } else {
+        format!(
+            "{}/{} defects detected ({missed_defects} missed), {}/{} red-herring decoys falsely flagged in benchmark suite; does not generalize to universal FN/FP rates",
+            input.benchmark_defects_detected,
+            input.benchmark_defects_total,
+            input.benchmark_decoys_falsely_flagged,
+            input.benchmark_decoys_total
+        )
+    };
 
     let metrics = Arm2ComparisonMetrics {
         local_compute_usd,
@@ -658,6 +682,7 @@ pub fn evaluate_campaign_disposition(
         breakeven_usd_per_gpu_hr,
         critical_recall_ratio,
         secondary_recall_ratio,
+        decoy_false_positive_ratio,
         benchmark_defect_summary,
     };
 
@@ -681,6 +706,14 @@ pub fn evaluate_campaign_disposition(
         quality_failures.push(format!(
             "missed {missed_defects}/{} planted defects in benchmark suite",
             input.benchmark_defects_total
+        ));
+    }
+    if input.benchmark_decoys_falsely_flagged > policy.max_benchmark_decoy_false_positives {
+        quality_failures.push(format!(
+            "falsely flagged {}/{} clean red-herring decoys in benchmark suite (max allowed {})",
+            input.benchmark_decoys_falsely_flagged,
+            input.benchmark_decoys_total,
+            policy.max_benchmark_decoy_false_positives
         ));
     }
     if policy.require_raw_evidence_pull_through && !input.raw_evidence_pull_through_enabled {
@@ -748,6 +781,14 @@ pub fn evaluate_campaign_disposition(
         conditions.push(format!(
             "shadow_gpu_rate=${:.2}/GPU-hr <= breakeven ${be:.3}/GPU-hr vs Arm 2",
             input.assumed_shadow_usd_per_gpu_hr
+        ));
+    }
+    if input.benchmark_decoys_total > 0 {
+        conditions.push(format!(
+            "benchmark_decoy_fp={}/{} <= max {}",
+            input.benchmark_decoys_falsely_flagged,
+            input.benchmark_decoys_total,
+            policy.max_benchmark_decoy_false_positives
         ));
     }
 

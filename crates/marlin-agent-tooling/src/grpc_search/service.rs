@@ -36,7 +36,8 @@ use super::kontinuum_bridge::{
     ReconcileReclaimResponse,
 };
 use super::consult_pipeline::AsyncFrontierConsultPipeline;
-use super::frontier_adapter::EpochCompactionGovernor;
+use super::frontier_adapter::{AnthropicFrontierConsultClient, EpochCompactionGovernor};
+use super::grounded_executor::GroundedConsultationExecutor;
 use super::grounding_gate::VerbatimEvidenceGrounder;
 use super::peer_coordinator::{BridgeDriftMetrics, PeerSessionCoordinator};
 use super::structural_drift::{WorkspaceDriftReconcileReport, WorkspaceStructuralSnapshot};
@@ -255,6 +256,34 @@ impl SearchGatewayService {
     #[must_use]
     pub fn grounding_verifier(&self) -> VerbatimEvidenceGrounder {
         VerbatimEvidenceGrounder::new()
+    }
+
+    /// Constructs a closed-loop [`GroundedConsultationExecutor`] connecting
+    /// difficulty routing, verbatim critical-fact grounding, live Frontier
+    /// consultation, Anti-LWW epoch-fenced writeback, oracle promotion, and
+    /// dynamic `R*` compaction over this service's attached Kontinuum bridge.
+    /// Fails closed if no Kontinuum bridge is attached.
+    pub fn grounded_executor(
+        &self,
+        frontier: AnthropicFrontierConsultClient,
+    ) -> Result<GroundedConsultationExecutor, KontinuumBridgeError> {
+        Ok(GroundedConsultationExecutor::new(
+            self.peer_coordinator()?,
+            self.consult_pipeline()?,
+            self.epoch_compaction_governor()?,
+            self.grounding_verifier(),
+            frontier,
+        ))
+    }
+
+    /// Convenience constructor reading live Frontier credentials from process
+    /// environment via [`AnthropicFrontierConsultClient::from_env`]. Fails
+    /// closed on any missing or invalid bridge or Frontier configuration.
+    pub fn grounded_executor_from_env(
+        &self,
+    ) -> Result<GroundedConsultationExecutor, KontinuumBridgeError> {
+        let frontier = AnthropicFrontierConsultClient::from_env()?;
+        self.grounded_executor(frontier)
     }
 
     /// Snapshots automated structural-drift reconciliation telemetry counters.
