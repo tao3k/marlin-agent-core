@@ -17,8 +17,10 @@ use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierBuffer, IdentifierKind, ObjectKind,
     RootedSchemeObject, SchemeScalar,
 };
+use marlin_agent_gitops::working_copy::WorkingCopyIsolationProvider;
 use marlin_agent_graph::{
-    MarlinDispatchEnvelope, MarlinExecutionReceipt, ReceiptReconciliationDecision, TaskActorCursor,
+    GovernedContextCapsule, MarlinDispatchEnvelope, MarlinExecutionReceipt,
+    ReceiptReconciliationDecision, TaskActorCursor,
 };
 use marlin_agent_runtime::ModelToolDeclaration;
 use marlin_agent_search_engine::{
@@ -29,9 +31,10 @@ use marlin_agent_search_engine::{
 };
 use marlin_agent_tooling::decode_tooling;
 use marlin_gerbil_scheme::{
-    GraphEngineDispatchProjection, decode_graph_engine_dispatch_vector,
+    GraphEngineDispatchProjection, GraphEngineGovernedContextProjection,
+    decode_graph_engine_dispatch_vector, decode_graph_engine_governed_context_vector,
     decode_graph_engine_reconcile_vector, encode_graph_engine_dispatch_request,
-    encode_graph_engine_reconcile_request,
+    encode_graph_engine_governed_context_request, encode_graph_engine_reconcile_request,
 };
 
 use super::governance::{ProjectedCedarPolicySpec, ProjectedHarnessGovernance};
@@ -123,6 +126,18 @@ enum SchemeVmCommand {
         receipt: MarlinExecutionReceipt,
         reply: mpsc::SyncSender<Result<ReceiptReconciliationDecision, String>>,
     },
+    ProjectGovernedContext {
+        scheme_dir: String,
+        capsule: GovernedContextCapsule,
+        reply: mpsc::SyncSender<Result<GraphEngineGovernedContextProjection, String>>,
+    },
+    SelectWorkingCopyProvider {
+        scheme_dir: String,
+        git_worktree_available: bool,
+        worktrunk_available: bool,
+        prefer_worktrunk: bool,
+        reply: mpsc::SyncSender<Result<Option<WorkingCopyIsolationProvider>, String>>,
+    },
 }
 
 #[derive(Default)]
@@ -132,6 +147,8 @@ struct CachedVmExports<'a> {
     harness_trajectory: Option<(String, RootedSchemeObject<'a>)>,
     graph_engine_dispatch: Option<(String, RootedSchemeObject<'a>)>,
     graph_engine_reconcile: Option<(String, RootedSchemeObject<'a>)>,
+    graph_engine_governed_context: Option<(String, RootedSchemeObject<'a>)>,
+    gitops_working_copy: Option<(String, RootedSchemeObject<'a>)>,
 }
 
 fn harness_scheme_vm_sender() -> &'static mpsc::Sender<SchemeVmCommand> {
@@ -167,6 +184,12 @@ fn harness_scheme_vm_sender() -> &'static mpsc::Sender<SchemeVmCommand> {
                                     let _ = reply.send(Err(msg));
                                 }
                                 SchemeVmCommand::ReconcileGraphEngineReceipt { reply, .. } => {
+                                    let _ = reply.send(Err(msg));
+                                }
+                                SchemeVmCommand::ProjectGovernedContext { reply, .. } => {
+                                    let _ = reply.send(Err(msg));
+                                }
+                                SchemeVmCommand::SelectWorkingCopyProvider { reply, .. } => {
                                     let _ = reply.send(Err(msg));
                                 }
                             }
@@ -275,6 +298,36 @@ fn handle_vm_command<'a>(
                 &cursor,
                 &receipt,
                 &mut exports.graph_engine_reconcile,
+            );
+            let _ = reply.send(outcome);
+        }
+        SchemeVmCommand::ProjectGovernedContext {
+            scheme_dir,
+            capsule,
+            reply,
+        } => {
+            let outcome = project_governed_context_on_vm(
+                rt,
+                &scheme_dir,
+                &capsule,
+                &mut exports.graph_engine_governed_context,
+            );
+            let _ = reply.send(outcome);
+        }
+        SchemeVmCommand::SelectWorkingCopyProvider {
+            scheme_dir,
+            git_worktree_available,
+            worktrunk_available,
+            prefer_worktrunk,
+            reply,
+        } => {
+            let outcome = select_working_copy_provider_on_vm(
+                rt,
+                &scheme_dir,
+                git_worktree_available,
+                worktrunk_available,
+                prefer_worktrunk,
+                &mut exports.gitops_working_copy,
             );
             let _ = reply.send(outcome);
         }
@@ -485,6 +538,80 @@ fn reconcile_graph_engine_receipt_on_vm<'a>(
         .call_rooted(proc, &input)
         .map_err(|e| format!("call marlin-graph-engine-reconcile-receipt-vector-abi failed: {e}"))?;
     decode_graph_engine_reconcile_vector(raw).map_err(|e| e.to_string())
+}
+
+fn project_governed_context_on_vm<'a>(
+    rt: &'a GerbilRuntime,
+    scheme_dir: &str,
+    capsule: &GovernedContextCapsule,
+    slot: &mut Option<(String, RootedSchemeObject<'a>)>,
+) -> Result<GraphEngineGovernedContextProjection, String> {
+    let proc = resolve_cached_export(
+        rt,
+        scheme_dir,
+        ":marlin-agent-core/c-abi/graph-engine",
+        "marlin-graph-engine-governed-context-vector-abi",
+        slot,
+    )?;
+    let input =
+        encode_graph_engine_governed_context_request(rt, capsule).map_err(|e| e.to_string())?;
+    let raw = rt
+        .call_rooted(proc, &input)
+        .map_err(|e| format!("call marlin-graph-engine-governed-context-vector-abi failed: {e}"))?;
+    decode_graph_engine_governed_context_vector(raw).map_err(|e| e.to_string())
+}
+
+fn select_working_copy_provider_on_vm<'a>(
+    rt: &'a GerbilRuntime,
+    scheme_dir: &str,
+    git_worktree_available: bool,
+    worktrunk_available: bool,
+    prefer_worktrunk: bool,
+    slot: &mut Option<(String, RootedSchemeObject<'a>)>,
+) -> Result<Option<WorkingCopyIsolationProvider>, String> {
+    let proc = resolve_cached_export(
+        rt,
+        scheme_dir,
+        ":marlin-agent-core/gitops/bridge",
+        "select-working-copy-provider",
+        slot,
+    )?;
+    let git = rt
+        .scalar_object(SchemeScalar::Boolean(git_worktree_available))
+        .map_err(|e| e.to_string())?;
+    let worktrunk = rt
+        .scalar_object(SchemeScalar::Boolean(worktrunk_available))
+        .map_err(|e| e.to_string())?;
+    let prefer = rt
+        .scalar_object(SchemeScalar::Boolean(prefer_worktrunk))
+        .map_err(|e| e.to_string())?;
+    let req = rt
+        .collection_from_objects(CollectionKind::Vector, &[&git, &worktrunk, &prefer])
+        .map_err(|e| e.to_string())?
+        .into_object();
+    let raw = rt
+        .call_rooted(proc, &req)
+        .map_err(|e| format!("call select-working-copy-provider failed: {e}"))?;
+    match raw.as_ref().kind().map_err(|e| e.to_string())? {
+        ObjectKind::Boolean => match raw.as_ref().scalar().map_err(|e| e.to_string())? {
+            SchemeScalar::Boolean(false) => Ok(None),
+            _ => Err("select-working-copy-provider returned unexpected boolean #t".to_owned()),
+        },
+        ObjectKind::Symbol => match decode_sym(raw)?.as_str() {
+            "git-worktree" if git_worktree_available => {
+                Ok(Some(WorkingCopyIsolationProvider::GitWorktree))
+            }
+            "worktrunk" if worktrunk_available => {
+                Ok(Some(WorkingCopyIsolationProvider::Worktrunk))
+            }
+            other => Err(format!(
+                "select-working-copy-provider returned unavailable or invalid provider `{other}`"
+            )),
+        },
+        other => Err(format!(
+            "select-working-copy-provider returned unexpected object kind {other:?}"
+        )),
+    }
 }
 
 fn decode_sym(val: RootedSchemeObject<'_>) -> Result<String, String> {
@@ -853,6 +980,49 @@ impl HarnessSchemeBridge {
                 scheme_dir: self.scheme_dir.clone(),
                 cursor: cursor.clone(),
                 receipt: receipt.clone(),
+                reply: tx,
+            })
+            .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;
+        rx.recv()
+            .map_err(|_| "harness Scheme VM reply dropped".to_owned())?
+    }
+
+    /// Admit a `GovernedContextCapsule` (Slice 52 Lethal-Trifecta `nono` kernel
+    /// sandbox gate + L3 defeater floor + Cedar policy handoff + Design 165 detour)
+    /// through `agentic-ai-lab`'s Scheme `nono-sandbox` & `governed-context-bridge`
+    /// composed by `marlin-agent-core/scheme/graph-engine`.
+    pub fn project_governed_context(
+        &self,
+        capsule: &GovernedContextCapsule,
+    ) -> Result<GraphEngineGovernedContextProjection, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        harness_scheme_vm_sender()
+            .send(SchemeVmCommand::ProjectGovernedContext {
+                scheme_dir: self.scheme_dir.clone(),
+                capsule: capsule.clone(),
+                reply: tx,
+            })
+            .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;
+        rx.recv()
+            .map_err(|_| "harness Scheme VM reply dropped".to_owned())?
+    }
+
+    /// Select the GitOps working-copy isolation provider (`git-worktree` or
+    /// `worktrunk`) through `agentic-ai-lab`'s Scheme `gitops` library composed
+    /// by `marlin-agent-core/scheme/gitops` (`:marlin-agent-core/gitops/bridge`).
+    pub fn select_working_copy_provider(
+        &self,
+        git_worktree_available: bool,
+        worktrunk_available: bool,
+        prefer_worktrunk: bool,
+    ) -> Result<Option<WorkingCopyIsolationProvider>, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        harness_scheme_vm_sender()
+            .send(SchemeVmCommand::SelectWorkingCopyProvider {
+                scheme_dir: self.scheme_dir.clone(),
+                git_worktree_available,
+                worktrunk_available,
+                prefer_worktrunk,
                 reply: tx,
             })
             .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;

@@ -17,16 +17,18 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
+use marlin_agent_gitops::working_copy::WorkingCopyIsolationProvider;
 use marlin_agent_graph::{
-    DispatchRequestId, ExecutionReceiptStatus, FencingEpoch, GraphDispatchOperation,
-    GraphSubstrateTarget, MarlinDispatchEnvelope, MarlinExecutionReceipt, TaskActorCursor,
-    TaskActorId, TaskActorScopeMode, TaskActorStatus,
+    DetourMode, DisclosureDepth, DispatchRequestId, ExecutionReceiptStatus, FencingEpoch,
+    GovernedContextCapsule, GraphDispatchOperation, GraphSubstrateTarget, KvPrefixDigest,
+    MarlinDispatchEnvelope, MarlinExecutionReceipt, TaskActorCursor, TaskActorId,
+    TaskActorScopeMode, TaskActorStatus,
 };
 use marlin_agent_kernel::{
     GraphLoopContinuationInput, GraphLoopContinuationPlanner, GraphNodeExecutor,
     TokioGraphLoopController, TokioGraphLoopKernel,
 };
-use marlin_gerbil_scheme::GraphEngineDispatchProjection;
+use marlin_gerbil_scheme::{GraphEngineDispatchProjection, GraphEngineGovernedContextProjection};
 use marlin_agent_protocol::{
     AgentTraceSpanRecord, GraphLoopContinuationAction, GraphLoopContinuationDecision,
     GraphLoopContinuationReceipt, GraphLoopEvidencePolicy, GraphLoopExecutionRequest,
@@ -223,6 +225,8 @@ pub struct LiveAitiaReviewReport {
     pub graph_engine_admitted_dispatches: usize,
     pub graph_engine_reconciled_receipts: usize,
     pub final_fencing_epoch: u64,
+    pub working_copy_provider: Option<String>,
+    pub governed_context_admitted: bool,
     pub evidence_graph_nodes: usize,
     pub evidence_graph_edges: usize,
     pub wall_ms: u64,
@@ -1330,6 +1334,46 @@ async fn run_live_aitia_review_eval_traced(
         }
     }
 
+    // Dual-layer isolation admission before any model/tool turn executes:
+    // 1. GitOps working-copy isolation provider (`agentic-ai-lab/modules/gitops` via `scheme/gitops`)
+    let working_copy_provider = scheme_bridge
+        .select_working_copy_provider(true, false, false)?
+        .map(|provider| match provider {
+            WorkingCopyIsolationProvider::GitWorktree => "git-worktree".to_owned(),
+            WorkingCopyIsolationProvider::Worktrunk => "worktrunk".to_owned(),
+        });
+    if working_copy_provider.is_none() {
+        return Err(
+            "Scheme GitOps working-copy policy refused isolation provider selection".to_owned(),
+        );
+    }
+
+    // 2. `nono` Kernel Sandbox + Slice 52 Lethal-Trifecta + Cedar GovernedContext capsule
+    //    (`agentic-ai-lab/modules/nono-sandbox` & `governed-context-bridge` via `scheme/graph-engine`)
+    let kv_prefix_digest = KvPrefixDigest::new(format!("sha256:hunting-{scenario_id}"))
+        .map_err(|e| format!("invalid governed-context kv_prefix_digest: {e}"))?;
+    let governed_capsule = GovernedContextCapsule {
+        task_id: task_id.clone(),
+        context_cut: 1,
+        kv_prefix_digest,
+        disclosure_depth: DisclosureDepth::L3,
+        has_active_defeater: false,
+        quarantined_memory_count: 0,
+        sandbox_admitted: true,
+        cedar_handoff_valid: true,
+        detour_mode: DetourMode::Mainline,
+        auto_archive_enabled: false,
+    };
+    let governed_context_admitted = match scheme_bridge.project_governed_context(&governed_capsule)?
+    {
+        GraphEngineGovernedContextProjection::Admitted(_) => true,
+        GraphEngineGovernedContextProjection::Rejected { reason } => {
+            return Err(format!(
+                "Scheme nono/GovernedContext gate rejected hunting capsule: {reason}"
+            ));
+        }
+    };
+
     let mut trajectory = TrajectoryBuilder::new(started);
     let prompt_ev = trajectory.push(
         TrajectoryEventKind::PromptSubmitted,
@@ -1428,6 +1472,8 @@ async fn run_live_aitia_review_eval_traced(
         graph_engine_admitted_dispatches: st.graph_engine_admitted_dispatches,
         graph_engine_reconciled_receipts: st.graph_engine_reconciled_receipts,
         final_fencing_epoch: st.task_actor_cursor.fencing_epoch.value(),
+        working_copy_provider,
+        governed_context_admitted,
         evidence_graph_nodes: evidence_summary.nodes,
         evidence_graph_edges: evidence_summary.edges,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
