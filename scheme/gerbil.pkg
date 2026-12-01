@@ -3,4 +3,4 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 (package: marlin-agent-core
- depend: ("github.com/tao3k/agentic-ai-lab@ce572c9eff4a294c7f2f11407467d62b325fb55c"))
+ depend: ("github.com/tao3k/agentic-ai-lab@70ee00fe634b32387cbc4c8a69f048ea1fba31a0"))

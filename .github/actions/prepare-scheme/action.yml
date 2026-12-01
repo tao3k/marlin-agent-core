@@ -249,6 +249,12 @@ runs:
           GERBIL_LOADPATH="$GERBIL_PATH/lib${GERBIL_LOADPATH:+:$GERBIL_LOADPATH}" gerbil clean
           GERBIL_LOADPATH="$GERBIL_PATH/lib${GERBIL_LOADPATH:+:$GERBIL_LOADPATH}" gerbil build
         )
+        if [[ -x "$GERBIL_PATH/pkg/github.com/tao3k/gerbil-poo/testing/build.ss" ]]; then
+          (
+            cd "$GERBIL_PATH/pkg/github.com/tao3k/gerbil-poo"
+            GERBIL_LOADPATH="$GERBIL_PATH/lib${GERBIL_LOADPATH:+:$GERBIL_LOADPATH}" ./testing/build.ss compile
+          )
+        fi
     - name: Save installed Scheme dependencies
       if: steps.dependencies.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
