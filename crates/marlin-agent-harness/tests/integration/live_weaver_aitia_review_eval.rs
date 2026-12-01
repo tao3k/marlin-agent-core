@@ -1507,6 +1507,26 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
         resp["traceConformanceExecutions"][0]["traceEventCount"],
         json!(2)
     );
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["distinctStateCount"],
+        json!(2)
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["stateTransitionCount"],
+        json!(1)
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["degenerateConstantTrace"],
+        json!(false)
+    );
+    let snap = AitiaMagitReviewSnapshot::from_review_response(&resp)
+        .expect("project Phase 6-8 AitiaMagitReviewSnapshot");
+    assert!(!snap.action_authorized);
+    assert_eq!(snap.dynamic_dag_admitted, Some(true));
+    assert_eq!(snap.dynamic_dag_waves, 2);
+    assert_eq!(snap.trace_conformance_verified, 1);
+    assert_eq!(snap.trace_state_transitions_verified, 1);
+    assert_eq!(snap.degenerate_constant_traces_rejected, 0);
     if Path::new("/opt/homebrew/bin/nono").is_file() {
         assert_eq!(
             resp["traceConformanceExecutions"][0]["sandboxConfinement"],
@@ -1516,6 +1536,7 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
             resp["traceConformanceExecutions"][0]["kernelNetworkBlocked"],
             json!(true)
         );
+        assert_eq!(snap.nono_kernel_confined_probes, 1);
     }
     // Target repository must remain 100% untouched (probe lived ONLY in ephemeral worktree!).
     assert!(
@@ -1523,7 +1544,20 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
         "ephemeral trace probe must NEVER pollute target repository"
     );
 
-    // Negative controls: (1) AI DAG with llm-judge rejected by AR01/MR01; (2) Junk Lean proof rejected by P4 gate!
+    // Negative controls:
+    //   (1) AI DAG with llm-judge rejected by AR01/MR01;
+    //   (2) Junk Lean proof rejected by P4 gate;
+    //   (3) Constant-state @TRACE probe (stateTransitionCount == 0) rejected fail-closed by P4-T1 gate!
+    let bad_trace_specs = json!([{
+        "traceId": "trace-constant-zero",
+        "modelId": "TraceProbeOverlay.qnt",
+        "targetLang": "go",
+        "traceCommand": ["go", "test", "-v", "-run", "TestEmitConstantTrace", "./..."],
+        "traceProbePath": "lane_const_trace_test.go",
+        "traceProbeSource": "package traceprobe\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestEmitConstantTrace(t *testing.T) {\n\tfmt.Println(`@TRACE {\"activeEpoch\":0,\"appliedEpoch\":0,\"pendingSlots\":0}`)\n\tfmt.Println(`@TRACE {\"activeEpoch\":0,\"appliedEpoch\":0,\"pendingSlots\":0}`)\n}\n",
+        "requiredStateKeys": ["activeEpoch", "appliedEpoch", "pendingSlots"],
+        "minTraceSteps": 2
+    }]);
     let bad_resp = server
         .client()
         .step_review(&json!({
@@ -1540,6 +1574,7 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
             },
             "leanOverlayName": "JunkProof.lean",
             "leanOverlaySource": "-- @countermodel\ntheorem fake : True := trivial\ntheorem fakeCountermodel : 0 = 0 := rfl\n",
+            "traceConformanceSpecs": bad_trace_specs,
         }))
         .expect("step_review negative controls");
     assert_eq!(bad_resp["actionAuthorized"], json!(false));
@@ -1551,5 +1586,29 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
             .as_array()
             .is_some_and(|a| a.len() >= 2),
         "Anti-Junk-Formalization gate must reject vacuous Lean theorems"
+    );
+    assert_eq!(
+        bad_resp["traceConformanceExecutions"][0]["conformanceVerified"],
+        json!(false),
+        "P4-T1 gate MUST reject constant-state @TRACE probes: {}",
+        bad_resp["traceConformanceExecutions"]
+    );
+    assert_eq!(
+        bad_resp["traceConformanceExecutions"][0]["degenerateConstantTrace"],
+        json!(true)
+    );
+    assert_eq!(
+        bad_resp["traceConformanceExecutions"][0]["stateTransitionCount"],
+        json!(0)
+    );
+    let bad_snap = AitiaMagitReviewSnapshot::from_review_response(&bad_resp)
+        .expect("project negative-control Magit snapshot");
+    assert!(!bad_snap.action_authorized);
+    assert_eq!(bad_snap.dynamic_dag_admitted, Some(false));
+    assert_eq!(bad_snap.trace_conformance_verified, 0);
+    assert_eq!(bad_snap.degenerate_constant_traces_rejected, 1);
+    assert!(
+        !repo_dir.join("lane_const_trace_test.go").exists(),
+        "negative-control trace probe must NEVER pollute target repository"
     );
 }

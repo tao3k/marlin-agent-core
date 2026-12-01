@@ -113,6 +113,82 @@ fn magit_projection_enforces_zero_authority_and_extracts_overlays() {
     );
 }
 
+#[test]
+fn magit_projection_tracks_dynamic_dag_nono_confinement_and_p4_t1_trace_conformance() {
+    let payload = json!({
+        "actionAuthorized": false,
+        "sharedPrefix": {
+            "targetRepo": "marlin-mygo",
+            "baseRef": "HEAD",
+            "contextDigest": "sha256:9999",
+            "diffDecision": "ADMIT",
+            "coreFloorPreserved": true,
+            "sharedPrefixCasHit": false
+        },
+        "ascentChoiceSolution": {
+            "choiceStatus": "unique-deduction",
+            "worldCount": 1,
+            "worlds": [{ "reviewBranch": "admit-bounded-clip" }]
+        },
+        "formalOverlayExecution": {
+            "modelId": "ClipboardBoundedOverlay.qnt",
+            "machineExecuted": true,
+            "passed": true,
+            "countermodelVerified": true,
+            "itfCounterexampleCaptured": true,
+            "itfStepCount": 4,
+            "itfTraceDigest": "sha256:6e40c74a",
+            "shadowImportOnlyCounterexample": true,
+            "storedInSidecarVault": true,
+            "resolverDigest": "sha256:cccc"
+        },
+        "dynamicDagEvaluation": {
+            "admitted": true,
+            "funflowWaves": [
+                ["quint-overlay", "lean-overlay"],
+                ["go-trace-repro"]
+            ]
+        },
+        "traceConformanceExecutions": [
+            {
+                "traceId": "trace-real-transition",
+                "conformanceVerified": true,
+                "sandboxConfinement": "nono-kernel-block-net",
+                "kernelNetworkBlocked": true,
+                "distinctStateCount": 3,
+                "stateTransitionCount": 2,
+                "degenerateConstantTrace": false
+            },
+            {
+                "traceId": "trace-constant-zero",
+                "conformanceVerified": false,
+                "sandboxConfinement": "nono-kernel-block-net",
+                "kernelNetworkBlocked": true,
+                "distinctStateCount": 1,
+                "stateTransitionCount": 0,
+                "degenerateConstantTrace": true
+            }
+        ]
+    });
+
+    let snap =
+        AitiaMagitReviewSnapshot::from_review_response(&payload).expect("project Phase 6-8 snap");
+    assert!(!snap.action_authorized);
+    assert!(snap.human_disposition_required);
+    assert_eq!(snap.dynamic_dag_admitted, Some(true));
+    assert_eq!(snap.dynamic_dag_waves, 2);
+    assert_eq!(snap.nono_kernel_confined_probes, 2);
+    assert_eq!(snap.trace_conformance_verified, 1);
+    assert_eq!(snap.trace_state_transitions_verified, 2);
+    assert_eq!(snap.degenerate_constant_traces_rejected, 1);
+    assert!(
+        snap.quint_overlay
+            .as_ref()
+            .is_some_and(|o| o.shadow_import_only_counterexample),
+        "Magit overlay summary must surface shadowImportOnlyCounterexample flag"
+    );
+}
+
 #[tokio::test]
 async fn review_tool_handler_rejects_unexpected_tool_names_fail_closed() {
     let client = AitiaSidecarGrpcClient::new(

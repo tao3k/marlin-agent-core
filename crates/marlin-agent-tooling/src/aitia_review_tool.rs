@@ -1341,6 +1341,7 @@ pub struct AitiaMagitOverlaySummary {
     pub itf_counterexample_captured: bool,
     pub itf_step_count: usize,
     pub itf_trace_digest: Option<String>,
+    pub shadow_import_only_counterexample: bool,
     pub stored_in_sidecar_vault: bool,
     pub resolver_digest: String,
     pub archived_overlay_path: Option<String>,
@@ -1377,6 +1378,12 @@ pub struct AitiaMagitReviewSnapshot {
     pub de_enabled_modules: Vec<String>,
     pub de_required_asp_lenses: Vec<String>,
     pub de_adversarial_obligations: Vec<String>,
+    pub dynamic_dag_admitted: Option<bool>,
+    pub dynamic_dag_waves: usize,
+    pub nono_kernel_confined_probes: usize,
+    pub trace_conformance_verified: usize,
+    pub trace_state_transitions_verified: usize,
+    pub degenerate_constant_traces_rejected: usize,
     pub human_disposition_required: bool,
     pub action_authorized: bool,
 }
@@ -1498,6 +1505,44 @@ impl AitiaMagitReviewSnapshot {
         let de_required_asp_lenses = de_proj_str_array("requiredAspLenses");
         let de_adversarial_obligations = de_proj_str_array("adversarialObligations");
 
+        let dag_eval = resp.get("dynamicDagEvaluation");
+        let dynamic_dag_admitted = dag_eval
+            .and_then(|v| v.get("admitted"))
+            .and_then(Value::as_bool);
+        let dynamic_dag_waves = dag_eval
+            .and_then(|v| v.get("funflowWaves"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+
+        let mut nono_kernel_confined_probes = 0usize;
+        let mut trace_conformance_verified = 0usize;
+        let mut trace_state_transitions_verified = 0usize;
+        let mut degenerate_constant_traces_rejected = 0usize;
+        if let Some(traces) = resp
+            .get("traceConformanceExecutions")
+            .and_then(Value::as_array)
+        {
+            for entry in traces {
+                if entry.get("kernelNetworkBlocked").and_then(Value::as_bool) == Some(true) {
+                    nono_kernel_confined_probes = nono_kernel_confined_probes.saturating_add(1);
+                }
+                let verified =
+                    entry.get("conformanceVerified").and_then(Value::as_bool) == Some(true);
+                if verified {
+                    trace_conformance_verified = trace_conformance_verified.saturating_add(1);
+                    trace_state_transitions_verified = trace_state_transitions_verified
+                        .saturating_add(json_u64_to_usize(&entry["stateTransitionCount"]));
+                } else if entry
+                    .get("degenerateConstantTrace")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    degenerate_constant_traces_rejected =
+                        degenerate_constant_traces_rejected.saturating_add(1);
+                }
+            }
+        }
+
         Ok(Self {
             target_repo,
             base_ref,
@@ -1521,6 +1566,12 @@ impl AitiaMagitReviewSnapshot {
             de_enabled_modules,
             de_required_asp_lenses,
             de_adversarial_obligations,
+            dynamic_dag_admitted,
+            dynamic_dag_waves,
+            nono_kernel_confined_probes,
+            trace_conformance_verified,
+            trace_state_transitions_verified,
+            degenerate_constant_traces_rejected,
             human_disposition_required: true,
             action_authorized: false,
         })
@@ -1547,6 +1598,9 @@ fn parse_overlay_summary(v: &Value, kind: &str) -> AitiaMagitOverlaySummary {
         itf_counterexample_captured: v["itfCounterexampleCaptured"].as_bool().unwrap_or(false),
         itf_step_count: json_u64_to_usize(&v["itfStepCount"]),
         itf_trace_digest: v["itfTraceDigest"].as_str().map(str::to_owned),
+        shadow_import_only_counterexample: v["shadowImportOnlyCounterexample"]
+            .as_bool()
+            .unwrap_or(false),
         stored_in_sidecar_vault: v["storedInSidecarVault"].as_bool().unwrap_or(false),
         resolver_digest: v["resolverDigest"].as_str().unwrap_or("").to_owned(),
         archived_overlay_path: v["archivedOverlayPath"].as_str().map(str::to_owned),
