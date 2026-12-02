@@ -443,8 +443,11 @@ async fn live_combat_hunt_real_production_repo() {
     let vault = tempfile::tempdir().expect("external vault tempdir");
 
     let full_6_layer = env::var("MARLIN_COMBAT_FULL_6_LAYER").as_deref() == Ok("1")
-        || env::var("MARLIN_COMBAT_FULL_8_LAYER").as_deref() == Ok("1");
-    let full_8_layer = env::var("MARLIN_COMBAT_FULL_8_LAYER").as_deref() == Ok("1");
+        || env::var("MARLIN_COMBAT_FULL_8_LAYER").as_deref() == Ok("1")
+        || env::var("MARLIN_COMBAT_FULL_9_LAYER").as_deref() == Ok("1");
+    let full_8_layer = env::var("MARLIN_COMBAT_FULL_8_LAYER").as_deref() == Ok("1")
+        || env::var("MARLIN_COMBAT_FULL_9_LAYER").as_deref() == Ok("1");
+    let full_9_layer = env::var("MARLIN_COMBAT_FULL_9_LAYER").as_deref() == Ok("1");
     let workgraph_org_path = env::var_os("MARLIN_COMBAT_WORKGRAPH_ORG")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("scheme/agent-testing/formal-verification-workgraph.org"));
@@ -464,7 +467,7 @@ async fn live_combat_hunt_real_production_repo() {
 
     eprintln!(
         "\n=== REAL PRODUCTION REPO ORG+GRAPH-LOOP VERIFICATION REPORT ({}) ===\n\
-         route={}/{} graph_iters={} scheme_graph_engine=(admitted_dispatches={}, reconciled_receipts={}, final_epoch={}) org_session=(solves={}, discharged={:?}, unsatisfied={:?}, facets={:?}, digest={:?}) dual_layer=(worktree={:?}, nono_ctx={}) r3_confinement=(denials={}, final_policy_level={}) evidence_graph=({} nodes, {} edges) rounds={} wall_ms={} calls={} causal_admitted={}",
+         route={}/{} graph_iters={} scheme_graph_engine=(admitted_dispatches={}, reconciled_receipts={}, final_epoch={}) org_session=(solves={}, discharged={:?}, unsatisfied={:?}, facets={:?}, writeback_done={}, writeback_path={:?}, digest={:?}) dual_layer=(worktree={:?}, nono_ctx={}) r3_confinement=(denials={}, final_policy_level={}) evidence_graph=({} nodes, {} edges) rounds={} wall_ms={} calls={} causal_admitted={}",
         target_repo.display(),
         route.endpoint.provider.as_str(),
         route.endpoint.model.as_str(),
@@ -476,6 +479,8 @@ async fn live_combat_hunt_real_production_repo() {
         report.org_discharged_obligations,
         report.org_unsatisfied_obligations,
         report.org_triggered_facets,
+        report.org_writeback_done_count,
+        report.org_writeback_path,
         report.org_workgraph_digest,
         report.working_copy_provider,
         report.governed_context_admitted,
@@ -555,6 +560,33 @@ async fn live_combat_hunt_real_production_repo() {
                 report.org_discharged_obligations
             );
         }
+        assert!(
+            report.org_writeback_done_count >= 3,
+            "Slice 63 Org frontier writeback must promote >=3 discharged gates to `* DONE` (got {})",
+            report.org_writeback_done_count
+        );
+        if let Some(ref wb_path) = report.org_writeback_path {
+            let wb_text = fs::read_to_string(wb_path).expect("read Slice 63 Org vault receipt");
+            assert!(
+                wb_text.contains("* TODO Stage 5: Read-Only Verification Report & Human Disposition"),
+                "Slice 63 writeback MUST keep user-intent human disposition gate as `* TODO`"
+            );
+        }
+    }
+    if full_9_layer {
+        assert!(
+            report
+                .org_discharged_obligations
+                .iter()
+                .any(|g| g == "gate-repro-patch-witness"),
+            "full 9-layer run must discharge `gate-repro-patch-witness` via Base-Fail + Patch-Pass + func-sec@1 + G2=0 + Magit diff (discharged={:?})",
+            report.org_discharged_obligations
+        );
+        assert!(
+            report.org_writeback_done_count >= 4,
+            "full 9-layer Slice 63 Org writeback must promote all 4 machine gates to `* DONE` (got {})",
+            report.org_writeback_done_count
+        );
     }
     assert!(
         report.graph_engine_admitted_dispatches >= 2,

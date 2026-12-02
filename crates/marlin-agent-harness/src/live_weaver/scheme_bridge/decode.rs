@@ -220,9 +220,9 @@ pub(super) fn decode_org_context_session(
     let vec = val
         .into_collection(CollectionKind::Vector)
         .map_err(|e| e.to_string())?;
-    if vec.len() != 13 {
+    if vec.len() != 14 {
         return Err(format!(
-            "expected 13-slot OrgContextSession vector, got {}",
+            "expected 14-slot OrgContextSession vector, got {}",
             vec.len()
         ));
     }
@@ -268,5 +268,6 @@ pub(super) fn decode_org_context_session(
         max_disclosure_depth: decode_usize(vec.element(10).map_err(|e| e.to_string())?)?,
         rendered_progressive_org: rendered_or_err,
         action_authorized,
+        projected_writeback_org: decode_str(vec.element(13).map_err(|e| e.to_string())?)?,
     })
 }

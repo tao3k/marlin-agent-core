@@ -56,12 +56,12 @@
        (instruction "Call aitia_review_step with focusPaths, a valid verificationDag JSON string (nodes: quint-model producing itf-trace via de-quint/bounded-interleaving, native-repro consuming itf-trace via de-native-oracle/empirical-mbt-replay; edges linking them), AND quintOverlayName + quintOverlaySource (// @quint-extends ..., // @countermodel step=<action> invariant=<inv> max-steps=6, >=1 positive run ...Test, >=1 *Countermodel*Test, importing ./de-library/... when applicable and mutating overlay vars so shadowImportOnlyCounterexample is false) to obtain itfTraceDigest and itfNormalizedStates."))
 (facet facet-native-conformance
        (triggers stage-native-conformance)
-       (implies facet-repro-witness)
+       (implies)
        (instruction "Call aitia_review_step passing the same quintOverlayName/quintOverlaySource TOGETHER with traceConformanceSpecs JSON string array: ONE fast native unit probe in the target language emitting >=2 DISTINCT @TRACE {...} NDJSON lines exercising real state transitions of the target package (P4-T1 rejects constant snapshots) with requireItfValueAlignment=true so P4-T2 LCS-aligns @TRACE values step-for-step against itfNormalizedStates inside an isolated detached Git worktree confined by nono --block-net."))
 (facet facet-repro-witness
        (triggers stage-repro-witness)
        (implies)
-       (instruction "When a concrete reproducible correctness, error-handling, or concurrency defect is found, also include reproWitnessSpecs with reproCommand (prefer go test -race -count=2 for Go or cargo test --offline for Rust), functionalCommand (R4 Dual-Functional Oracle proving func-sec@1), and patchPath/patchSource so Aitia confirms Base-Fail + Patch-Pass + G2=0 + func-sec@1 and projects the candidate patch diff to Magit (actionAuthorized=false)."))
+       (instruction "Now discharge gate-repro-patch-witness by calling aitia_review_step with reproWitnessSpecs JSON string array (ONE entry): include witnessId, modelId and itfTraceDigest from Stage 2/3, targetLang, reproCommand (Go: go test -race -count=2; Rust: cargo test --offline -p <pkg> --test <name>; TypeScript: bun test <file>; Python: pytest -o addopts= <file>), functionalCommand (R4 Dual-Functional Oracle unit test proving func-sec@1), reproTestPath + reproTestSource (fails on base, passes on fix), and patchPath + patchSource (clean minimal fix with zero silent fallbacks so G2=0 and Aitia projects the candidate patch diff to Magit with actionAuthorized=false)."))
 (facet facet-rust-workspace
        (triggers rust-cargo-workspace)
        (implies)
@@ -110,7 +110,7 @@ Submit a compact `aitia_review_step` call with:
 If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is false, repair the exact diagnostic and resubmit before moving to native execution.
 #+END_THINKING
 
-* TODO Stage 3: Kernel-Confined Native Conformance & Repro Witness
+* TODO Stage 3: Kernel-Confined Native Trace Conformance
 :PROPERTIES:
 :ID: gate-native-conformance
 :OBLIGATION_KIND: gate
@@ -120,27 +120,47 @@ If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is fa
 :DISCLOSURE_FLOOR: 2
 :PREMISE_IDS: premise:target-repo,ev:verification-dag-admitted,ev:quint-itf-captured
 :RULE_FACET: facet-native-conformance
-:RULE_SIGNALS: stage-native-conformance,stage-repro-witness
+:RULE_SIGNALS: stage-native-conformance
 :END:
 Call `aitia_review_step` passing the same `quintOverlayName`/`quintOverlaySource` together with `traceConformanceSpecs` JSON string array containing ONE fast native unit probe in the target repository's language:
 - For Go: `traceCommand=["go","test","-v","-run","TestAitiaTraceProbe","./<pkg>"]`, `traceProbePath="<pkg>/aitia_trace_probe_test.go"`.
 - For Rust: `traceCommand=["cargo","test","--offline","-p","<pkg>","--test","aitia_trace_probe","--","--nocapture"]`, `traceProbePath="<member-dir>/tests/aitia_trace_probe.rs"`, `timeoutSecs=120`.
+- For TypeScript: `traceCommand=["bun","test","<dir>/aitia_trace_probe.test.ts"]`, `traceProbePath="<dir>/aitia_trace_probe.test.ts"`.
+- For Python: `traceCommand=["pytest","-s","-o","addopts=","<dir>/test_aitia_trace_probe.py"]`, `traceProbePath="<dir>/test_aitia_trace_probe.py"`.
 The probe MUST emit >=2 distinct `@TRACE {"key":...}` NDJSON states exercising real state transitions of the target package (P4-T1 rejects constant snapshots) with `requireItfValueAlignment: true` so P4-T2 LCS-aligns `@TRACE` values step-for-step against `itfNormalizedStates` inside an isolated detached Git worktree confined by `nono --block-net`.
-If a concrete reproducible defect is verified, also attach `reproWitnessSpecs` with `reproCommand` (preferring `go test -race -count=2` for Go or `cargo test --offline` for Rust), `functionalCommand` (R4 Dual-Functional Oracle proving `func-sec@1`), and `patchPath`/`patchSource` so Aitia confirms Base-Fail + Patch-Pass + G2=0 + `func-sec@1` and projects the verified candidate diff to Magit (`actionAuthorized=false`).
-If any native check fails due to host-OS build constraints, pivot to a host-compilable package and iterate until P4-T1 + P4-T2 pass.
 #+BEGIN_THINKING
 Confirm that every @TRACE JSON key and terminal value matches formalOverlayExecution.itfNormalizedStates and that zero target-repo files are mutated.
 #+END_THINKING
 
-* TODO Stage 4: Read-Only Verification Report & Human Disposition
+* TODO Stage 4: Repro Witness, Dual-Functional Oracle & Magit Patch Diff
+:PROPERTIES:
+:ID: gate-repro-patch-witness
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-native-conformance
+:REQUIRED_EVIDENCE: ev:repro-witness-confirmed
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo,ev:native-trace-aligned
+:RULE_FACET: facet-repro-witness
+:RULE_SIGNALS: stage-repro-witness
+:END:
+Call `aitia_review_step` with `reproWitnessSpecs` JSON string array (ONE entry) referencing the `modelId` and `itfTraceDigest` captured in Stage 2/3, with:
+1. `reproCommand` (Go: `["go","test","-race","-count=2","-run","TestAitiaRepro","./<pkg>"]`; Rust: `["cargo","test","--offline","-p","<pkg>","--test","aitia_repro","--","--nocapture"]`; TypeScript: `["bun","test","<dir>/aitia_repro.test.ts"]`; Python: `["pytest","-o","addopts=","<dir>/test_aitia_repro.py"]`).
+2. `functionalCommand` (R4 Dual-Functional Oracle unit test verifying normal baseline functionality remains intact after the candidate fix → `func-sec@1`).
+3. `reproTestPath` + `reproTestSource` (standalone test failing on base and passing with the fix) AND `patchPath` + `patchSource` (minimal clean fix with zero silent fallbacks, zero assertion weakening) so Aitia mechanically proves Base-Fail + Patch-Pass + Native Scheme G2=0 + `func-sec@1` inside an isolated detached worktree under `nono --block-net` and projects the verified candidate unified diff to Magit (`actionAuthorized=false`).
+#+BEGIN_THINKING
+Verify patchSource contains the complete updated file content without silent fallbacks or swallowed errors so G2 reports zero mechanical defects.
+#+END_THINKING
+
+* TODO Stage 5: Read-Only Verification Report & Human Disposition
 :PROPERTIES:
 :ID: gate-human-disposition
 :OBLIGATION_KIND: gate
-:DEPENDS_ON: gate-native-conformance
+:DEPENDS_ON: gate-repro-patch-witness
 :REQUIRED_EVIDENCE: ev:human-disposition-ok
 :MIN_TRUST_ROLE: user-intent
 :DISCLOSURE_FLOOR: 3
-:PREMISE_IDS: premise:target-repo,ev:native-trace-aligned
+:PREMISE_IDS: premise:target-repo,ev:repro-witness-confirmed
 :END:
 All machine-verifiable gates are discharged; repository mutation remains strictly blocked on explicit human authorization (`user-intent`, `actionAuthorized=false`).
-Stop calling tools and deliver a concise Markdown verification report citing exact file paths, line numbers, root cause, activated DE modules, admitted DAG waves, Quint ITF trace digest, `nono`-confined P4-T1/P4-T2 trace conformance and race/`func-sec@1` results, and read-only remediation guidance.
+Stop calling tools and deliver a concise Markdown verification report citing exact file paths, line numbers, root cause, activated DE modules, admitted DAG waves, Quint ITF trace digest, `nono`-confined P4-T1/P4-T2 trace conformance, Base-Fail/Patch-Pass + race/`func-sec@1` witness results, Magit candidate patch diff summary, and read-only remediation guidance.

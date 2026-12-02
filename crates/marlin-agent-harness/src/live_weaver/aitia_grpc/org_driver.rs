@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -33,6 +33,9 @@ pub(super) struct OrgReceiptObservation<'a> {
     pub(super) trace_conformance_verified_count: usize,
     pub(super) trace_conformance_kernel_confined: bool,
     pub(super) trace_conformance_itf_value_aligned: bool,
+    pub(super) repro_witness_confirmed: bool,
+    pub(super) repro_witness_summary: Option<String>,
+    pub(super) candidate_patch_diffs: Vec<(String, String)>,
     pub(super) raw_response: Option<&'a Value>,
 }
 
@@ -41,6 +44,7 @@ const FRONTIER_STAGE_SIGNALS: &[(&str, &str)] = &[
     ("gate-source-discovery", "stage-discovery"),
     ("gate-formal-model", "stage-formal-model"),
     ("gate-native-conformance", "stage-native-conformance"),
+    ("gate-repro-patch-witness", "stage-repro-witness"),
     ("gate-human-disposition", ""),
 ];
 
@@ -51,13 +55,16 @@ pub(super) struct OrgWorkgraphDriver {
     entry_org_text: String,
     target_repo_display: String,
     target_repo_name: String,
+    external_vault_dir: Option<PathBuf>,
     host_os: &'static str,
     cut: usize,
     observed_evidence: BTreeMap<String, String>,
     dynamic_signals: BTreeSet<String>,
+    verified_candidate_diffs: BTreeMap<String, String>,
     dirty: bool,
     progressive_solves: usize,
     consecutive_resumes: usize,
+    last_writeback_path: Option<String>,
     last_projection: Option<OrgContextSessionProjection>,
 }
 
@@ -66,6 +73,7 @@ impl OrgWorkgraphDriver {
     pub(super) fn from_org_file(
         org_path: &Path,
         target_repo: &Path,
+        external_vault_dir: Option<&Path>,
     ) -> Result<Self, String> {
         let entry_org_text = fs::read_to_string(org_path).map_err(|e| {
             format!(
@@ -88,13 +96,16 @@ impl OrgWorkgraphDriver {
             entry_org_text,
             target_repo_display: target_repo.display().to_string(),
             target_repo_name,
+            external_vault_dir: external_vault_dir.map(Path::to_path_buf),
             host_os: std::env::consts::OS,
             cut: 1,
             observed_evidence: BTreeMap::new(),
             dynamic_signals: BTreeSet::new(),
+            verified_candidate_diffs: BTreeMap::new(),
             dirty: true,
             progressive_solves: 0,
             consecutive_resumes: 0,
+            last_writeback_path: None,
             last_projection: None,
         })
     }
@@ -139,6 +150,7 @@ impl OrgWorkgraphDriver {
             proj.rendered_progressive_org.len(),
         );
         let rendered = self.format_frontier_envelope(&proj);
+        self.write_vault_frontier_receipt(&proj);
         self.last_projection = Some(proj);
         Ok(rendered)
     }
@@ -233,6 +245,19 @@ impl OrgWorkgraphDriver {
                 ),
             );
         }
+        for (witness_id, diff) in &obs.candidate_patch_diffs {
+            if !diff.trim().is_empty() {
+                self.verified_candidate_diffs
+                    .insert(witness_id.clone(), diff.clone());
+            }
+        }
+        if obs.repro_witness_confirmed {
+            let summary = obs
+                .repro_witness_summary
+                .as_deref()
+                .unwrap_or("confirmed=true func_sec=true g2=0");
+            self.record_evidence("ev:repro-witness-confirmed", summary);
+        }
         if let Some(resp) = obs.raw_response {
             if resp["cargoWorkspaceMembers"]
                 .as_array()
@@ -248,16 +273,58 @@ impl OrgWorkgraphDriver {
 
     pub(super) fn summary(
         &self,
-    ) -> (Option<String>, Vec<String>, Vec<String>, usize, Vec<String>) {
+    ) -> (
+        Option<String>,
+        Vec<String>,
+        Vec<String>,
+        usize,
+        Vec<String>,
+        Option<String>,
+        usize,
+    ) {
         match &self.last_projection {
-            Some(p) => (
-                Some(p.entry_doc_digest.clone()),
-                p.discharged_obligation_ids.clone(),
-                p.unsatisfied_obligation_ids.clone(),
+            Some(p) => {
+                let done_count = p
+                    .projected_writeback_org
+                    .lines()
+                    .filter(|line| line.starts_with("* DONE "))
+                    .count();
+                (
+                    Some(p.entry_doc_digest.clone()),
+                    p.discharged_obligation_ids.clone(),
+                    p.unsatisfied_obligation_ids.clone(),
+                    self.progressive_solves,
+                    p.triggered_facets.clone(),
+                    self.last_writeback_path.clone(),
+                    done_count,
+                )
+            }
+            None => (
+                None,
+                Vec::new(),
+                Vec::new(),
                 self.progressive_solves,
-                p.triggered_facets.clone(),
+                Vec::new(),
+                self.last_writeback_path.clone(),
+                0,
             ),
-            None => (None, Vec::new(), Vec::new(), self.progressive_solves, Vec::new()),
+        }
+    }
+
+    fn write_vault_frontier_receipt(&mut self, proj: &OrgContextSessionProjection) {
+        let Some(ref vault_dir) = self.external_vault_dir else {
+            return;
+        };
+        let out_path = vault_dir.join("org-frontier-receipt.org");
+        let mut doc = proj.projected_writeback_org.clone();
+        if !self.verified_candidate_diffs.is_empty() {
+            doc.push_str("\n* Magit Verified Candidate Patch Diffs (actionAuthorized=false)\n");
+            for (wid, diff) in &self.verified_candidate_diffs {
+                doc.push_str(&format!("** Witness `{wid}`\n#+begin_src diff\n{diff}\n#+end_src\n"));
+            }
+        }
+        if fs::write(&out_path, doc).is_ok() {
+            self.last_writeback_path = Some(out_path.display().to_string());
         }
     }
 
@@ -311,6 +378,9 @@ impl OrgWorkgraphDriver {
             }
             "gate-native-conformance" => {
                 self.observed_evidence.contains_key("ev:native-trace-aligned")
+            }
+            "gate-repro-patch-witness" => {
+                self.observed_evidence.contains_key("ev:repro-witness-confirmed")
             }
             _ => false,
         }

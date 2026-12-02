@@ -81,6 +81,9 @@ fn scan_focus_file_source(
             || t.contains("tokio::spawn")
             || t.contains("thread::spawn")
             || t.contains("spawn_blocking")
+            || t.contains("Promise.all(")
+            || t.contains("threading.Thread(")
+            || t.contains("asyncio.create_task(")
         {
             record_focus_signal(
                 summary,
@@ -97,15 +100,19 @@ fn scan_focus_file_source(
             || t.contains(".Lock()")
             || t.contains(".lock()")
             || t.contains("RwLock")
+            || t.contains("threading.Lock(")
+            || t.contains("asyncio.Lock(")
         {
             has_lock.get_or_insert((line_no, "lock"));
         }
         if t.contains("time.Sleep(")
             || t.contains("thread::sleep(")
+            || t.contains("time.sleep(")
             || t.contains(".await")
+            || t.contains("await ")
         {
             has_sleep_or_await.get_or_insert((line_no, "sleep_or_await"));
-            if t.contains("time.Sleep(") || t.contains("thread::sleep(") {
+            if t.contains("time.Sleep(") || t.contains("thread::sleep(") || t.contains("time.sleep(") {
                 record_focus_signal(
                     summary,
                     signals,
@@ -120,6 +127,10 @@ fn scan_focus_file_source(
         if t.contains("exec.Command")
             || t.contains("Command::new")
             || t.contains("open-process")
+            || t.contains("subprocess.")
+            || t.contains("spawnSync(")
+            || t.contains("execFileSync(")
+            || t.contains("Bun.spawn(")
         {
             record_focus_signal(
                 summary,
@@ -135,6 +146,8 @@ fn scan_focus_file_source(
             || t.contains("ioutil.ReadAll(")
             || t.contains("read_to_end(")
             || t.contains("read_to_string(")
+            || t.contains("readFileSync(")
+            || t.contains(".read_text(")
         {
             record_focus_signal(
                 summary,
@@ -162,7 +175,11 @@ fn scan_focus_file_source(
                 "focusPath transactional storage/metadata operation",
             );
         }
-        if t.contains("os.Stat(") || t.contains("storage.GetInfo(") || t.contains(".exists()") {
+        if t.contains("os.Stat(")
+            || t.contains("storage.GetInfo(")
+            || t.contains(".exists()")
+            || t.contains("existsSync(")
+        {
             has_check.get_or_insert((line_no, "check"));
         }
         if t.contains("os.Create(")
@@ -170,10 +187,19 @@ fn scan_focus_file_source(
             || t.contains("storage.Remove(")
             || t.contains("nixBuilder(")
             || t.contains("nix2container.Load(")
+            || t.contains("writeFileSync(")
+            || t.contains("unlinkSync(")
+            || t.contains(".write_text(")
         {
             has_mutate.get_or_insert((line_no, "mutate"));
         }
-        if (t.contains("defer func()") || t.contains("unwrap_or_default()") || t.contains("recover()"))
+        if (t.contains("defer func()")
+            || t.contains("unwrap_or_default()")
+            || t.contains("recover()")
+            || t.starts_with("except ")
+            || t == "except:"
+            || t.contains("catch (")
+            || t.contains("catch {"))
             || (t.contains("cerr :=") && t.contains("Close()"))
         {
             record_focus_signal(

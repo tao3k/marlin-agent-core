@@ -96,6 +96,8 @@ pub struct LiveAitiaReviewReport {
     pub org_unsatisfied_obligations: Vec<String>,
     pub org_progressive_solves: usize,
     pub org_triggered_facets: Vec<String>,
+    pub org_writeback_path: Option<String>,
+    pub org_writeback_done_count: usize,
     pub evidence_graph_nodes: usize,
     pub evidence_graph_edges: usize,
     pub wall_ms: u64,

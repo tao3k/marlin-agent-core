@@ -7,11 +7,13 @@
 ;;; `OrgContextSession.` (`ObligationGraph × DisclosureGraph` fused ASCENT
 ;;; progressive disclosure). Zero JSON over FFI, zero disk I/O, fail-closed.
 
-(import (only-in :std/error exception->string)
+(import (only-in :clan/poo/object .ref)
+        (only-in :std/error exception->string)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/obligation-graph
                  make-evidence-fact)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/org-context-session
                  open-org-context-session
+                 org-context-session-project-frontier
                  org-context-session->wire-alist)
         (only-in "./abi-vectors.ss"
                  +marlin-graph-engine-abi-version+
@@ -22,7 +24,7 @@
 (def (error-org-context-vector (diag : :string))
   (vector +marlin-graph-engine-abi-version+
           #f "" 'error #f
-          '#() '#() '#() '#() '#() 0 diag #f))
+          '#() '#() '#() '#() '#() 0 diag #f ""))
 
 (def (decode-evidence-vector (ev-vec : :vector) (cut : :fixnum))
   (let loop ((i 0) (acc '()))
@@ -71,11 +73,12 @@
 ;;;
 ;;; Input 6-slot rooted vector:
 ;;;   #(entry-path entry-org-text evidence-vec focus-ids-vec case-signals-vec cut)
-;;; Output 13-slot rooted vector:
+;;; Output 14-slot rooted vector:
 ;;;   #(version ok? entry-doc-digest frontier-mode governance-healthy?
 ;;;     discharged-vec unsatisfied-vec blocked-vec
 ;;;     triggered-facets-vec facet-instructions-vec
-;;;     max-disclosure-depth rendered-progressive-org action-authorized?)
+;;;     max-disclosure-depth rendered-progressive-org action-authorized?
+;;;     projected-writeback-org)
 (def (marlin-graph-engine-solve-org-context-vector input)
   (with-catch
    (lambda (exn)
@@ -101,11 +104,18 @@
               (signals (decode-symbol-vector signals-vec "case-signals"))
               (session (open-org-context-session
                         entry-path
-                        entry-org-text: entry-org-text
+                        source-resolver: (lambda (_p) entry-org-text)
                         evidence: evs
                         focus-property-ids: focus-ids
                         case-signals: signals
                         cut: cut))
+              (projected-res (org-context-session-project-frontier
+                              session
+                              proposer-role: 'observed-fact))
+              (projected-org (if (and (.ref projected-res 'accepted?)
+                                      (string? (.ref (.ref projected-res 'session) 'entry-org-text)))
+                               (.ref (.ref projected-res 'session) 'entry-org-text)
+                               entry-org-text))
               (wire (org-context-session->wire-alist session))
               (raw-instrs (alist-ref-default wire 'triggered-facet-instructions '()))
               (instr-vec
@@ -125,4 +135,5 @@
                  instr-vec
                  (alist-ref-default wire 'max-disclosure-depth 0)
                  (alist-ref-default wire 'rendered-progressive-org "")
-                 (alist-ref-default wire 'action-authorized? #f)))))))
+                 (alist-ref-default wire 'action-authorized? #f)
+                 projected-org))))))

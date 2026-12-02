@@ -75,4 +75,5 @@ pub struct OrgContextSessionProjection {
     pub max_disclosure_depth: usize,
     pub rendered_progressive_org: String,
     pub action_authorized: bool,
+    pub projected_writeback_org: String,
 }

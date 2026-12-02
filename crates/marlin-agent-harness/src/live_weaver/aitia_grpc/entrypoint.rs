@@ -147,7 +147,8 @@ pub async fn run_org_driven_formal_verification_with_gateway<G: ModelStreamingGa
     workgraph_org_path: &Path,
     max_rounds: usize,
 ) -> Result<LiveAitiaReviewReport, String> {
-    let mut org_driver = OrgWorkgraphDriver::from_org_file(workgraph_org_path, target_repo)?;
+    let mut org_driver =
+        OrgWorkgraphDriver::from_org_file(workgraph_org_path, target_repo, external_vault_dir)?;
     let initial_org_context = org_driver.solve_and_render(scheme_bridge)?;
     run_dual_component_with_gateway(
         endpoint,
@@ -535,10 +536,12 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         org_unsatisfied_obligations,
         org_progressive_solves,
         org_triggered_facets,
-    ) = st
-        .org_driver
-        .as_ref()
-        .map_or((None, Vec::new(), Vec::new(), 0, Vec::new()), OrgWorkgraphDriver::summary);
+        org_writeback_path,
+        org_writeback_done_count,
+    ) = st.org_driver.as_ref().map_or(
+        (None, Vec::new(), Vec::new(), 0, Vec::new(), None, 0),
+        OrgWorkgraphDriver::summary,
+    );
 
     Ok(LiveAitiaReviewReport {
         scenario_id: scenario_id.to_owned(),
@@ -556,6 +559,8 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         org_unsatisfied_obligations,
         org_progressive_solves,
         org_triggered_facets,
+        org_writeback_path,
+        org_writeback_done_count,
         evidence_graph_nodes: evidence_summary.nodes,
         evidence_graph_edges: evidence_summary.edges,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
