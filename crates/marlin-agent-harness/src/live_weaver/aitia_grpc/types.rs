@@ -135,6 +135,7 @@ pub(super) struct HuntingGraphLoopState {
     pub(super) tool_calls: Vec<AitiaReviewCallTelemetry>,
     pub(super) governance_receipts: Vec<GovernanceDecisionReceipt>,
     pub(super) final_answer: String,
+    pub(super) final_answer_emitted: bool,
     pub(super) aborted_reason: Option<String>,
     pub(super) next_round: usize,
     pub(super) max_iterations: usize,

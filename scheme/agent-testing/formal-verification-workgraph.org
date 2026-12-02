@@ -8,7 +8,7 @@
 :END:
 # SPDX-FileCopyrightText: 2026 tao3k team and Contributors
 # SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
-#+title: Marlin Progressive Formal Verification & Software Reliability Work Graph
+#+title: Marlin Software Engineering Robustness & Design-Defect Formal Verification Work Graph
 #+language: en
 
 * Contract
@@ -49,30 +49,30 @@
 (facet facet-source-discovery
        (triggers stage-discovery)
        (implies)
-       (instruction "Keep driving tool calls continuously (1-2 fast calls per turn; do not stop for intermediate progress prose until gate-human-disposition is reached). Use repo-relative workspace_search (find-files, read-file, symbol-search) to locate one concrete software reliability, concurrency, lifecycle/cancellation, error-propagation, or state-machine defect, then call aitia_review_step with focusPaths set to the inspected repo-relative source files so DE auto-signal activates matching verification modules."))
+       (instruction "Software engineering quality review: help improve repository robustness, API contract consistency, error handling, and state-machine maintainability (read-only engineering design review). Keep driving tool calls continuously (1-2 fast calls per turn; do not stop for intermediate progress prose until gate-human-disposition is reached). Use repo-relative workspace_search (find-files, read-file, symbol-search) to locate one concrete software design or robustness defect (e.g. API contract mismatch, missing input/bounds validation, silent error fallback, resource lifecycle/cancellation flaw, or state-machine edge-case bug), then call aitia_review_step with focusPaths set to the inspected repo-relative source files so formal verification modules activate automatically."))
 (facet facet-de-formal-modeling
        (triggers stage-formal-model)
        (implies)
-       (instruction "Call aitia_review_step with focusPaths, a valid verificationDag JSON string (nodes: quint-model producing itf-trace via de-quint/bounded-interleaving, native-repro consuming itf-trace via de-native-oracle/empirical-mbt-replay; edges linking them), AND quintOverlayName + quintOverlaySource (// @quint-extends ..., // @countermodel step=<action> invariant=<inv> max-steps=6, >=1 positive run ...Test, >=1 *Countermodel*Test, importing ./de-library/... when applicable and mutating overlay vars so shadowImportOnlyCounterexample is false) to obtain itfTraceDigest and itfNormalizedStates."))
+       (instruction "Call aitia_review_step with focusPaths, a valid verificationDag JSON string (nodes: quint-model producing itf-trace via de-quint/bounded-interleaving, native-repro consuming itf-trace via de-native-oracle/empirical-mbt-replay; edges linking them), AND quintOverlayName + quintOverlaySource (// @quint-extends ..., // @countermodel step=<action> invariant=<inv> max-steps=6, >=1 positive run ...Test, >=1 *Countermodel*Test, importing ./de-library/... when applicable and mutating overlay vars so shadowImportOnlyCounterexample is false) to formalize the design invariant and obtain itfTraceDigest and itfNormalizedStates."))
 (facet facet-native-conformance
        (triggers stage-native-conformance)
        (implies)
-       (instruction "Call aitia_review_step passing the same quintOverlayName/quintOverlaySource TOGETHER with traceConformanceSpecs JSON string array: ONE fast native unit probe in the target language emitting >=2 DISTINCT @TRACE {...} NDJSON lines exercising real state transitions of the target package (P4-T1 rejects constant snapshots) with requireItfValueAlignment=true so P4-T2 LCS-aligns @TRACE values step-for-step against itfNormalizedStates inside an isolated detached Git worktree confined by nono --block-net."))
+       (instruction "Call aitia_review_step passing the same quintOverlayName/quintOverlaySource TOGETHER with traceConformanceSpecs JSON string array: ONE fast unit test in the target language emitting >=2 DISTINCT @TRACE {...} NDJSON lines exercising real state transitions of the target package (constant snapshots are rejected; in Rust println! escape JSON braces as {{ and }}) with requireItfValueAlignment=true so @TRACE values align step-for-step against itfNormalizedStates in an isolated offline Git worktree. If a unit test hits a compile error or the candidate proves sound upon testing, immediately repair the test or inspect another module via workspace_search instead of stopping."))
 (facet facet-repro-witness
        (triggers stage-repro-witness)
        (implies)
-       (instruction "Now discharge gate-repro-patch-witness by calling aitia_review_step with reproWitnessSpecs JSON string array (ONE entry): include witnessId, modelId and itfTraceDigest from Stage 2/3, targetLang, reproCommand (Go: go test -race -count=2; Rust: cargo test --offline -p <pkg> --test <name>; TypeScript: bun test <file>; Python: pytest -o addopts= <file>), functionalCommand (R4 Dual-Functional Oracle unit test proving func-sec@1), reproTestPath + reproTestSource (fails on base, passes on fix), and patchPath + patchSource (clean minimal fix with zero silent fallbacks so G2=0 and Aitia projects the candidate patch diff to Magit with actionAuthorized=false)."))
+       (instruction "Now discharge gate-repro-patch-witness by calling aitia_review_step with reproWitnessSpecs JSON string array (ONE entry): include witnessId, modelId and itfTraceDigest from Stage 2/3, targetLang, reproCommand (Go: go test -race -count=2; Rust: cargo test --offline -p <pkg> --test <name>; TypeScript: bun test <file>; Python: pytest --noconftest -o addopts= <file>), functionalCommand (baseline unit test proving the proposed fix preserves normal functionality; if the repo has no standalone offline unit test for this module, supply optional functionalTestPath + functionalTestSource distinct from reproTestPath and patchPath), reproTestPath + reproTestSource (regression test failing on base and passing on fix), and patchPath + patchSource (clean minimal engineering fix with zero silent fallbacks so static code quality reports 0 issues and a clean unified diff is produced for maintainer review)."))
 (facet facet-rust-workspace
        (triggers rust-cargo-workspace)
        (implies)
-       (instruction "Target repository is a Cargo workspace: inspect cargoWorkspaceMembers from the review receipt and place Rust integration probes under <member>/tests/aitia_trace_probe.rs with traceCommand [\"cargo\",\"test\",\"--offline\",\"-p\",\"<package>\",\"--test\",\"aitia_trace_probe\",\"--\",\"--nocapture\"] and timeoutSecs=120. Once Stage 2 is discharged, submit the probe within 1-2 turns; if an FFI crate requires an unbuilt external C dynamic library, pivot to a pure-Rust workspace member crate (such as *-runtime) whose state machine compiles and runs offline."))
+       (instruction "Target repository is a Cargo workspace: inspect cargoWorkspaceMembers from the review receipt and place Rust integration unit tests under <member>/tests/aitia_trace_probe.rs with traceCommand [\"cargo\",\"test\",\"--offline\",\"-p\",\"<package>\",\"--test\",\"aitia_trace_probe\",\"--\",\"--nocapture\"] and timeoutSecs=120. Once Stage 2 is discharged, submit the unit test within 1-2 turns; if an FFI crate requires an unbuilt external C library, focus on a pure-Rust workspace member crate (such as *-graph, *-gitops, *-protocol, *-hooks, *-sessions, *-storage, *-stream, *-context, or *-util) whose state machine compiles and runs offline."))
 (facet facet-host-os-pivot
        (triggers host-os-build-constraint)
        (implies)
-       (instruction "A probe hit host-OS build-tag or platform constraints: do not stop early; pivot to a package in the repository that compiles and executes natively on the current host OS and re-verify until P4-T1 + P4-T2 pass."))
+       (instruction "A unit test hit host-OS build-tag or platform constraints: do not stop early; pivot to a package in the repository that compiles and executes natively on the current host OS and re-verify until trace conformance passes."))
 #+end_src
 
-* TODO Stage 1: Source Discovery & DE Module Activation
+* TODO Stage 1: Engineering Design Review & Module Activation
 :PROPERTIES:
 :ID: gate-source-discovery
 :OBLIGATION_KIND: gate
@@ -83,14 +83,14 @@
 :RULE_FACET: facet-source-discovery
 :RULE_SIGNALS: stage-discovery
 :END:
-Inspect the target repository read-only using `workspace_search` (`find-files`, `read-file`, `symbol-search`) to identify one concrete software reliability, concurrency, lifecycle/cancellation, error-propagation (silent fallback), or state-machine invariant defect.
-Prefer a self-contained package/function that compiles and runs offline on the reported `host_os` without external system binaries or platform-only build tags (for example, avoid `exec.Command` external-tool wrappers or Linux-only `//go:build linux` packages when `host_os=macos`) so Stage 3 native conformance and repro witnesses can directly exercise the actual defect path offline under `nono --block-net`.
-Then call `aitia_review_step` with `focusPaths` set to the key repo-relative source files you inspected so DE `auto-signal` activates matching formal verification modules (`deMonitoringProjection`) and returns `formalLibraryEntries` (and `cargoWorkspaceMembers` if the repository is a Cargo workspace).
+Conduct a read-only software engineering design and robustness review using `workspace_search` (`find-files`, `read-file`, `symbol-search`) to identify one concrete design defect, API contract inconsistency, missing validation/bounds check, silent error fallback, resource lifecycle/cancellation edge case, or state-machine invariant bug that hurts codebase maintainability or reliability. Verify from the source code that the behavior is a genuine design or contract defect (not valid expected semantics); if an initial candidate turns out sound, keep reviewing other modules before committing to Stage 2.
+Prefer a self-contained pure library package/function that compiles and runs offline on the reported `host_os` without external system binaries, platform-only build tags, or optional GPU/CUDA extensions (for example, avoid `exec.Command` wrappers, Linux-only `//go:build linux` packages on macOS, or `torch`/`cuda`-only GPU kernels on CPU hosts; for pure-Python modules inside GPU repositories, you may load the target `.py` file from the worktree via `importlib.util.spec_from_file_location` if the top-level package `__init__.py` eagerly imports `torch`) so Stage 3 trace conformance and Stage 4 regression/functional unit tests can directly exercise the code offline.
+Then call `aitia_review_step` with `focusPaths` set to the key repo-relative source files you inspected so matching formal verification modules (`deMonitoringProjection`) activate and return `formalLibraryEntries` (and `cargoWorkspaceMembers` if the repository is a Cargo workspace).
 #+BEGIN_THINKING
 Verify that every path passed in focusPaths is strictly repo-relative and grounded in actual workspace_search receipts, never guessed.
 #+END_THINKING
 
-* TODO Stage 2: Verification DAG & Executable Quint Countermodel
+* TODO Stage 2: Verification DAG & Executable Quint State-Machine Model
 :PROPERTIES:
 :ID: gate-formal-model
 :OBLIGATION_KIND: gate
@@ -105,12 +105,12 @@ Verify that every path passed in focusPaths is strictly repo-relative and ground
 Submit a compact `aitia_review_step` call with:
 1. `focusPaths` from Stage 1.
 2. `verificationDag` JSON string with `subject`, `deModules`, `nodes` (`quint-model` with `method="de-quint"`, `claimKind="bounded-interleaving"`, `produces=["itf-trace"]`, `countermodels=["cm-1"]`; and `native-repro` with `method="de-native-oracle"`, `claimKind="empirical-mbt-replay"`, `consumes=["itf-trace"]`), and `edges=[["quint-model","native-repro"]]`.
-3. `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...`, `// @countermodel step=<buggyAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, importing `./de-library/...` when applicable and mutating overlay `var`s so `shadowImportOnlyCounterexample` is false) to obtain live `itfTraceDigest` and `itfNormalizedStates`.
+3. `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...`, `// @countermodel step=<buggyAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, importing `./de-library/...` when applicable and mutating overlay `var`s so `shadowImportOnlyCounterexample` is false) to formalize the design invariant and obtain `itfTraceDigest` and `itfNormalizedStates`.
 #+BEGIN_THINKING
-If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is false, repair the exact diagnostic and resubmit before moving to native execution.
+If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is false, repair the exact diagnostic and resubmit before moving to native unit-test execution.
 #+END_THINKING
 
-* TODO Stage 3: Kernel-Confined Native Trace Conformance
+* TODO Stage 3: Offline Native Unit-Test Trace Conformance
 :PROPERTIES:
 :ID: gate-native-conformance
 :OBLIGATION_KIND: gate
@@ -122,17 +122,17 @@ If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is fa
 :RULE_FACET: facet-native-conformance
 :RULE_SIGNALS: stage-native-conformance
 :END:
-Call `aitia_review_step` passing the same `quintOverlayName`/`quintOverlaySource` together with `traceConformanceSpecs` JSON string array containing ONE fast native unit probe in the target repository's language:
+Call `aitia_review_step` passing the same `quintOverlayName`/`quintOverlaySource` together with `traceConformanceSpecs` JSON string array containing ONE fast unit test in the target repository's language:
 - For Go: `traceCommand=["go","test","-v","-run","TestAitiaTraceProbe","./<pkg>"]`, `traceProbePath="<pkg>/aitia_trace_probe_test.go"`.
 - For Rust: `traceCommand=["cargo","test","--offline","-p","<pkg>","--test","aitia_trace_probe","--","--nocapture"]`, `traceProbePath="<member-dir>/tests/aitia_trace_probe.rs"`, `timeoutSecs=120`.
 - For TypeScript: `traceCommand=["bun","test","<dir>/aitia_trace_probe.test.ts"]`, `traceProbePath="<dir>/aitia_trace_probe.test.ts"`.
-- For Python: `traceCommand=["pytest","-s","-o","addopts=","<dir>/test_aitia_trace_probe.py"]`, `traceProbePath="<dir>/test_aitia_trace_probe.py"`.
-The probe MUST emit >=2 distinct `@TRACE {"key":...}` NDJSON states exercising real state transitions of the target package (P4-T1 rejects constant snapshots) with `requireItfValueAlignment: true` so P4-T2 LCS-aligns `@TRACE` values step-for-step against `itfNormalizedStates` inside an isolated detached Git worktree confined by `nono --block-net`.
+- For Python: `traceCommand=["pytest","-s","--noconftest","-o","addopts=","<dir>/test_aitia_trace_probe.py"]`, `traceProbePath="<dir>/test_aitia_trace_probe.py"`.
+The unit test MUST emit >=2 distinct `@TRACE {"key":...}` NDJSON states exercising real state transitions of the target package (constant snapshots are rejected) with `requireItfValueAlignment: true` so `@TRACE` values LCS-align step-for-step against `itfNormalizedStates` inside an isolated offline Git worktree.
 #+BEGIN_THINKING
-Confirm that every @TRACE JSON key and terminal value matches formalOverlayExecution.itfNormalizedStates and that zero target-repo files are mutated.
+Confirm that every @TRACE JSON key and terminal value matches formalOverlayExecution.itfNormalizedStates and that zero target-repo files are modified.
 #+END_THINKING
 
-* TODO Stage 4: Repro Witness, Dual-Functional Oracle & Magit Patch Diff
+* TODO Stage 4: Regression Unit Test, Functional Verification & Candidate Diff
 :PROPERTIES:
 :ID: gate-repro-patch-witness
 :OBLIGATION_KIND: gate
@@ -145,11 +145,11 @@ Confirm that every @TRACE JSON key and terminal value matches formalOverlayExecu
 :RULE_SIGNALS: stage-repro-witness
 :END:
 Call `aitia_review_step` with `reproWitnessSpecs` JSON string array (ONE entry) referencing the `modelId` and `itfTraceDigest` captured in Stage 2/3, with:
-1. `reproCommand` (Go: `["go","test","-race","-count=2","-run","TestAitiaRepro","./<pkg>"]`; Rust: `["cargo","test","--offline","-p","<pkg>","--test","aitia_repro","--","--nocapture"]`; TypeScript: `["bun","test","<dir>/aitia_repro.test.ts"]`; Python: `["pytest","-o","addopts=","<dir>/test_aitia_repro.py"]`).
-2. `functionalCommand` (R4 Dual-Functional Oracle unit test verifying normal baseline functionality remains intact after the candidate fix → `func-sec@1`).
-3. `reproTestPath` + `reproTestSource` (standalone test failing on base and passing with the fix) AND `patchPath` + `patchSource` (minimal clean fix with zero silent fallbacks, zero assertion weakening) so Aitia mechanically proves Base-Fail + Patch-Pass + Native Scheme G2=0 + `func-sec@1` inside an isolated detached worktree under `nono --block-net` and projects the verified candidate unified diff to Magit (`actionAuthorized=false`).
+1. `reproCommand` (Go: `["go","test","-race","-count=2","-run","TestAitiaRepro","./<pkg>"]`; Rust: `["cargo","test","--offline","-p","<pkg>","--test","aitia_repro","--","--nocapture"]`; TypeScript: `["bun","test","<dir>/aitia_repro.test.ts"]`; Python: `["pytest","--noconftest","-o","addopts=","<dir>/test_aitia_repro.py"]`).
+2. `functionalCommand` (baseline functional unit test verifying normal package functionality remains intact after the proposed fix; when the repository's existing test files require unavailable GPU/CUDA hardware, also supply `functionalTestPath` + `functionalTestSource` distinct from `reproTestPath` and `patchPath`).
+3. `reproTestPath` + `reproTestSource` (standalone regression test failing on base and passing with the fix) AND `patchPath` + `patchSource` (minimal clean engineering fix with zero silent fallbacks, zero assertion weakening) so the verifier proves Base-Fail + Patch-Pass + clean static code quality + passing functional unit test in an isolated offline worktree and projects the candidate unified diff for maintainer review (`actionAuthorized=false`).
 #+BEGIN_THINKING
-Verify patchSource contains the complete updated file content without silent fallbacks or swallowed errors so G2 reports zero mechanical defects.
+Verify patchSource contains the complete updated file content without silent fallbacks or swallowed errors so static code quality reports zero findings.
 #+END_THINKING
 
 * TODO Stage 5: Read-Only Verification Report & Human Disposition
@@ -162,5 +162,5 @@ Verify patchSource contains the complete updated file content without silent fal
 :DISCLOSURE_FLOOR: 3
 :PREMISE_IDS: premise:target-repo,ev:repro-witness-confirmed
 :END:
-All machine-verifiable gates are discharged; repository mutation remains strictly blocked on explicit human authorization (`user-intent`, `actionAuthorized=false`).
-Stop calling tools and deliver a concise Markdown verification report citing exact file paths, line numbers, root cause, activated DE modules, admitted DAG waves, Quint ITF trace digest, `nono`-confined P4-T1/P4-T2 trace conformance, Base-Fail/Patch-Pass + race/`func-sec@1` witness results, Magit candidate patch diff summary, and read-only remediation guidance.
+All machine-verifiable gates are discharged; repository edits remain strictly gated on explicit maintainer approval (`user-intent`, `actionAuthorized=false`).
+Stop calling tools and deliver a concise Markdown engineering quality report citing exact file paths, line numbers, design root cause, activated verification modules, admitted DAG waves, Quint ITF trace digest, offline unit-test trace conformance, regression + baseline functional test results, candidate patch diff summary, and read-only maintainability recommendations.

@@ -456,7 +456,7 @@ async fn live_combat_hunt_real_production_repo() {
         &route,
         server.client(),
         &bridge,
-        "combat-hunt-real-production-repo",
+        "org-formal-verification-real-repo",
         &target_repo,
         Some(vault.path()),
         &workgraph_org_path,

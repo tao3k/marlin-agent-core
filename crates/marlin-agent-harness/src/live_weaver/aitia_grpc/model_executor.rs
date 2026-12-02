@@ -212,12 +212,7 @@ impl<G: ModelStreamingGateway> GraphNodeExecutor for WeaverModelGraphNodeExecuto
                         vec!["empty final answer".to_owned()],
                     );
                 }
-                let chars = st.final_answer.chars().count();
-                let _ = st.trajectory.push(
-                    TrajectoryEventKind::FinalAnswerProduced,
-                    vec![turn_ev],
-                    format!("chars={chars}"),
-                );
+                st.last_frontier = vec![turn_ev];
                 return GraphNodeExecutionReceipt::completed(
                     invocation.node_id,
                     invocation.executor,

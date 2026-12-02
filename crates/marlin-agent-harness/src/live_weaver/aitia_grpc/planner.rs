@@ -283,6 +283,17 @@ impl GraphLoopContinuationPlanner for AdaptiveFormalHuntingGraphPlanner {
                         );
                     }
                 }
+                if !st.final_answer_emitted && !st.final_answer.trim().is_empty() {
+                    let chars = st.final_answer.chars().count();
+                    let parents = st.last_frontier.clone();
+                    let final_ev = st.trajectory.push(
+                        crate::live_weaver::TrajectoryEventKind::FinalAnswerProduced,
+                        parents,
+                        format!("chars={chars}"),
+                    );
+                    st.last_frontier = vec![final_ev];
+                    st.final_answer_emitted = true;
+                }
                 return GraphLoopContinuationDecision::new(GraphLoopContinuationReceipt::new(
                     input.run_id,
                     input.iteration_id,

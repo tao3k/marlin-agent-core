@@ -468,6 +468,7 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         tool_calls: Vec::new(),
         governance_receipts: Vec::new(),
         final_answer: String::new(),
+        final_answer_emitted: false,
         aborted_reason: None,
         next_round: 1,
         max_iterations,
@@ -524,6 +525,17 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
             "graph loop stopped after {} iterations without final answer (max_iterations={max_iterations})",
             graph_report.summary.iteration_count
         ));
+    }
+    if !st.final_answer_emitted && !st.final_answer.trim().is_empty() {
+        let chars = st.final_answer.chars().count();
+        let parents = st.last_frontier.clone();
+        let final_ev = st.trajectory.push(
+            TrajectoryEventKind::FinalAnswerProduced,
+            parents,
+            format!("chars={chars}"),
+        );
+        st.last_frontier = vec![final_ev];
+        st.final_answer_emitted = true;
     }
     let trajectory_events = std::mem::replace(&mut st.trajectory, TrajectoryBuilder::new(started))
         .into_events();

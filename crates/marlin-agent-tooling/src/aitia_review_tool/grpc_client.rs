@@ -42,7 +42,7 @@ impl AitiaSidecarGrpcClient {
         Self {
             addr,
             bearer_token,
-            timeout: Duration::from_secs(60),
+            timeout: Duration::from_secs(180),
         }
     }
 
