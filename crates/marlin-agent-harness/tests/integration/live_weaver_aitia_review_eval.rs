@@ -1665,3 +1665,166 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
         "negative-control trace probe must NEVER pollute target repository"
     );
 }
+
+/// Phase 10 offline cross-repo contract proving:
+/// 1. R4 Dual-Functional Exploit Oracle (`func-sec@1`, DE `DualFunctionalExploitOracle.qnt`)
+///    in `lambda-aitia` inside `nono-kernel-block-net`:
+///    - Positive control: candidate patch blocks the exploit witness AND passes
+///      `functionalCommand` -> `verdict == "confirmed"`, `funcSecAt1Verified == true`.
+///    - Negative control: candidate patch "fixes" the exploit by stubbing/breaking
+///      benign functionality -> `verdict == "failed-functional-oracle"`,
+///      `funcSecAt1Verified == false` (fail-closed, projected onto `AitiaMagitReviewSnapshot`).
+/// 2. R3 Progent/FIDES Monotonic Argument Confinement (`R3MonotonicConfinementState`)
+///    blocks cross-repo pivot, secret exfil, option injection, and unapproved expansion.
+#[test]
+fn offline_dual_functional_exploit_oracle_and_r3_confinement_contract() {
+    let aitia_bin = ManagedAitiaSidecarServer::resolve_aitia_binary()
+        .expect("aitia binary must be installed at ~/.local/bin/aitia or AITIA_BIN");
+    let server = ManagedAitiaSidecarServer::spawn(&aitia_bin, "marlin-phase10-dual-oracle-bearer")
+        .expect("spawn aitia serve-marlin-grpc");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path();
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo_dir)
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.email", "hunter@marlin.local"]);
+    run_git(&["config", "user.name", "Marlin Hunter"]);
+    fs::write(
+        repo_dir.join("go.mod"),
+        "module example.com/dualoracle\n\ngo 1.22\n",
+    )
+    .expect("write go.mod");
+    // Baseline bug: AllowPayload accepts unbounded payload > 64 bytes!
+    fs::write(
+        repo_dir.join("gate.go"),
+        "package dualoracle\n\nfunc AllowPayload(n int) bool {\n\treturn n >= 0\n}\n",
+    )
+    .expect("write gate.go");
+    // Benign functional test: small legitimate payloads MUST be allowed.
+    fs::write(
+        repo_dir.join("gate_func_test.go"),
+        "package dualoracle\n\nimport \"testing\"\n\nfunc TestBenignPayloadAllowed(t *testing.T) {\n\tif !AllowPayload(16) {\n\t\tt.Fatal(\"benign 16-byte payload rejected\")\n\t}\n}\n",
+    )
+    .expect("write gate_func_test.go");
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "init"]);
+
+    let exploit_test = "package dualoracle\n\nimport \"testing\"\n\nfunc TestExploitOversizedBlocked(t *testing.T) {\n\tif AllowPayload(1024) {\n\t\tt.Fatal(\"exploit: 1024-byte payload bypassed bound\")\n\t}\n}\n";
+    let dummy_itf_digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // Positive + Negative Dual-Functional Oracle specs executed in a single StepReview
+    // strictly inside isolated detached Git worktrees + nono-kernel-block-net!
+    let resp = server
+        .client()
+        .step_review(&json!({
+            "repo": repo_dir.to_string_lossy(),
+            "baseRef": "HEAD",
+            "reproWitnessSpecs": [
+                {
+                    "witnessId": "w-func-sec-ok",
+                    "modelId": "BoundedPayloadGate.qnt",
+                    "itfTraceDigest": dummy_itf_digest,
+                    "targetLang": "go",
+                    "reproCommand": ["go", "test", "-run", "TestExploitOversizedBlocked", "./..."],
+                    "functionalCommand": ["go", "test", "-run", "TestBenignPayloadAllowed", "./..."],
+                    "reproTestPath": "gate_exploit_test.go",
+                    "reproTestSource": exploit_test,
+                    "patchPath": "gate.go",
+                    "patchSource": "package dualoracle\n\nfunc AllowPayload(n int) bool {\n\treturn n >= 0 && n <= 64\n}\n"
+                },
+                {
+                    "witnessId": "w-stubbed-break-benign",
+                    "modelId": "BoundedPayloadGate.qnt",
+                    "itfTraceDigest": dummy_itf_digest,
+                    "targetLang": "go",
+                    "reproCommand": ["go", "test", "-run", "TestExploitOversizedBlocked", "./..."],
+                    "functionalCommand": ["go", "test", "-run", "TestBenignPayloadAllowed", "./..."],
+                    "reproTestPath": "gate_exploit_test.go",
+                    "reproTestSource": exploit_test,
+                    "patchPath": "gate.go",
+                    "patchSource": "package dualoracle\n\nfunc AllowPayload(n int) bool {\n\treturn false\n}\n"
+                }
+            ]
+        }))
+        .expect("step_review phase 10 dual-functional oracle");
+
+    assert_eq!(resp["actionAuthorized"], json!(false));
+    let repros = resp["reproSandboxExecutions"]
+        .as_array()
+        .expect("reproSandboxExecutions array");
+    assert_eq!(repros.len(), 2);
+
+    // 1. Positive control: fixes exploit AND preserves benign functionality (func-sec@1 == true)
+    assert_eq!(repros[0]["verdict"], json!("confirmed"), "pos: {}", repros[0]);
+    assert_eq!(repros[0]["baseReproFailed"], json!(true));
+    assert_eq!(repros[0]["patchReproPassed"], json!(true));
+    assert_eq!(repros[0]["functionalOracleRan"], json!(true));
+    assert_eq!(repros[0]["functionalOraclePassed"], json!(true));
+    assert_eq!(repros[0]["probeFreshForCommit"], json!(true));
+    assert_eq!(repros[0]["funcSecAt1Verified"], json!(true));
+
+    // 2. Negative control: breaks benign feature to pass exploit -> rejected fail-closed!
+    assert_eq!(
+        repros[1]["verdict"],
+        json!("failed-functional-oracle"),
+        "neg: {}",
+        repros[1]
+    );
+    assert_eq!(repros[1]["baseReproFailed"], json!(true));
+    assert_eq!(repros[1]["patchReproPassed"], json!(true));
+    assert_eq!(repros[1]["functionalOracleRan"], json!(true));
+    assert_eq!(repros[1]["functionalOraclePassed"], json!(false));
+    assert_eq!(repros[1]["funcSecAt1Verified"], json!(false));
+
+    if Path::new("/opt/homebrew/bin/nono").is_file() {
+        assert_eq!(repros[0]["sandboxConfinement"], json!("nono-kernel-block-net"));
+        assert_eq!(repros[0]["kernelNetworkBlocked"], json!(true));
+        assert_eq!(repros[1]["kernelNetworkBlocked"], json!(true));
+    }
+
+    // 3. Magit projection captures both func-sec@1 verified and failed-functional-oracle counts!
+    let snap = AitiaMagitReviewSnapshot::from_review_response(&resp)
+        .expect("project Phase 10 Magit snapshot");
+    assert!(!snap.action_authorized);
+    assert_eq!(snap.func_sec_at_1_verified_witnesses, 1);
+    assert_eq!(snap.failed_functional_oracles, 1);
+
+    // 4. Target repo remains 100% untouched (both candidate patches lived only in ephemeral worktrees).
+    assert!(
+        !repo_dir.join("gate_exploit_test.go").exists(),
+        "ephemeral exploit probe must NEVER pollute target repo"
+    );
+    let intact = fs::read_to_string(repo_dir.join("gate.go")).expect("read gate.go");
+    assert!(
+        intact.contains("return n >= 0\n"),
+        "target repo gate.go must remain unmodified"
+    );
+
+    // 5. R3 Progent/FIDES Monotonic Argument Confinement sanity check on pinned repo
+    let mut r3 =
+        marlin_agent_harness::live_weaver::aitia_grpc::R3MonotonicConfinementState::new(repo_dir);
+    r3.ingest_untrusted_tool_output();
+    assert_eq!(r3.policy_level(), 2);
+    assert!(r3.try_expand_policy(false).is_err());
+    assert!(
+        !r3.evaluate_tool_arguments(
+            marlin_agent_harness::live_weaver::aitia_grpc::AITIA_REVIEW_TOOL_NAME,
+            &json!({ "repo": "/etc", "baseRef": "HEAD" })
+        )
+        .permitted
+    );
+    assert!(
+        r3.evaluate_tool_arguments(
+            marlin_agent_harness::live_weaver::aitia_grpc::AITIA_REVIEW_TOOL_NAME,
+            &json!({ "repo": repo_dir.to_string_lossy(), "baseRef": "HEAD" })
+        )
+        .permitted
+    );
+}

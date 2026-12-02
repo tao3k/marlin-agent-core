@@ -183,11 +183,27 @@ fn magit_projection_tracks_dynamic_dag_nono_confinement_and_p4_t1_trace_conforma
                 "itfValueAlignmentVerified": false,
                 "itfValueDivergenceRejected": true
             }
+        ],
+        "reproSandboxExecutions": [
+            {
+                "witnessId": "w-func-sec-ok",
+                "verdict": "confirmed",
+                "functionalOracleRan": true,
+                "functionalOraclePassed": true,
+                "funcSecAt1Verified": true
+            },
+            {
+                "witnessId": "w-func-broken",
+                "verdict": "failed-functional-oracle",
+                "functionalOracleRan": true,
+                "functionalOraclePassed": false,
+                "funcSecAt1Verified": false
+            }
         ]
     });
 
     let snap =
-        AitiaMagitReviewSnapshot::from_review_response(&payload).expect("project Phase 6-9 snap");
+        AitiaMagitReviewSnapshot::from_review_response(&payload).expect("project Phase 6-10 snap");
     assert!(!snap.action_authorized);
     assert!(snap.human_disposition_required);
     assert_eq!(snap.dynamic_dag_admitted, Some(true));
@@ -198,6 +214,8 @@ fn magit_projection_tracks_dynamic_dag_nono_confinement_and_p4_t1_trace_conforma
     assert_eq!(snap.degenerate_constant_traces_rejected, 1);
     assert_eq!(snap.itf_value_aligned_probes, 1);
     assert_eq!(snap.itf_value_divergent_probes_rejected, 1);
+    assert_eq!(snap.func_sec_at_1_verified_witnesses, 1);
+    assert_eq!(snap.failed_functional_oracles, 1);
     assert!(
         snap.quint_overlay
             .as_ref()

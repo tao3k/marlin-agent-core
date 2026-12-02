@@ -1386,6 +1386,8 @@ pub struct AitiaMagitReviewSnapshot {
     pub degenerate_constant_traces_rejected: usize,
     pub itf_value_aligned_probes: usize,
     pub itf_value_divergent_probes_rejected: usize,
+    pub func_sec_at_1_verified_witnesses: usize,
+    pub failed_functional_oracles: usize,
     pub human_disposition_required: bool,
     pub action_authorized: bool,
 }
@@ -1564,6 +1566,29 @@ impl AitiaMagitReviewSnapshot {
             }
         }
 
+        let mut func_sec_at_1_verified_witnesses = 0usize;
+        let mut failed_functional_oracles = 0usize;
+        if let Some(repros) = resp
+            .get("reproSandboxExecutions")
+            .and_then(Value::as_array)
+        {
+            for entry in repros {
+                if entry.get("funcSecAt1Verified").and_then(Value::as_bool) == Some(true) {
+                    func_sec_at_1_verified_witnesses =
+                        func_sec_at_1_verified_witnesses.saturating_add(1);
+                } else if entry.get("verdict").and_then(Value::as_str)
+                    == Some("failed-functional-oracle")
+                    || (entry.get("functionalOracleRan").and_then(Value::as_bool) == Some(true)
+                        && entry
+                            .get("functionalOraclePassed")
+                            .and_then(Value::as_bool)
+                            == Some(false))
+                {
+                    failed_functional_oracles = failed_functional_oracles.saturating_add(1);
+                }
+            }
+        }
+
         Ok(Self {
             target_repo,
             base_ref,
@@ -1595,6 +1620,8 @@ impl AitiaMagitReviewSnapshot {
             degenerate_constant_traces_rejected,
             itf_value_aligned_probes,
             itf_value_divergent_probes_rejected,
+            func_sec_at_1_verified_witnesses,
+            failed_functional_oracles,
             human_disposition_required: true,
             action_authorized: false,
         })
