@@ -25,9 +25,12 @@ use marlin_gerbil_scheme::{
 use super::vm_ops::{
     analyze_trajectory_on_vm, project_governed_context_on_vm, project_graph_engine_dispatch_on_vm,
     project_harness_suite_on_vm, project_tooling_on_vm, reconcile_graph_engine_receipt_on_vm,
-    select_working_copy_provider_on_vm,
+    select_working_copy_provider_on_vm, solve_org_context_on_vm,
 };
-use super::types::{ProjectedHarnessSuite, TemporalCausalityVerdict};
+use super::types::{
+    OrgContextEvidenceFact, OrgContextSessionProjection, ProjectedHarnessSuite,
+    TemporalCausalityVerdict,
+};
 use crate::live_weaver::runner::TrajectoryEvent;
 
 pub(super) enum SchemeVmCommand {
@@ -82,6 +85,16 @@ pub(super) enum SchemeVmCommand {
         prefer_worktrunk: bool,
         reply: mpsc::SyncSender<Result<Option<WorkingCopyIsolationProvider>, String>>,
     },
+    SolveOrgContext {
+        scheme_dir: String,
+        entry_path: String,
+        entry_org_text: String,
+        evidence: Vec<OrgContextEvidenceFact>,
+        focus_ids: Vec<String>,
+        case_signals: Vec<String>,
+        cut: usize,
+        reply: mpsc::SyncSender<Result<OrgContextSessionProjection, String>>,
+    },
 }
 
 #[derive(Default)]
@@ -93,6 +106,7 @@ pub(super) struct CachedVmExports<'a> {
     graph_engine_reconcile: Option<(String, RootedSchemeObject<'a>)>,
     graph_engine_governed_context: Option<(String, RootedSchemeObject<'a>)>,
     gitops_working_copy: Option<(String, RootedSchemeObject<'a>)>,
+    org_context_session: Option<(String, RootedSchemeObject<'a>)>,
 }
 
 pub(super) fn harness_scheme_vm_sender() -> &'static mpsc::Sender<SchemeVmCommand> {
@@ -134,6 +148,9 @@ pub(super) fn harness_scheme_vm_sender() -> &'static mpsc::Sender<SchemeVmComman
                                     let _ = reply.send(Err(msg));
                                 }
                                 SchemeVmCommand::SelectWorkingCopyProvider { reply, .. } => {
+                                    let _ = reply.send(Err(msg));
+                                }
+                                SchemeVmCommand::SolveOrgContext { reply, .. } => {
                                     let _ = reply.send(Err(msg));
                                 }
                             }
@@ -272,6 +289,29 @@ fn handle_vm_command<'a>(
                 worktrunk_available,
                 prefer_worktrunk,
                 &mut exports.gitops_working_copy,
+            );
+            let _ = reply.send(outcome);
+        }
+        SchemeVmCommand::SolveOrgContext {
+            scheme_dir,
+            entry_path,
+            entry_org_text,
+            evidence,
+            focus_ids,
+            case_signals,
+            cut,
+            reply,
+        } => {
+            let outcome = solve_org_context_on_vm(
+                rt,
+                &scheme_dir,
+                &entry_path,
+                &entry_org_text,
+                &evidence,
+                &focus_ids,
+                &case_signals,
+                cut,
+                &mut exports.org_context_session,
             );
             let _ = reply.send(outcome);
         }

@@ -13,5 +13,6 @@ mod vm_worker;
 
 pub use bridge::HarnessSchemeBridge;
 pub use types::{
-    ProjectedCheckpoint, ProjectedHarnessScenario, ProjectedHarnessSuite, TemporalCausalityVerdict,
+    OrgContextEvidenceFact, OrgContextSessionProjection, ProjectedCheckpoint,
+    ProjectedHarnessScenario, ProjectedHarnessSuite, TemporalCausalityVerdict,
 };

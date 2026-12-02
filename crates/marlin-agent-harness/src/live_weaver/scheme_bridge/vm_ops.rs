@@ -22,8 +22,13 @@ use marlin_gerbil_scheme::{
     encode_graph_engine_governed_context_request, encode_graph_engine_reconcile_request,
 };
 
-use super::decode::{decode_harness_suite, decode_sym, decode_trajectory_verdict};
-use super::types::{ProjectedHarnessSuite, TemporalCausalityVerdict};
+use super::decode::{
+    decode_harness_suite, decode_org_context_session, decode_sym, decode_trajectory_verdict,
+};
+use super::types::{
+    OrgContextEvidenceFact, OrgContextSessionProjection, ProjectedHarnessSuite,
+    TemporalCausalityVerdict,
+};
 use crate::live_weaver::runner::TrajectoryEvent;
 
 pub(super) fn project_tooling_on_vm<'a>(
@@ -281,6 +286,89 @@ pub(super) fn select_working_copy_provider_on_vm<'a>(
             "select-working-copy-provider returned unexpected object kind {other:?}"
         )),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solve_org_context_on_vm<'a>(
+    rt: &'a GerbilRuntime,
+    scheme_dir: &str,
+    entry_path: &str,
+    entry_org_text: &str,
+    evidence: &[OrgContextEvidenceFact],
+    focus_ids: &[String],
+    case_signals: &[String],
+    cut: usize,
+    slot: &mut Option<(String, RootedSchemeObject<'a>)>,
+) -> Result<OrgContextSessionProjection, String> {
+    let proc = resolve_cached_export(
+        rt,
+        scheme_dir,
+        ":marlin-agent-core/c-abi/graph-engine",
+        "marlin-graph-engine-solve-org-context-vector-abi",
+        slot,
+    )?;
+    let path_obj = rt.string_from_utf8(entry_path).map_err(|e| e.to_string())?.into_object();
+    let text_obj = rt.string_from_utf8(entry_org_text).map_err(|e| e.to_string())?.into_object();
+
+    let mut ev_rows = Vec::with_capacity(evidence.len());
+    for ev in evidence {
+        let id = rt.string_from_utf8(&ev.evidence_id).map_err(|e| e.to_string())?.into_object();
+        let payload = rt.string_from_utf8(&ev.payload).map_err(|e| e.to_string())?.into_object();
+        let tier = rt
+            .intern_identifier(IdentifierKind::Symbol, &ev.origin_tier)
+            .map_err(|e| e.to_string())?;
+        let row = rt
+            .collection_from_objects(CollectionKind::Vector, &[&id, &payload, &tier])
+            .map_err(|e| e.to_string())?
+            .into_object();
+        ev_rows.push(row);
+    }
+    let ev_refs: Vec<&RootedSchemeObject<'_>> = ev_rows.iter().collect();
+    let ev_vec = rt
+        .collection_from_objects(CollectionKind::Vector, &ev_refs)
+        .map_err(|e| e.to_string())?
+        .into_object();
+
+    let mut focus_objs = Vec::with_capacity(focus_ids.len());
+    for fid in focus_ids {
+        focus_objs.push(rt.string_from_utf8(fid).map_err(|e| e.to_string())?.into_object());
+    }
+    let focus_refs: Vec<&RootedSchemeObject<'_>> = focus_objs.iter().collect();
+    let focus_vec = rt
+        .collection_from_objects(CollectionKind::Vector, &focus_refs)
+        .map_err(|e| e.to_string())?
+        .into_object();
+
+    let mut sig_objs = Vec::with_capacity(case_signals.len());
+    for sig in case_signals {
+        sig_objs.push(
+            rt.intern_identifier(IdentifierKind::Symbol, sig)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let sig_refs: Vec<&RootedSchemeObject<'_>> = sig_objs.iter().collect();
+    let sig_vec = rt
+        .collection_from_objects(CollectionKind::Vector, &sig_refs)
+        .map_err(|e| e.to_string())?
+        .into_object();
+
+    let cut_obj = rt
+        .scalar_object(SchemeScalar::Fixnum(
+            isize::try_from(cut.max(1)).unwrap_or(isize::MAX),
+        ))
+        .map_err(|e| e.to_string())?;
+
+    let req = rt
+        .collection_from_objects(
+            CollectionKind::Vector,
+            &[&path_obj, &text_obj, &ev_vec, &focus_vec, &sig_vec, &cut_obj],
+        )
+        .map_err(|e| e.to_string())?
+        .into_object();
+    let raw = rt
+        .call_rooted(proc, &req)
+        .map_err(|e| format!("call marlin-graph-engine-solve-org-context-vector-abi failed: {e}"))?;
+    decode_org_context_session(raw)
 }
 
 

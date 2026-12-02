@@ -41,6 +41,6 @@ pub use runner::{
     ToolCallTelemetry, TrajectoryEvent, TrajectoryEventKind, TurnTelemetry,
 };
 pub use scheme_bridge::{
-    HarnessSchemeBridge, ProjectedCheckpoint, ProjectedHarnessScenario, ProjectedHarnessSuite,
-    TemporalCausalityVerdict,
+    HarnessSchemeBridge, OrgContextEvidenceFact, OrgContextSessionProjection, ProjectedCheckpoint,
+    ProjectedHarnessScenario, ProjectedHarnessSuite, TemporalCausalityVerdict,
 };

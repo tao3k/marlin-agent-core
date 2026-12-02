@@ -22,6 +22,7 @@
         marlin-graph-engine-fleet-controller-open-vector-abi
         marlin-graph-engine-fleet-controller-dispatch-vector-abi
         marlin-graph-engine-fleet-controller-audit-capsule-vector-abi
+        marlin-graph-engine-solve-org-context-vector-abi
         marlin-governance-project-vector-abi)
 
 (def (marlin-graph-engine-dispatch-vector input)
@@ -56,6 +57,9 @@
 
 (def (marlin-graph-engine-fleet-controller-audit-capsule-vector-abi input)
   ((.get GraphEngine core exports fleet-workbench-controller-audit-capsule-vector) input))
+
+(def (marlin-graph-engine-solve-org-context-vector-abi input)
+  ((.get GraphEngine core exports solve-org-context-vector) input))
 
 (def (marlin-governance-project-vector-abi input)
   (marlin-governance-project-vector input))
@@ -105,6 +109,10 @@
     "marlin_graph_engine_fleet_controller_audit_capsule_vector" "extern"
     (marlin-agent-core/c-abi/roots#marlin-rooted-call root
       marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-fleet-controller-audit-capsule-vector-abi))
+  (c-define (graph-engine-solve-org-context-vector root) (int64) int64
+    "marlin_graph_engine_solve_org_context_vector" "extern"
+    (marlin-agent-core/c-abi/roots#marlin-rooted-call root
+      marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-solve-org-context-vector-abi))
   (c-define (governance-project-vector root) (int64) int64
     "marlin_governance_project_vector" "extern"
     (marlin-agent-core/c-abi/roots#marlin-rooted-call root

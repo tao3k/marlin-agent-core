@@ -11,6 +11,7 @@ use marlin_agent_protocol::{AgentTraceSpanRecord, ModelGatewayMessage, ModelTool
 use marlin_agent_tooling::AitiaMagitReviewSnapshot;
 use serde_json::Value;
 
+use super::org_driver::OrgWorkgraphDriver;
 use super::r3_confinement::R3MonotonicConfinementState;
 use crate::live_weaver::artifacts::TrajectoryBuilder;
 use crate::live_weaver::governance::GovernanceDecisionReceipt;
@@ -90,6 +91,11 @@ pub struct LiveAitiaReviewReport {
     pub governed_context_admitted: bool,
     pub r3_confinement_denials: usize,
     pub r3_final_policy_level: u8,
+    pub org_workgraph_digest: Option<String>,
+    pub org_discharged_obligations: Vec<String>,
+    pub org_unsatisfied_obligations: Vec<String>,
+    pub org_progressive_solves: usize,
+    pub org_triggered_facets: Vec<String>,
     pub evidence_graph_nodes: usize,
     pub evidence_graph_edges: usize,
     pub wall_ms: u64,
@@ -116,6 +122,7 @@ pub(super) struct HuntingGraphLoopState {
     pub(super) graph_engine_admitted_dispatches: usize,
     pub(super) graph_engine_reconciled_receipts: usize,
     pub(super) r3_confinement: R3MonotonicConfinementState,
+    pub(super) org_driver: Option<OrgWorkgraphDriver>,
     pub(super) messages: Vec<ModelGatewayMessage>,
     pub(super) trajectory: TrajectoryBuilder,
     pub(super) last_frontier: Vec<String>,

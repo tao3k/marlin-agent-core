@@ -23,7 +23,10 @@ use marlin_gerbil_scheme::{
 
 use crate::live_weaver::runner::TrajectoryEvent;
 
-use super::types::{ProjectedHarnessSuite, TemporalCausalityVerdict};
+use super::types::{
+    OrgContextEvidenceFact, OrgContextSessionProjection, ProjectedHarnessSuite,
+    TemporalCausalityVerdict,
+};
 use super::vm_worker::{SchemeVmCommand, harness_scheme_vm_sender};
 
 /// Thread-safe handle to Marlin's compiled Gerbil Scheme policy & harness layer.
@@ -235,6 +238,34 @@ impl HarnessSchemeBridge {
                 git_worktree_available,
                 worktrunk_available,
                 prefer_worktrunk,
+                reply: tx,
+            })
+            .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;
+        rx.recv()
+            .map_err(|_| "harness Scheme VM reply dropped".to_owned())?
+    }
+
+    /// Solve a pure Org Context governance work-graph via `agentic-ai-lab`'s
+    /// fused ASCENT `OrgContextSession.` (`ObligationGraph × DisclosureGraph`).
+    pub fn solve_org_context(
+        &self,
+        entry_path: &str,
+        entry_org_text: &str,
+        evidence: Vec<OrgContextEvidenceFact>,
+        focus_ids: Vec<String>,
+        case_signals: Vec<String>,
+        cut: usize,
+    ) -> Result<OrgContextSessionProjection, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        harness_scheme_vm_sender()
+            .send(SchemeVmCommand::SolveOrgContext {
+                scheme_dir: self.scheme_dir.clone(),
+                entry_path: entry_path.to_owned(),
+                entry_org_text: entry_org_text.to_owned(),
+                evidence,
+                focus_ids,
+                case_signals,
+                cut,
                 reply: tx,
             })
             .map_err(|_| "harness Scheme VM worker stopped".to_owned())?;

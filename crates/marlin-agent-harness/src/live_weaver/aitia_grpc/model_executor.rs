@@ -20,11 +20,13 @@ use tokio_stream::StreamExt;
 
 use super::types::{HuntingGraphLoopState, PendingGraphToolNode};
 use crate::live_weaver::runner::{TrajectoryEventKind, TurnTelemetry};
+use crate::live_weaver::scheme_bridge::HarnessSchemeBridge;
 
 pub(super) struct WeaverModelGraphNodeExecutor<G: ModelStreamingGateway> {
     pub(super) endpoint: ModelEndpoint,
     pub(super) gateway: Arc<G>,
     pub(super) tool_options: ModelGatewayCompletionOptions,
+    pub(super) scheme_bridge: HarnessSchemeBridge,
     pub(super) state: Arc<AsyncMutex<HuntingGraphLoopState>>,
 }
 
@@ -34,6 +36,7 @@ impl<G: ModelStreamingGateway> Clone for WeaverModelGraphNodeExecutor<G> {
             endpoint: self.endpoint.clone(),
             gateway: Arc::clone(&self.gateway),
             tool_options: self.tool_options.clone(),
+            scheme_bridge: self.scheme_bridge.clone(),
             state: Arc::clone(&self.state),
         }
     }
@@ -48,6 +51,7 @@ impl<G: ModelStreamingGateway> GraphNodeExecutor for WeaverModelGraphNodeExecuto
         let endpoint = self.endpoint.clone();
         let gateway = Arc::clone(&self.gateway);
         let tool_options = self.tool_options.clone();
+        let scheme_bridge = self.scheme_bridge.clone();
         let state = Arc::clone(&self.state);
         Box::pin(async move {
             let (round, request, is_final_safety_cap) = {
@@ -55,6 +59,23 @@ impl<G: ModelStreamingGateway> GraphNodeExecutor for WeaverModelGraphNodeExecuto
                 if !st.round_events.is_empty() {
                     let prev = std::mem::take(&mut st.round_events);
                     st.last_frontier = prev;
+                }
+                if let Some(driver) = st.org_driver.as_mut() {
+                    match driver.maybe_advance_frontier(&scheme_bridge) {
+                        Ok(Some(org_update)) => {
+                            st.messages.push(user_gateway_message(org_update));
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            let msg = format!("Scheme OrgContextSession solve failed: {err}");
+                            st.aborted_reason = Some(msg.clone());
+                            return GraphNodeExecutionReceipt::failed(
+                                invocation.node_id,
+                                invocation.executor,
+                                vec![msg],
+                            );
+                        }
+                    }
                 }
                 let round = st.next_round;
                 st.next_round += 1;

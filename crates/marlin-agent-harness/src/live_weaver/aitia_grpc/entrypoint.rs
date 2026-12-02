@@ -48,6 +48,7 @@ use crate::live_weaver::scheme_bridge::HarnessSchemeBridge;
 use crate::{AgentHarnessGraphBuilder, AgentHarnessRuntime, AgentHarnessScenario, TraceRecorder};
 
 use super::model_executor::WeaverModelGraphNodeExecutor;
+use super::org_driver::OrgWorkgraphDriver;
 use super::planner::AdaptiveFormalHuntingGraphPlanner;
 use super::policy::{
     aitia_dual_component_hunting_readonly_governance_policy,
@@ -97,10 +98,69 @@ pub async fn run_live_aitia_review_eval(
         scenario_id,
         default_repo,
         user_prompt,
+        None,
         max_rounds.clamp(1, 16),
     )
     .instrument(scenario_span)
     .with_subscriber(recorder.clone())
+    .await
+}
+
+/// Run Marlin's declarative `.org` + Scheme `OrgContextSession` progressive
+/// formal verification workflow (ZERO hardcoded coaching prompts in Rust).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_live_org_driven_formal_verification(
+    route: &LiveWeaverRoute,
+    client: &AitiaSidecarGrpcClient,
+    scheme_bridge: &HarnessSchemeBridge,
+    scenario_id: &str,
+    target_repo: &Path,
+    external_vault_dir: Option<&Path>,
+    workgraph_org_path: &Path,
+    max_rounds: usize,
+) -> Result<LiveAitiaReviewReport, String> {
+    run_org_driven_formal_verification_with_gateway(
+        route.endpoint.clone(),
+        Arc::clone(&route.gateway),
+        client,
+        scheme_bridge,
+        scenario_id,
+        target_repo,
+        external_vault_dir,
+        workgraph_org_path,
+        max_rounds,
+    )
+    .await
+}
+
+/// Generic entry point driving Marlin's `.org` + Scheme `OrgContextSession`
+/// progressive formal verification loop over any [`ModelStreamingGateway`].
+#[allow(clippy::too_many_arguments)]
+pub async fn run_org_driven_formal_verification_with_gateway<G: ModelStreamingGateway>(
+    endpoint: ModelEndpoint,
+    gateway: Arc<G>,
+    client: &AitiaSidecarGrpcClient,
+    scheme_bridge: &HarnessSchemeBridge,
+    scenario_id: &str,
+    target_repo: &Path,
+    external_vault_dir: Option<&Path>,
+    workgraph_org_path: &Path,
+    max_rounds: usize,
+) -> Result<LiveAitiaReviewReport, String> {
+    let mut org_driver = OrgWorkgraphDriver::from_org_file(workgraph_org_path, target_repo)?;
+    let initial_org_context = org_driver.solve_and_render(scheme_bridge)?;
+    run_dual_component_with_gateway(
+        endpoint,
+        gateway,
+        client,
+        scheme_bridge,
+        scenario_id,
+        target_repo,
+        external_vault_dir,
+        &initial_org_context,
+        Some(org_driver),
+        max_rounds,
+    )
     .await
 }
 
@@ -145,6 +205,34 @@ pub async fn run_adaptive_formal_hunting_with_gateway<G: ModelStreamingGateway>(
     user_prompt: &str,
     max_rounds: usize,
 ) -> Result<LiveAitiaReviewReport, String> {
+    run_dual_component_with_gateway(
+        endpoint,
+        gateway,
+        client,
+        scheme_bridge,
+        scenario_id,
+        target_repo,
+        external_vault_dir,
+        user_prompt,
+        None,
+        max_rounds,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_dual_component_with_gateway<G: ModelStreamingGateway>(
+    endpoint: ModelEndpoint,
+    gateway: Arc<G>,
+    client: &AitiaSidecarGrpcClient,
+    scheme_bridge: &HarnessSchemeBridge,
+    scenario_id: &str,
+    target_repo: &Path,
+    external_vault_dir: Option<&Path>,
+    initial_user_context: &str,
+    org_driver: Option<OrgWorkgraphDriver>,
+    max_rounds: usize,
+) -> Result<LiveAitiaReviewReport, String> {
     let aitia_tool_def = client.get_tool_definition()?;
     let governance_gate = CompiledHarnessGovernanceGate::compile(
         aitia_dual_component_hunting_readonly_governance_policy(),
@@ -179,7 +267,8 @@ pub async fn run_adaptive_formal_hunting_with_gateway<G: ModelStreamingGateway>(
         &recorder,
         scenario_id,
         target_repo,
-        user_prompt,
+        initial_user_context,
+        org_driver,
         max_rounds.clamp(1, 24),
     )
     .instrument(scenario_span)
@@ -271,6 +360,7 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
     scenario_id: &str,
     target_repo: &Path,
     user_prompt: &str,
+    org_driver: Option<OrgWorkgraphDriver>,
     max_iterations: usize,
 ) -> Result<LiveAitiaReviewReport, String> {
     let started = Instant::now();
@@ -366,6 +456,7 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         graph_engine_admitted_dispatches: 1,
         graph_engine_reconciled_receipts: 0,
         r3_confinement: R3MonotonicConfinementState::new(target_repo),
+        org_driver,
         messages: vec![user_gateway_message(user_prompt)],
         trajectory,
         last_frontier: vec![prompt_ev],
@@ -385,6 +476,7 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         endpoint,
         gateway,
         tool_options,
+        scheme_bridge: scheme_bridge.clone(),
         state: Arc::clone(&state),
     };
     let tool_executor = GovernedComponentToolGraphNodeExecutor {
@@ -437,6 +529,17 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
     let temporal_causality =
         scheme_bridge.analyze_trajectory(scenario_id, false, trajectory_events.clone())?;
 
+    let (
+        org_workgraph_digest,
+        org_discharged_obligations,
+        org_unsatisfied_obligations,
+        org_progressive_solves,
+        org_triggered_facets,
+    ) = st
+        .org_driver
+        .as_ref()
+        .map_or((None, Vec::new(), Vec::new(), 0, Vec::new()), OrgWorkgraphDriver::summary);
+
     Ok(LiveAitiaReviewReport {
         scenario_id: scenario_id.to_owned(),
         rounds_used: st.turns.len(),
@@ -448,6 +551,11 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         governed_context_admitted,
         r3_confinement_denials: st.r3_confinement.denial_count(),
         r3_final_policy_level: st.r3_confinement.policy_level(),
+        org_workgraph_digest,
+        org_discharged_obligations,
+        org_unsatisfied_obligations,
+        org_progressive_solves,
+        org_triggered_facets,
         evidence_graph_nodes: evidence_summary.nodes,
         evidence_graph_edges: evidence_summary.edges,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

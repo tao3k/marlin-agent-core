@@ -1,0 +1,146 @@
+:PROPERTIES:
+:ID: marlin-formal-verification-workgraph-root
+:CONTRACT_ID: context.governance.rules.v1
+:CONTRACT_REVISION: 1
+:PROJECT_ID: marlin-agent-core
+:WORKTREE_ID: detached-readonly
+:TASK_OWNER: agent/formal-verification-reviewer
+:END:
+# SPDX-FileCopyrightText: 2026 tao3k team and Contributors
+# SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
+#+title: Marlin Progressive Formal Verification & Software Reliability Work Graph
+#+language: en
+
+* Contract
+:PROPERTIES:
+:ID: sec-formal-verification-contract
+:CONTRACT_ID: context.governance.rules.v1
+:CONTRACT_SCOPE: document
+:END:
+
+#+begin_src scheme :org-contract
+(assert-org-element "marlin-fv.file-contract" error
+  (bindings
+   (bind file-properties (org-elements property-drawer (child-of scope))))
+  (org-elements node-property (child-of file-properties)
+                (property key "CONTRACT_ID")
+                (property value "context.governance.rules.v1"))
+  (expect exactly 1))
+
+(assert-org-element "marlin-fv.project-binding" error
+  (bindings
+   (bind file-properties (org-elements property-drawer (child-of scope))))
+  (org-elements node-property (child-of file-properties)
+                (property key "PROJECT_ID"))
+  (expect exactly 1))
+#+end_src
+
+* Progressive Governance Rules
+:PROPERTIES:
+:ID: sec-progressive-rules
+:END:
+
+#+begin_src scheme :org-progressive-rules
+(split-line-watermark 1000)
+(default-focus-depth 2)
+(require-sod-reviewer #t)
+(fold-thinking-by-default #t)
+(allow-agent-drill-down #t)
+(facet facet-source-discovery
+       (triggers stage-discovery)
+       (implies)
+       (instruction "Keep driving tool calls continuously (1-2 fast calls per turn; do not stop for intermediate progress prose until gate-human-disposition is reached). Use repo-relative workspace_search (find-files, read-file, symbol-search) to locate one concrete software reliability, concurrency, lifecycle/cancellation, error-propagation, or state-machine defect, then call aitia_review_step with focusPaths set to the inspected repo-relative source files so DE auto-signal activates matching verification modules."))
+(facet facet-de-formal-modeling
+       (triggers stage-formal-model)
+       (implies)
+       (instruction "Call aitia_review_step with focusPaths, a valid verificationDag JSON string (nodes: quint-model producing itf-trace via de-quint/bounded-interleaving, native-repro consuming itf-trace via de-native-oracle/empirical-mbt-replay; edges linking them), AND quintOverlayName + quintOverlaySource (// @quint-extends ..., // @countermodel step=<action> invariant=<inv> max-steps=6, >=1 positive run ...Test, >=1 *Countermodel*Test, importing ./de-library/... when applicable and mutating overlay vars so shadowImportOnlyCounterexample is false) to obtain itfTraceDigest and itfNormalizedStates."))
+(facet facet-native-conformance
+       (triggers stage-native-conformance)
+       (implies facet-repro-witness)
+       (instruction "Call aitia_review_step passing the same quintOverlayName/quintOverlaySource TOGETHER with traceConformanceSpecs JSON string array: ONE fast native unit probe in the target language emitting >=2 DISTINCT @TRACE {...} NDJSON lines exercising real state transitions of the target package (P4-T1 rejects constant snapshots) with requireItfValueAlignment=true so P4-T2 LCS-aligns @TRACE values step-for-step against itfNormalizedStates inside an isolated detached Git worktree confined by nono --block-net."))
+(facet facet-repro-witness
+       (triggers stage-repro-witness)
+       (implies)
+       (instruction "When a concrete reproducible correctness, error-handling, or concurrency defect is found, also include reproWitnessSpecs with reproCommand (prefer go test -race -count=2 for Go or cargo test --offline for Rust), functionalCommand (R4 Dual-Functional Oracle proving func-sec@1), and patchPath/patchSource so Aitia confirms Base-Fail + Patch-Pass + G2=0 + func-sec@1 and projects the candidate patch diff to Magit (actionAuthorized=false)."))
+(facet facet-rust-workspace
+       (triggers rust-cargo-workspace)
+       (implies)
+       (instruction "Target repository is a Cargo workspace: inspect cargoWorkspaceMembers from the review receipt and place Rust integration probes under <member>/tests/aitia_trace_probe.rs with traceCommand [\"cargo\",\"test\",\"--offline\",\"-p\",\"<package>\",\"--test\",\"aitia_trace_probe\",\"--\",\"--nocapture\"] and timeoutSecs=120. Once Stage 2 is discharged, submit the probe within 1-2 turns; if an FFI crate requires an unbuilt external C dynamic library, pivot to a pure-Rust workspace member crate (such as *-runtime) whose state machine compiles and runs offline."))
+(facet facet-host-os-pivot
+       (triggers host-os-build-constraint)
+       (implies)
+       (instruction "A probe hit host-OS build-tag or platform constraints: do not stop early; pivot to a package in the repository that compiles and executes natively on the current host OS and re-verify until P4-T1 + P4-T2 pass."))
+#+end_src
+
+* TODO Stage 1: Source Discovery & DE Module Activation
+:PROPERTIES:
+:ID: gate-source-discovery
+:OBLIGATION_KIND: gate
+:REQUIRED_EVIDENCE: ev:source-discovery-ok,ev:de-modules-activated
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo
+:RULE_FACET: facet-source-discovery
+:RULE_SIGNALS: stage-discovery
+:END:
+Inspect the target repository read-only using `workspace_search` (`find-files`, `read-file`, `symbol-search`) to identify one concrete software reliability, concurrency, lifecycle/cancellation, error-propagation (silent fallback), or state-machine invariant defect.
+Prefer a self-contained package/function that compiles and runs offline on the reported `host_os` without external system binaries or platform-only build tags (for example, avoid `exec.Command` external-tool wrappers or Linux-only `//go:build linux` packages when `host_os=macos`) so Stage 3 native conformance and repro witnesses can directly exercise the actual defect path offline under `nono --block-net`.
+Then call `aitia_review_step` with `focusPaths` set to the key repo-relative source files you inspected so DE `auto-signal` activates matching formal verification modules (`deMonitoringProjection`) and returns `formalLibraryEntries` (and `cargoWorkspaceMembers` if the repository is a Cargo workspace).
+#+BEGIN_THINKING
+Verify that every path passed in focusPaths is strictly repo-relative and grounded in actual workspace_search receipts, never guessed.
+#+END_THINKING
+
+* TODO Stage 2: Verification DAG & Executable Quint Countermodel
+:PROPERTIES:
+:ID: gate-formal-model
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-source-discovery
+:REQUIRED_EVIDENCE: ev:verification-dag-admitted,ev:quint-itf-captured
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo,ev:source-discovery-ok,ev:de-modules-activated
+:RULE_FACET: facet-de-formal-modeling
+:RULE_SIGNALS: stage-formal-model
+:END:
+Submit a compact `aitia_review_step` call with:
+1. `focusPaths` from Stage 1.
+2. `verificationDag` JSON string with `subject`, `deModules`, `nodes` (`quint-model` with `method="de-quint"`, `claimKind="bounded-interleaving"`, `produces=["itf-trace"]`, `countermodels=["cm-1"]`; and `native-repro` with `method="de-native-oracle"`, `claimKind="empirical-mbt-replay"`, `consumes=["itf-trace"]`), and `edges=[["quint-model","native-repro"]]`.
+3. `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...`, `// @countermodel step=<buggyAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, importing `./de-library/...` when applicable and mutating overlay `var`s so `shadowImportOnlyCounterexample` is false) to obtain live `itfTraceDigest` and `itfNormalizedStates`.
+#+BEGIN_THINKING
+If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is false, repair the exact diagnostic and resubmit before moving to native execution.
+#+END_THINKING
+
+* TODO Stage 3: Kernel-Confined Native Conformance & Repro Witness
+:PROPERTIES:
+:ID: gate-native-conformance
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-formal-model
+:REQUIRED_EVIDENCE: ev:native-trace-aligned
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo,ev:verification-dag-admitted,ev:quint-itf-captured
+:RULE_FACET: facet-native-conformance
+:RULE_SIGNALS: stage-native-conformance,stage-repro-witness
+:END:
+Call `aitia_review_step` passing the same `quintOverlayName`/`quintOverlaySource` together with `traceConformanceSpecs` JSON string array containing ONE fast native unit probe in the target repository's language:
+- For Go: `traceCommand=["go","test","-v","-run","TestAitiaTraceProbe","./<pkg>"]`, `traceProbePath="<pkg>/aitia_trace_probe_test.go"`.
+- For Rust: `traceCommand=["cargo","test","--offline","-p","<pkg>","--test","aitia_trace_probe","--","--nocapture"]`, `traceProbePath="<member-dir>/tests/aitia_trace_probe.rs"`, `timeoutSecs=120`.
+The probe MUST emit >=2 distinct `@TRACE {"key":...}` NDJSON states exercising real state transitions of the target package (P4-T1 rejects constant snapshots) with `requireItfValueAlignment: true` so P4-T2 LCS-aligns `@TRACE` values step-for-step against `itfNormalizedStates` inside an isolated detached Git worktree confined by `nono --block-net`.
+If a concrete reproducible defect is verified, also attach `reproWitnessSpecs` with `reproCommand` (preferring `go test -race -count=2` for Go or `cargo test --offline` for Rust), `functionalCommand` (R4 Dual-Functional Oracle proving `func-sec@1`), and `patchPath`/`patchSource` so Aitia confirms Base-Fail + Patch-Pass + G2=0 + `func-sec@1` and projects the verified candidate diff to Magit (`actionAuthorized=false`).
+If any native check fails due to host-OS build constraints, pivot to a host-compilable package and iterate until P4-T1 + P4-T2 pass.
+#+BEGIN_THINKING
+Confirm that every @TRACE JSON key and terminal value matches formalOverlayExecution.itfNormalizedStates and that zero target-repo files are mutated.
+#+END_THINKING
+
+* TODO Stage 4: Read-Only Verification Report & Human Disposition
+:PROPERTIES:
+:ID: gate-human-disposition
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-native-conformance
+:REQUIRED_EVIDENCE: ev:human-disposition-ok
+:MIN_TRUST_ROLE: user-intent
+:DISCLOSURE_FLOOR: 3
+:PREMISE_IDS: premise:target-repo,ev:native-trace-aligned
+:END:
+All machine-verifiable gates are discharged; repository mutation remains strictly blocked on explicit human authorization (`user-intent`, `actionAuthorized=false`).
+Stop calling tools and deliver a concise Markdown verification report citing exact file paths, line numbers, root cause, activated DE modules, admitted DAG waves, Quint ITF trace digest, `nono`-confined P4-T1/P4-T2 trace conformance and race/`func-sec@1` results, and read-only remediation guidance.

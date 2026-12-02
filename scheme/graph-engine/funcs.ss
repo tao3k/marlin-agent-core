@@ -44,7 +44,9 @@
                  marlin-graph-engine-step-fleet-vector
                  marlin-graph-engine-fleet-checkpoint-vector
                  marlin-graph-engine-fleet-restore-vector
-                 marlin-graph-engine-fleet-summary-vector))
+                 marlin-graph-engine-fleet-summary-vector)
+        (only-in "./org-session-abi.ss"
+                 marlin-graph-engine-solve-org-context-vector))
 
 (export marlin-graph-engine-project-workbench-ui
         marlin-graph-engine-dispatch->continuation
@@ -62,7 +64,8 @@
         marlin-graph-engine-step-fleet-vector
         marlin-graph-engine-fleet-checkpoint-vector
         marlin-graph-engine-fleet-restore-vector
-        marlin-graph-engine-fleet-summary-vector)
+        marlin-graph-engine-fleet-summary-vector
+        marlin-graph-engine-solve-org-context-vector)
 
 (def (error-list->reason errors)
   (if (null? errors)

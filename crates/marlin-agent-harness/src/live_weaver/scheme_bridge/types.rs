@@ -51,3 +51,28 @@ pub struct TemporalCausalityVerdict {
     pub forbidden_hits: Vec<String>,
     pub proof_digest: String,
 }
+
+/// Verified evidence fact submitted into Scheme `OrgContextSession.`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OrgContextEvidenceFact {
+    pub evidence_id: String,
+    pub payload: String,
+    pub origin_tier: String,
+}
+
+/// Single-pass ASCENT `ObligationGraph × DisclosureGraph` projection returned by
+/// `:marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-solve-org-context-vector-abi`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OrgContextSessionProjection {
+    pub entry_doc_digest: String,
+    pub frontier_mode: String,
+    pub governance_healthy: bool,
+    pub discharged_obligation_ids: Vec<String>,
+    pub unsatisfied_obligation_ids: Vec<String>,
+    pub blocked_obligation_ids: Vec<String>,
+    pub triggered_facets: Vec<String>,
+    pub triggered_facet_instructions: Vec<(String, String)>,
+    pub max_disclosure_depth: usize,
+    pub rendered_progressive_org: String,
+    pub action_authorized: bool,
+}

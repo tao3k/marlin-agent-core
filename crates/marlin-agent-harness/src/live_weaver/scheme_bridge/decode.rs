@@ -9,7 +9,8 @@ use gerbil_scheme::{
 };
 
 use super::types::{
-    ProjectedCheckpoint, ProjectedHarnessScenario, ProjectedHarnessSuite, TemporalCausalityVerdict,
+    OrgContextSessionProjection, ProjectedCheckpoint, ProjectedHarnessScenario,
+    ProjectedHarnessSuite, TemporalCausalityVerdict,
 };
 use crate::live_weaver::governance::{ProjectedCedarPolicySpec, ProjectedHarnessGovernance};
 
@@ -210,5 +211,62 @@ pub(super) fn decode_trajectory_verdict(
         causal_event_count: decode_usize(vec.element(4).map_err(|e| e.to_string())?)?,
         forbidden_hits: decode_sym_vec(vec.element(5).map_err(|e| e.to_string())?)?,
         proof_digest: decode_str(vec.element(6).map_err(|e| e.to_string())?)?,
+    })
+}
+
+pub(super) fn decode_org_context_session(
+    val: RootedSchemeObject<'_>,
+) -> Result<OrgContextSessionProjection, String> {
+    let vec = val
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| e.to_string())?;
+    if vec.len() != 13 {
+        return Err(format!(
+            "expected 13-slot OrgContextSession vector, got {}",
+            vec.len()
+        ));
+    }
+    let _abi_ver = decode_usize(vec.element(0).map_err(|e| e.to_string())?)?;
+    let ok = decode_bool(vec.element(1).map_err(|e| e.to_string())?)?;
+    let rendered_or_err = decode_str(vec.element(11).map_err(|e| e.to_string())?)?;
+    if !ok {
+        return Err(format!("Scheme OrgContextSession rejected document: {rendered_or_err}"));
+    }
+    let action_authorized = decode_bool(vec.element(12).map_err(|e| e.to_string())?)?;
+    if action_authorized {
+        return Err("Scheme OrgContextSession violated read-only invariant (action_authorized=true)".to_owned());
+    }
+    let raw_instrs = vec
+        .element(9)
+        .map_err(|e| e.to_string())?
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| e.to_string())?;
+    let mut triggered_facet_instructions = Vec::with_capacity(raw_instrs.len());
+    for i in 0..raw_instrs.len() {
+        let pair = raw_instrs
+            .element(i)
+            .map_err(|e| e.to_string())?
+            .into_collection(CollectionKind::Vector)
+            .map_err(|e| e.to_string())?;
+        if pair.len() != 2 {
+            return Err("expected 2-slot #(facet-id instruction) pair".to_owned());
+        }
+        triggered_facet_instructions.push((
+            decode_str(pair.element(0).map_err(|e| e.to_string())?)?,
+            decode_str(pair.element(1).map_err(|e| e.to_string())?)?,
+        ));
+    }
+    Ok(OrgContextSessionProjection {
+        entry_doc_digest: decode_str(vec.element(2).map_err(|e| e.to_string())?)?,
+        frontier_mode: decode_sym(vec.element(3).map_err(|e| e.to_string())?)?,
+        governance_healthy: decode_bool(vec.element(4).map_err(|e| e.to_string())?)?,
+        discharged_obligation_ids: decode_str_vec(vec.element(5).map_err(|e| e.to_string())?)?,
+        unsatisfied_obligation_ids: decode_str_vec(vec.element(6).map_err(|e| e.to_string())?)?,
+        blocked_obligation_ids: decode_str_vec(vec.element(7).map_err(|e| e.to_string())?)?,
+        triggered_facets: decode_str_vec(vec.element(8).map_err(|e| e.to_string())?)?,
+        triggered_facet_instructions,
+        max_disclosure_depth: decode_usize(vec.element(10).map_err(|e| e.to_string())?)?,
+        rendered_progressive_org: rendered_or_err,
+        action_authorized,
     })
 }

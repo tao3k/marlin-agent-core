@@ -18,6 +18,7 @@ use marlin_agent_tooling::{AITIA_REVIEW_TOOL_NAME, AitiaReviewToolHandler, GrpcS
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::org_driver::OrgReceiptObservation;
 use super::types::{
     HuntingGraphLoopState, PendingGraphToolNode, empty_call_telemetry, parse_aitia_review_telemetry,
 };
@@ -296,7 +297,7 @@ fn record_tool_outcome(
             let mut tel = empty_call_telemetry(
                 round,
                 call_id_str,
-                tool_name,
+                tool_name.clone(),
                 req_val,
                 elapsed_ms,
                 body.len(),
@@ -304,6 +305,21 @@ fn record_tool_outcome(
                 gov_receipt,
             );
             tel.action_authorized = false;
+            if let Some(driver) = st.org_driver.as_mut() {
+                driver.observe_tool_receipt(&OrgReceiptObservation {
+                    tool_name: &tool_name,
+                    completed: true,
+                    de_enabled_modules: &tel.de_enabled_modules,
+                    dynamic_dag_admitted: tel.dynamic_dag_admitted,
+                    dynamic_dag_waves: tel.dynamic_dag_waves,
+                    quint_itf_valid: false,
+                    itf_trace_digest: None,
+                    trace_conformance_verified_count: 0,
+                    trace_conformance_kernel_confined: false,
+                    trace_conformance_itf_value_aligned: false,
+                    raw_response: None,
+                });
+            }
             st.tool_calls.push(tel);
             st.messages.push(tool_gateway_message(call.id, body));
         }
@@ -312,7 +328,7 @@ fn record_tool_outcome(
             let (telemetry, summary) = parse_aitia_review_telemetry(
                 round,
                 call_id_str,
-                tool_name,
+                tool_name.clone(),
                 req_val,
                 elapsed_ms,
                 body.len(),
@@ -323,6 +339,26 @@ fn record_tool_outcome(
                 .trajectory
                 .push(TrajectoryEventKind::ToolSearchCompleted, vec![gov_ev], summary);
             st.round_events.push(ev);
+            if let Some(driver) = st.org_driver.as_mut() {
+                driver.observe_tool_receipt(&OrgReceiptObservation {
+                    tool_name: &tool_name,
+                    completed: telemetry.status == "completed",
+                    de_enabled_modules: &telemetry.de_enabled_modules,
+                    dynamic_dag_admitted: telemetry.dynamic_dag_admitted,
+                    dynamic_dag_waves: telemetry.dynamic_dag_waves,
+                    quint_itf_valid: telemetry.quint_overlay_executed
+                        && telemetry.quint_overlay_passed
+                        && telemetry.quint_countermodel_verified
+                        && telemetry.itf_counterexample_captured
+                        && !telemetry.shadow_import_only_counterexample,
+                    itf_trace_digest: telemetry.itf_trace_digest.as_deref(),
+                    trace_conformance_verified_count: telemetry.trace_conformance_verified_count,
+                    trace_conformance_kernel_confined: telemetry.trace_conformance_kernel_confined,
+                    trace_conformance_itf_value_aligned: telemetry
+                        .trace_conformance_itf_value_aligned,
+                    raw_response: Some(&resp),
+                });
+            }
             st.tool_calls.push(telemetry);
             st.messages.push(tool_gateway_message(call.id, body));
         }

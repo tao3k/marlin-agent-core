@@ -14,6 +14,7 @@ use marlin_agent_graph::{
 use marlin_agent_kernel::{GraphLoopContinuationInput, GraphLoopContinuationPlanner};
 use marlin_agent_protocol::{
     GraphLoopContinuationAction, GraphLoopContinuationDecision, GraphLoopContinuationReceipt,
+    user_gateway_message,
 };
 use marlin_agent_runtime::RuntimeFuture;
 use marlin_agent_tooling::AITIA_REVIEW_TOOL_NAME;
@@ -93,6 +94,102 @@ impl GraphLoopContinuationPlanner for AdaptiveFormalHuntingGraphPlanner {
                 ));
             }
             if !st.final_answer.trim().is_empty() && st.pending_tool_order.is_empty() {
+                let open_machine_gates = st
+                    .org_driver
+                    .as_ref()
+                    .is_some_and(|d| d.can_resume_open_frontier());
+                if open_machine_gates && st.next_round < st.max_iterations {
+                    if let Some(driver) = st.org_driver.as_mut() {
+                        match driver.render_open_frontier_continuation(&scheme_bridge) {
+                            Ok(continuation_org) => {
+                                st.final_answer.clear();
+                                st.messages.push(user_gateway_message(continuation_org));
+                                let next_round = st.next_round;
+                                let next_req_id = DispatchRequestId::new(format!(
+                                    "req-{}-org-resume-r{next_round}-e{}",
+                                    st.scenario_id,
+                                    st.task_actor_cursor.fencing_epoch.value()
+                                ))
+                                .expect("valid org resume dispatch request id");
+                                let next_env = MarlinDispatchEnvelope {
+                                    request_id: next_req_id.clone(),
+                                    task_id: st.task_actor_cursor.task_id.clone(),
+                                    operation: GraphDispatchOperation::ExecuteFrontier,
+                                    fencing_epoch: st.task_actor_cursor.fencing_epoch,
+                                    scope_mode: st.task_actor_cursor.scope_mode,
+                                    join_node_id: None,
+                                    substrate_target: GraphSubstrateTarget::PureMemory,
+                                };
+                                match scheme_bridge.project_graph_engine_dispatch(&next_env) {
+                                    Ok(GraphEngineDispatchProjection::Admitted(admitted)) => {
+                                        st.graph_engine_admitted_dispatches += 1;
+                                        st.active_request_id = next_req_id;
+                                        let ep = admitted.envelope().fencing_epoch.value();
+                                        eprintln!(
+                                            "[scheme-graph-engine] op=org-frontier-resume round={next_round} epoch={ep} admitted={}",
+                                            st.graph_engine_admitted_dispatches,
+                                        );
+                                        let next_graph = AgentHarnessGraphBuilder::new(format!(
+                                            "{}-iter-{next_round}",
+                                            st.scenario_id
+                                        ))
+                                        .node(format!("model-turn-{next_round}"), "weaver-model")
+                                        .build();
+                                        return GraphLoopContinuationDecision::new(
+                                            GraphLoopContinuationReceipt::new(
+                                                input.run_id,
+                                                input.iteration_id,
+                                                GraphLoopContinuationAction::Rewrite {
+                                                    graph: next_graph,
+                                                    reason: format!(
+                                                        "scheme-org-context-unsatisfied-frontier(round={next_round},epoch={ep})"
+                                                    ),
+                                                },
+                                            ),
+                                        );
+                                    }
+                                    Ok(GraphEngineDispatchProjection::Rejected { reason }) => {
+                                        let msg = format!(
+                                            "Scheme LabGraphEngine rejected org-frontier-resume dispatch: {reason}"
+                                        );
+                                        st.aborted_reason = Some(msg.clone());
+                                        return GraphLoopContinuationDecision::new(
+                                            GraphLoopContinuationReceipt::new(
+                                                input.run_id,
+                                                input.iteration_id,
+                                                GraphLoopContinuationAction::Deny { reason: msg },
+                                            ),
+                                        );
+                                    }
+                                    Err(err) => {
+                                        let msg = format!(
+                                            "Scheme LabGraphEngine org-frontier-resume bridge error: {err}"
+                                        );
+                                        st.aborted_reason = Some(msg.clone());
+                                        return GraphLoopContinuationDecision::new(
+                                            GraphLoopContinuationReceipt::new(
+                                                input.run_id,
+                                                input.iteration_id,
+                                                GraphLoopContinuationAction::Deny { reason: msg },
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let msg = format!("Scheme OrgContextSession resume error: {err}");
+                                st.aborted_reason = Some(msg.clone());
+                                return GraphLoopContinuationDecision::new(
+                                    GraphLoopContinuationReceipt::new(
+                                        input.run_id,
+                                        input.iteration_id,
+                                        GraphLoopContinuationAction::Deny { reason: msg },
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
                 let converge_req_id = DispatchRequestId::new(format!(
                     "req-{}-converge-e{}",
                     st.scenario_id,

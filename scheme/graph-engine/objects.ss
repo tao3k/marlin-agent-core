@@ -25,7 +25,8 @@
                  marlin-graph-engine-make-demo-fleet-vector
                  marlin-graph-engine-step-fleet-vector
                  marlin-graph-engine-fleet-checkpoint-vector
-                 marlin-graph-engine-fleet-restore-vector)
+                 marlin-graph-engine-fleet-restore-vector
+                 marlin-graph-engine-solve-org-context-vector)
         (only-in "./fleet-controller.ss"
                  make-marlin-fleet-workbench-controller
                  marlin-fleet-workbench-controller-apply-action
@@ -56,6 +57,7 @@
   step-fleet-vector: marlin-graph-engine-step-fleet-vector
   fleet-checkpoint-vector: marlin-graph-engine-fleet-checkpoint-vector
   fleet-restore-vector: marlin-graph-engine-fleet-restore-vector
+  solve-org-context-vector: marlin-graph-engine-solve-org-context-vector
   make-fleet-workbench-controller: make-marlin-fleet-workbench-controller
   fleet-workbench-controller-apply-action: marlin-fleet-workbench-controller-apply-action
   fleet-workbench-controller-project: marlin-fleet-workbench-controller-project

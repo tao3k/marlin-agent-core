@@ -7,6 +7,7 @@
 
 mod entrypoint;
 mod model_executor;
+mod org_driver;
 mod planner;
 mod policy;
 mod r3_confinement;
@@ -15,7 +16,8 @@ mod types;
 
 pub use entrypoint::{
     run_adaptive_formal_hunting_with_gateway, run_live_adaptive_formal_hunting,
-    run_live_aitia_review_eval,
+    run_live_aitia_review_eval, run_live_org_driven_formal_verification,
+    run_org_driven_formal_verification_with_gateway,
 };
 pub use marlin_agent_tooling::{
     AITIA_REVIEW_TOOL_NAME, AitiaGrpcRawResponse, AitiaMagitFinding, AitiaMagitOverlaySummary,
