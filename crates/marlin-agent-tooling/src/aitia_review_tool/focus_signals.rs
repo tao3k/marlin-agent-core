@@ -102,6 +102,7 @@ fn scan_focus_file_source(
             || t.contains("RwLock")
             || t.contains("threading.Lock(")
             || t.contains("asyncio.Lock(")
+            || t.contains("pthread_mutex_lock(")
         {
             has_lock.get_or_insert((line_no, "lock"));
         }
@@ -148,6 +149,11 @@ fn scan_focus_file_source(
             || t.contains("read_to_string(")
             || t.contains("readFileSync(")
             || t.contains(".read_text(")
+            || t.contains("malloc(")
+            || t.contains("realloc(")
+            || t.contains("memcpy(")
+            || t.contains("strcpy(")
+            || t.contains("sprintf(")
         {
             record_focus_signal(
                 summary,
@@ -156,7 +162,7 @@ fn scan_focus_file_source(
                 rel_path,
                 line_no,
                 "unbounded_read",
-                "focusPath unbounded buffer read",
+                "focusPath unbounded buffer/heap allocation or raw memory copy",
             );
         }
         if t.contains("TransactionContext(")
