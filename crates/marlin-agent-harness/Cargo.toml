@@ -48,6 +48,7 @@ tracing.workspace = true
 weaver-llm = { workspace = true, optional = true }
 
 [dev-dependencies]
+asp-rust.workspace = true
 marlin-agent-hooks.workspace = true
 marlin-agent-sessions.workspace = true
 marlin-agent-stream.workspace = true

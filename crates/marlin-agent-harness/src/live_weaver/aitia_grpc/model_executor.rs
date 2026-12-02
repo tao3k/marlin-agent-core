@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: 2026 tao3k team and Contributors
+//
+// SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
+
+//! Model-turn Graph-Loop node executor and bounded streaming retry helpers.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use marlin_agent_kernel::GraphNodeExecutor;
+use marlin_agent_protocol::{
+    GraphNodeExecutionReceipt, GraphNodeInvocation, ModelEndpoint, ModelGatewayCompletionChoice,
+    ModelGatewayCompletionOptions, ModelGatewayError, ModelGatewayMessageRole, ModelGatewayRequest,
+    user_gateway_message,
+};
+use marlin_agent_runtime::{RuntimeContext, RuntimeEvent, RuntimeFuture};
+use marlin_agent_stream::{ModelStreamEvent, ModelStreamingGateway};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_stream::StreamExt;
+
+use super::types::{HuntingGraphLoopState, PendingGraphToolNode};
+use crate::live_weaver::runner::{TrajectoryEventKind, TurnTelemetry};
+
+pub(super) struct WeaverModelGraphNodeExecutor<G: ModelStreamingGateway> {
+    pub(super) endpoint: ModelEndpoint,
+    pub(super) gateway: Arc<G>,
+    pub(super) tool_options: ModelGatewayCompletionOptions,
+    pub(super) state: Arc<AsyncMutex<HuntingGraphLoopState>>,
+}
+
+impl<G: ModelStreamingGateway> Clone for WeaverModelGraphNodeExecutor<G> {
+    fn clone(&self) -> Self {
+        Self {
+            endpoint: self.endpoint.clone(),
+            gateway: Arc::clone(&self.gateway),
+            tool_options: self.tool_options.clone(),
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl<G: ModelStreamingGateway> GraphNodeExecutor for WeaverModelGraphNodeExecutor<G> {
+    fn execute_node(
+        &self,
+        invocation: GraphNodeInvocation,
+        context: RuntimeContext,
+    ) -> RuntimeFuture<GraphNodeExecutionReceipt> {
+        let endpoint = self.endpoint.clone();
+        let gateway = Arc::clone(&self.gateway);
+        let tool_options = self.tool_options.clone();
+        let state = Arc::clone(&self.state);
+        Box::pin(async move {
+            let (round, request, is_final_safety_cap) = {
+                let mut st = state.lock().await;
+                if !st.round_events.is_empty() {
+                    let prev = std::mem::take(&mut st.round_events);
+                    st.last_frontier = prev;
+                }
+                let round = st.next_round;
+                st.next_round += 1;
+                let is_final_safety_cap =
+                    st.max_iterations > 1 && round >= st.max_iterations && !st.tool_calls.is_empty();
+                if is_final_safety_cap {
+                    st.messages.push(user_gateway_message(
+                        "Safety iteration ceiling reached (tools disabled). Write your concise, verified Markdown report directly from all evidence gathered so far.",
+                    ));
+                }
+                let req = if is_final_safety_cap {
+                    ModelGatewayRequest::new(endpoint.clone(), st.messages.clone())
+                } else {
+                    ModelGatewayRequest::new(endpoint.clone(), st.messages.clone())
+                        .with_options(tool_options.clone())
+                };
+                (round, req, is_final_safety_cap)
+            };
+
+            let turn_started = Instant::now();
+            let stream_res = collect_streaming_turn_with_retry(
+                gateway.as_ref(),
+                request,
+                round,
+            )
+            .await;
+            let turn_ms = u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+            let (text, thinking, choice_opt, tool_requested) = match stream_res {
+                Ok(v) => v,
+                Err(err) => {
+                    let mut st = state.lock().await;
+                    st.aborted_reason = Some(format!("graph iteration {round} gateway error: {err}"));
+                    return GraphNodeExecutionReceipt::failed(
+                        invocation.node_id,
+                        invocation.executor,
+                        vec![format!("weaver gateway error: {err}")],
+                    );
+                }
+            };
+            let Some(choice) = choice_opt else {
+                let mut st = state.lock().await;
+                st.aborted_reason = Some(format!(
+                    "graph iteration {round} returned no assistant choice"
+                ));
+                return GraphNodeExecutionReceipt::failed(
+                    invocation.node_id,
+                    invocation.executor,
+                    vec!["empty assistant choice".to_owned()],
+                );
+            };
+
+            let assistant_msg = choice.message;
+            let requested_calls = if is_final_safety_cap {
+                Vec::new()
+            } else {
+                assistant_msg.tool_calls.clone()
+            };
+            let text_bytes = text.len().max(assistant_msg.content.len());
+            eprintln!(
+                "[graph-loop] node={} round={} ms={} thinking_bytes={} text_bytes={} tool_calls={} finish={:?}",
+                invocation.node_id.as_str(),
+                round,
+                turn_ms,
+                thinking.len(),
+                text_bytes,
+                requested_calls.len(),
+                choice.finish_reason,
+            );
+
+            let _ = context
+                .emit(RuntimeEvent::new(
+                    "marlin.graph.model",
+                    format!(
+                        "node={} round={} tools={} ms={}",
+                        invocation.node_id.as_str(),
+                        round,
+                        requested_calls.len(),
+                        turn_ms
+                    ),
+                ))
+                .await;
+
+            let mut st = state.lock().await;
+            st.turns.push(TurnTelemetry {
+                round,
+                turn_ms,
+                thinking_bytes: thinking.len(),
+                text_bytes,
+                tool_calls: requested_calls.len(),
+                finish_reason: choice.finish_reason.clone(),
+                thinking_verified: true,
+            });
+            let parent_frontier = st.last_frontier.clone();
+            let turn_ev = st.trajectory.push(
+                TrajectoryEventKind::ModelTurnCompleted,
+                parent_frontier,
+                format!("round={round} tools={}", requested_calls.len()),
+            );
+
+            if is_final_safety_cap || (!tool_requested && requested_calls.is_empty()) {
+                let mut answer = if assistant_msg.content.is_empty() {
+                    text
+                } else {
+                    assistant_msg.content
+                };
+                if answer.trim().is_empty() && is_final_safety_cap {
+                    let mut retry_msgs = st.messages.clone();
+                    retry_msgs.push(user_gateway_message(
+                        "Provide your concise final Markdown findings summary in plain text now (no tool calls).",
+                    ));
+                    drop(st);
+                    let retry_req = ModelGatewayRequest::new(endpoint.clone(), retry_msgs);
+                    if let Ok((retry_text, _, Some(retry_choice), _)) =
+                        collect_streaming_turn(gateway.as_ref(), retry_req).await
+                    {
+                        answer = if retry_choice.message.content.is_empty() {
+                            retry_text
+                        } else {
+                            retry_choice.message.content
+                        };
+                    }
+                    st = state.lock().await;
+                }
+                st.final_answer = answer;
+                st.pending_tool_order.clear();
+                st.pending_tool_nodes.clear();
+                if st.final_answer.trim().is_empty() {
+                    st.aborted_reason =
+                        Some(format!("graph iteration {round} returned empty final answer"));
+                    return GraphNodeExecutionReceipt::failed(
+                        invocation.node_id,
+                        invocation.executor,
+                        vec!["empty final answer".to_owned()],
+                    );
+                }
+                let chars = st.final_answer.chars().count();
+                let _ = st.trajectory.push(
+                    TrajectoryEventKind::FinalAnswerProduced,
+                    vec![turn_ev],
+                    format!("chars={chars}"),
+                );
+                return GraphNodeExecutionReceipt::completed(
+                    invocation.node_id,
+                    invocation.executor,
+                );
+            }
+
+            st.messages.push(assistant_msg);
+            st.pending_tool_nodes.clear();
+            st.pending_tool_order.clear();
+            for (idx, call) in requested_calls.into_iter().enumerate() {
+                let node_id = format!("tool-r{round}-{idx}");
+                st.pending_tool_order.push(node_id.clone());
+                st.pending_tool_nodes.insert(
+                    node_id,
+                    PendingGraphToolNode {
+                        round,
+                        turn_ev_id: turn_ev.clone(),
+                        call,
+                    },
+                );
+            }
+            GraphNodeExecutionReceipt::completed(invocation.node_id, invocation.executor)
+        })
+    }
+}
+
+
+async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
+    gateway: &G,
+    request: ModelGatewayRequest,
+    round: usize,
+) -> Result<(String, String, Option<ModelGatewayCompletionChoice>, bool), String> {
+    const STREAM_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    const MAX_ATTEMPTS: usize = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match tokio::time::timeout(
+            STREAM_TURN_TIMEOUT,
+            collect_streaming_turn(gateway, request.clone()),
+        )
+        .await
+        {
+            Ok(Ok(result)) => return Ok(result),
+            Ok(Err(err)) if attempt < MAX_ATTEMPTS => {
+                let backoff = std::time::Duration::from_secs((attempt * 2) as u64);
+                eprintln!(
+                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error ({err}); retrying after {}s",
+                    backoff.as_secs()
+                );
+                tokio::time::sleep(backoff).await;
+            }
+            Ok(Err(err)) => return Err(err.to_string()),
+            Err(_) if attempt < MAX_ATTEMPTS => {
+                let backoff = std::time::Duration::from_secs((attempt * 2) as u64);
+                eprintln!(
+                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream timed out after {}s; retrying after {}s",
+                    STREAM_TURN_TIMEOUT.as_secs(),
+                    backoff.as_secs()
+                );
+                tokio::time::sleep(backoff).await;
+            }
+            Err(_) => {
+                return Err(format!(
+                    "streaming turn timed out after {}s across {MAX_ATTEMPTS} attempts",
+                    STREAM_TURN_TIMEOUT.as_secs()
+                ));
+            }
+        }
+    }
+    unreachable!("retry loop always returns on final attempt")
+}
+
+async fn collect_streaming_turn<G: ModelStreamingGateway>(
+    gateway: &G,
+    request: ModelGatewayRequest,
+) -> Result<(String, String, Option<ModelGatewayCompletionChoice>, bool), ModelGatewayError> {
+    let mut stream = gateway.stream(request).await?;
+    let mut text = String::new();
+    let mut thinking = String::new();
+    let mut terminal_choice = None;
+    let mut tool_requested = false;
+    while let Some(item) = stream.next().await {
+        match item? {
+            ModelStreamEvent::Started { .. } => {}
+            ModelStreamEvent::Chunk(chunk) => text.push_str(&chunk.content),
+            ModelStreamEvent::Thinking(chunk) => thinking.push_str(&chunk.content),
+            ModelStreamEvent::Completed { response } => {
+                terminal_choice = response
+                    .choices
+                    .into_iter()
+                    .find(|c| c.message.role == ModelGatewayMessageRole::Assistant);
+                tool_requested = false;
+                break;
+            }
+            ModelStreamEvent::ToolRequested { response } => {
+                terminal_choice = response
+                    .choices
+                    .into_iter()
+                    .find(|c| c.message.role == ModelGatewayMessageRole::Assistant);
+                tool_requested = true;
+                break;
+            }
+        }
+    }
+    Ok((text, thinking, terminal_choice, tool_requested))
+}
