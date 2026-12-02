@@ -220,9 +220,9 @@ pub(super) fn decode_org_context_session(
     let vec = val
         .into_collection(CollectionKind::Vector)
         .map_err(|e| e.to_string())?;
-    if vec.len() != 14 {
+    if vec.len() != 24 {
         return Err(format!(
-            "expected 14-slot OrgContextSession vector, got {}",
+            "expected 24-slot Stage 13 OrgContextSession vector, got {}",
             vec.len()
         ));
     }
@@ -256,6 +256,22 @@ pub(super) fn decode_org_context_session(
             decode_str(pair.element(1).map_err(|e| e.to_string())?)?,
         ));
     }
+    let stats_vec = vec
+        .element(22)
+        .map_err(|e| e.to_string())?
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| e.to_string())?;
+    if stats_vec.len() != 2 {
+        return Err("expected 2-slot #(node-count edge-count) Org graph stats".to_owned());
+    }
+    let cone_vec = vec
+        .element(23)
+        .map_err(|e| e.to_string())?
+        .into_collection(CollectionKind::Vector)
+        .map_err(|e| e.to_string())?;
+    if cone_vec.len() != 3 {
+        return Err("expected 3-slot #(cone-digest dirty? uncertain?) bitemporal cone".to_owned());
+    }
     Ok(OrgContextSessionProjection {
         entry_doc_digest: decode_str(vec.element(2).map_err(|e| e.to_string())?)?,
         frontier_mode: decode_sym(vec.element(3).map_err(|e| e.to_string())?)?,
@@ -269,5 +285,18 @@ pub(super) fn decode_org_context_session(
         rendered_progressive_org: rendered_or_err,
         action_authorized,
         projected_writeback_org: decode_str(vec.element(13).map_err(|e| e.to_string())?)?,
+        zone1_prefix_digest: decode_str(vec.element(14).map_err(|e| e.to_string())?)?,
+        zone1_prefix_text: decode_str(vec.element(15).map_err(|e| e.to_string())?)?,
+        zone2_frontier_text: decode_str(vec.element(16).map_err(|e| e.to_string())?)?,
+        omission_summaries: decode_str_vec(vec.element(17).map_err(|e| e.to_string())?)?,
+        compression_ratio_pct: decode_usize(vec.element(18).map_err(|e| e.to_string())?)?,
+        budget_shed_count: decode_usize(vec.element(19).map_err(|e| e.to_string())?)?,
+        gql_query_text: decode_str(vec.element(20).map_err(|e| e.to_string())?)?,
+        gql_ready_slice_ids: decode_str_vec(vec.element(21).map_err(|e| e.to_string())?)?,
+        org_graph_nodes: decode_usize(stats_vec.element(0).map_err(|e| e.to_string())?)?,
+        org_graph_edges: decode_usize(stats_vec.element(1).map_err(|e| e.to_string())?)?,
+        bitemporal_cone_digest: decode_str(cone_vec.element(0).map_err(|e| e.to_string())?)?,
+        bitemporal_cone_dirty: decode_bool(cone_vec.element(1).map_err(|e| e.to_string())?)?,
+        bitemporal_cone_uncertain: decode_bool(cone_vec.element(2).map_err(|e| e.to_string())?)?,
     })
 }

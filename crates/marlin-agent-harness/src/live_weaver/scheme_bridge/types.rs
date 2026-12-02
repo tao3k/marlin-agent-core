@@ -60,7 +60,8 @@ pub struct OrgContextEvidenceFact {
     pub origin_tier: String,
 }
 
-/// Single-pass ASCENT `ObligationGraph × DisclosureGraph` projection returned by
+/// Single-pass Stage 13 ASCENT `ObligationGraph × DisclosureGraph` Two-Zone
+/// Turn Packet + ISO GQL + Bi-Temporal Causal Cone projection returned by
 /// `:marlin-agent-core/c-abi/graph-engine#marlin-graph-engine-solve-org-context-vector-abi`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrgContextSessionProjection {
@@ -76,4 +77,17 @@ pub struct OrgContextSessionProjection {
     pub rendered_progressive_org: String,
     pub action_authorized: bool,
     pub projected_writeback_org: String,
+    pub zone1_prefix_digest: String,
+    pub zone1_prefix_text: String,
+    pub zone2_frontier_text: String,
+    pub omission_summaries: Vec<String>,
+    pub compression_ratio_pct: usize,
+    pub budget_shed_count: usize,
+    pub gql_query_text: String,
+    pub gql_ready_slice_ids: Vec<String>,
+    pub org_graph_nodes: usize,
+    pub org_graph_edges: usize,
+    pub bitemporal_cone_digest: String,
+    pub bitemporal_cone_dirty: bool,
+    pub bitemporal_cone_uncertain: bool,
 }

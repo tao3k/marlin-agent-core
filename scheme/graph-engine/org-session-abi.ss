@@ -3,12 +3,24 @@
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 ;;; -*- Gerbil -*-
-;;; Pure rooted-vector C-ABI projection over `agentic-ai-lab`'s
+;;; Pure rooted-vector C-ABI projection over `agentic-ai-lab`'s Stage 13
 ;;; `OrgContextSession.` (`ObligationGraph × DisclosureGraph` fused ASCENT
-;;; progressive disclosure). Zero JSON over FFI, zero disk I/O, fail-closed.
+;;; Two-Zone progressive disclosure), native ISO GQL Org Element slicing,
+;;; and bi-temporal (`valid-time × knowledge-time`) causal-cone assessment.
+;;; Zero JSON over FFI, zero disk I/O, fail-closed.
 
-(import (only-in :clan/poo/object .ref)
+(import (only-in :clan/poo/object .ref .slot? object?)
         (only-in :std/error exception->string)
+        (only-in :tao3k/yuanxu/graph/types
+                 yuanxu-graph-nodes
+                 yuanxu-graph-edges)
+        (only-in :tao3k/agentic-ai-lab/modules/temporal-causality/time/objects
+                 agentic-ai-lab-temporal-instant
+                 agentic-ai-lab-temporal-axes)
+        (only-in :tao3k/agentic-ai-lab/modules/temporal-causality/time/bitemporal-cone
+                 agentic-ai-lab-bitemporal-cone-assess)
+        (only-in :tao3k/agentic-ai-lab/modules/ai-agentic-context/funs-org-elements-gql
+                 agentic-ai-lab-ai-agentic-context-ready-task-slices)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/obligation-graph
                  make-evidence-fact)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/org-context-session
@@ -21,10 +33,13 @@
 
 (export marlin-graph-engine-solve-org-context-vector)
 
+(def +org-audit-clock-domain+ "marlin.org-audit.bitemporal.v1")
+
 (def (error-org-context-vector (diag : :string))
   (vector +marlin-graph-engine-abi-version+
           #f "" 'error #f
-          '#() '#() '#() '#() '#() 0 diag #f ""))
+          '#() '#() '#() '#() '#() 0 diag #f ""
+          "" "" "" '#() 0 0 "" '#() '#(0 0) '#("" #t #t)))
 
 (def (decode-evidence-vector (ev-vec : :vector) (cut : :fixnum))
   (let loop ((i 0) (acc '()))
@@ -68,30 +83,100 @@
   (let ((pair (assq key alist)))
     (if pair (cdr pair) default)))
 
-;;; Solves a pure Org Context work-graph via `agentic-ai-lab`'s fused ASCENT
-;;; `OrgContextSession.` (`ObligationGraph × DisclosureGraph`).
+(def (format-omission-entry tbl)
+  (if (hash-table? tbl)
+    (let ((pid (or (hash-get tbl "property_id") ""))
+          (depth (or (hash-get tbl "depth") 0))
+          (bytes (or (hash-get tbl "omitted_bytes") 0))
+          (reason (or (hash-get tbl "reason") "folded")))
+      (string-append pid ":depth=" (number->string depth)
+                     ":bytes=" (number->string bytes)
+                     ":reason=" (if (symbol? reason) (symbol->string reason) reason)))
+    ""))
+
+(def (compute-org-gql-audit session)
+  (with-catch
+   (lambda (_) (values "" '() 0 0))
+   (lambda ()
+     (let* ((ccg (.ref session 'compiled-context-graph))
+            (eg (.ref ccg 'org-element-graph))
+            (g (.ref eg 'graph))
+            (node-count (length (yuanxu-graph-nodes g)))
+            (edge-count (length (yuanxu-graph-edges g)))
+            (ready (agentic-ai-lab-ai-agentic-context-ready-task-slices eg))
+            (gql-text (or (.ref ready 'gql) ""))
+            (slice-ids (map (lambda (s)
+                              (let ((pid (if (.slot? s 'propertyId) (.ref s 'propertyId) "")))
+                                (if (non-empty-string? pid) pid (.ref s 'headlineIdentity))))
+                            (.ref ready 'slices))))
+       (values gql-text slice-ids node-count edge-count)))))
+
+(def (compute-org-bitemporal-cone entry-path cut discharged-ids)
+  (with-catch
+   (lambda (_) (vector "" #t #t))
+   (lambda ()
+     (let* ((sealed-ev (agentic-ai-lab-temporal-instant
+                        (string-append entry-path ":vt:1")
+                        +org-audit-clock-domain+ 1 "marlin:org-audit" 'observed))
+            (sealed-ig (agentic-ai-lab-temporal-instant
+                        (string-append entry-path ":kt:1")
+                        +org-audit-clock-domain+ 1 "marlin:org-audit" 'observed))
+            (query-ev (agentic-ai-lab-temporal-instant
+                       (string-append entry-path ":vt:" (number->string cut))
+                       +org-audit-clock-domain+ cut "marlin:org-audit" 'observed))
+            (query-ig (agentic-ai-lab-temporal-instant
+                       (string-append entry-path ":kt:" (number->string cut))
+                       +org-audit-clock-domain+ cut "marlin:org-audit" 'observed))
+            (s-axes (agentic-ai-lab-temporal-axes "org-audit:sealed" sealed-ev sealed-ig #f))
+            (q-axes (agentic-ai-lab-temporal-axes "org-audit:query" query-ev query-ig #f))
+            (deps (if (pair? discharged-ids) discharged-ids (list entry-path)))
+            (receipt (agentic-ai-lab-bitemporal-cone-assess
+                      (string-append "org-cone:" entry-path ":cut=" (number->string cut))
+                      deps s-axes q-axes '())))
+       (vector (.ref receipt 'semantic-digest)
+               (.ref receipt 'cone-dirty?)
+               (.ref receipt 'incomparable-or-unknown?))))))
+
+;;; Solves a pure Org Context work-graph via `agentic-ai-lab`'s Stage 13
+;;; `OrgContextSession.` (`ObligationGraph × DisclosureGraph` Two-Zone Turn Packet),
+;;; ISO GQL `ready-task-slices`, and bi-temporal causal-cone assessment.
 ;;;
-;;; Input 6-slot rooted vector:
-;;;   #(entry-path entry-org-text evidence-vec focus-ids-vec case-signals-vec cut)
-;;; Output 14-slot rooted vector:
-;;;   #(version ok? entry-doc-digest frontier-mode governance-healthy?
-;;;     discharged-vec unsatisfied-vec blocked-vec
-;;;     triggered-facets-vec facet-instructions-vec
-;;;     max-disclosure-depth rendered-progressive-org action-authorized?
-;;;     projected-writeback-org)
+;;; Input 6-slot (or 8-slot) rooted vector:
+;;;   #(entry-path entry-org-text evidence-vec focus-ids-vec case-signals-vec cut
+;;;     [max-disclosed-bytes defeater-ids-vec])
+;;; Output 24-slot rooted vector:
+;;;   0..13:  version, ok?, entry-doc-digest, frontier-mode, governance-healthy?,
+;;;           discharged-vec, unsatisfied-vec, blocked-vec, triggered-facets-vec,
+;;;           facet-instructions-vec, max-disclosure-depth, rendered-progressive-org,
+;;;           action-authorized?, projected-writeback-org
+;;;   14..23: zone1-prefix-digest, zone1-prefix-text, zone2-frontier-text,
+;;;           omission-summary-vec, compression-ratio-pct, budget-shed-count,
+;;;           gql-query-text, gql-ready-slice-ids-vec,
+;;;           #(org-node-count org-edge-count),
+;;;           #(bitemporal-cone-digest cone-dirty? incomparable-or-unknown?)
 (def (marlin-graph-engine-solve-org-context-vector input)
   (with-catch
    (lambda (exn)
      (error-org-context-vector (exception->string exn)))
    (lambda ()
-     (unless (and (vector? input) (= (vector-length input) 6))
-       (error "invalid OrgContextSession request vector (expected 6 slots)"))
+     (unless (and (vector? input) (or (= (vector-length input) 6)
+                                      (= (vector-length input) 8)))
+       (error "invalid OrgContextSession request vector (expected 6 or 8 slots)"))
      (let* ((entry-path (vector-ref input 0))
             (entry-org-text (vector-ref input 1))
             (evidence-vec (vector-ref input 2))
             (focus-ids-vec (vector-ref input 3))
             (signals-vec (vector-ref input 4))
-            (cut (vector-ref input 5)))
+            (cut (vector-ref input 5))
+            (max-bytes (if (and (= (vector-length input) 8)
+                                (fixnum? (vector-ref input 6))
+                                (> (vector-ref input 6) 0))
+                         (vector-ref input 6)
+                         #f))
+            (defeater-ids (if (and (= (vector-length input) 8)
+                                   (vector? (vector-ref input 7)))
+                            (decode-string-vector (vector-ref input 7) "defeater-ids")
+                            '())))
        (unless (and (non-empty-string? entry-path)
                     (non-empty-string? entry-org-text)
                     (vector? evidence-vec)
@@ -107,28 +192,50 @@
                         source-resolver: (lambda (_p) entry-org-text)
                         evidence: evs
                         focus-property-ids: focus-ids
+                        defeater-property-ids: defeater-ids
                         case-signals: signals
+                        max-disclosed-bytes: max-bytes
                         cut: cut))
               (projected-res (org-context-session-project-frontier
                               session
                               proposer-role: 'observed-fact))
+              (projected-session (if (.ref projected-res 'accepted?)
+                                   (.ref projected-res 'session)
+                                   session))
               (projected-org (if (and (.ref projected-res 'accepted?)
-                                      (string? (.ref (.ref projected-res 'session) 'entry-org-text)))
-                               (.ref (.ref projected-res 'session) 'entry-org-text)
+                                      (string? (.ref projected-session 'entry-org-text)))
+                               (.ref projected-session 'entry-org-text)
                                entry-org-text))
               (wire (org-context-session->wire-alist session))
+              (discharged (alist-ref-default wire 'discharged-obligation-ids '()))
               (raw-instrs (alist-ref-default wire 'triggered-facet-instructions '()))
               (instr-vec
                (list->vector
                 (map (lambda (pair)
                        (vector (car pair) (cadr pair)))
-                     raw-instrs))))
+                     raw-instrs)))
+              (omission-vec
+               (list->vector
+                (map format-omission-entry
+                     (alist-ref-default wire 'omission-receipt '()))))
+              (comp-tbl (alist-ref-default wire 'compression-metrics #f))
+              (comp-pct (if (and (hash-table? comp-tbl)
+                                 (fixnum? (hash-get comp-tbl "compression_ratio_pct")))
+                          (hash-get comp-tbl "compression_ratio_pct")
+                          0))
+              (budget-shed (alist-ref-default wire 'budget-shed-count 0))
+              (zone1-digest (alist-ref-default wire 'zone1-prefix-digest ""))
+              (zone1-text (alist-ref-default wire 'zone1-prefix-text ""))
+              (zone2-text (alist-ref-default wire 'zone2-frontier-text ""))
+              ((values gql-text ready-slices node-count edge-count)
+               (compute-org-gql-audit projected-session))
+              (cone-vec (compute-org-bitemporal-cone entry-path cut discharged)))
          (vector +marlin-graph-engine-abi-version+
                  #t
                  (alist-ref-default wire 'entry-doc-digest "")
                  (alist-ref-default wire 'frontier-mode 'quiescent-fixed-point)
                  (alist-ref-default wire 'governance-healthy? #f)
-                 (list->vector (alist-ref-default wire 'discharged-obligation-ids '()))
+                 (list->vector discharged)
                  (list->vector (alist-ref-default wire 'unsatisfied-obligation-ids '()))
                  (list->vector (alist-ref-default wire 'blocked-obligation-ids '()))
                  (list->vector (alist-ref-default wire 'triggered-facets '()))
@@ -136,4 +243,14 @@
                  (alist-ref-default wire 'max-disclosure-depth 0)
                  (alist-ref-default wire 'rendered-progressive-org "")
                  (alist-ref-default wire 'action-authorized? #f)
-                 projected-org))))))
+                 projected-org
+                 zone1-digest
+                 zone1-text
+                 zone2-text
+                 omission-vec
+                 comp-pct
+                 budget-shed
+                 gql-text
+                 (list->vector ready-slices)
+                 (vector node-count edge-count)
+                 cone-vec))))))

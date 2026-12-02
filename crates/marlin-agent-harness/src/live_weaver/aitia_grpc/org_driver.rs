@@ -64,6 +64,12 @@ pub(super) struct OrgWorkgraphDriver {
     dirty: bool,
     progressive_solves: usize,
     consecutive_resumes: usize,
+    target_commit_oid: Option<String>,
+    de_library_rev: Option<String>,
+    de_catalog_digest: Option<String>,
+    de_dynamic_matched_modules: Vec<String>,
+    first_zone1_prefix_digest: Option<String>,
+    zone1_prefix_stable: bool,
     last_writeback_path: Option<String>,
     last_projection: Option<OrgContextSessionProjection>,
 }
@@ -105,6 +111,12 @@ impl OrgWorkgraphDriver {
             dirty: true,
             progressive_solves: 0,
             consecutive_resumes: 0,
+            target_commit_oid: None,
+            de_library_rev: None,
+            de_catalog_digest: None,
+            de_dynamic_matched_modules: Vec::new(),
+            first_zone1_prefix_digest: None,
+            zone1_prefix_stable: true,
             last_writeback_path: None,
             last_projection: None,
         })
@@ -137,8 +149,17 @@ impl OrgWorkgraphDriver {
         self.cut += 1;
         self.progressive_solves += 1;
         self.dirty = false;
+        if !proj.zone1_prefix_digest.is_empty() {
+            match &self.first_zone1_prefix_digest {
+                None => self.first_zone1_prefix_digest = Some(proj.zone1_prefix_digest.clone()),
+                Some(first) if first != &proj.zone1_prefix_digest => {
+                    self.zone1_prefix_stable = false;
+                }
+                _ => {}
+            }
+        }
         eprintln!(
-            "[scheme-org-session] solve=#{} cut={} mode={} healthy={} discharged={:?} unsatisfied={:?} facets={:?} depth={} bytes={}",
+            "[scheme-org-session] solve=#{} cut={} mode={} healthy={} discharged={:?} unsatisfied={:?} facets={:?} depth={} bytes={} comp={}% z1={} stable={} gql_ready={:?} org_graph={}n/{}e cone_dirty={}",
             self.progressive_solves,
             self.cut - 1,
             proj.frontier_mode,
@@ -148,6 +169,13 @@ impl OrgWorkgraphDriver {
             proj.triggered_facets,
             proj.max_disclosure_depth,
             proj.rendered_progressive_org.len(),
+            proj.compression_ratio_pct,
+            proj.zone1_prefix_digest.chars().take(19).collect::<String>(),
+            self.zone1_prefix_stable,
+            proj.gql_ready_slice_ids,
+            proj.org_graph_nodes,
+            proj.org_graph_edges,
+            proj.bitemporal_cone_dirty,
         );
         let rendered = self.format_frontier_envelope(&proj);
         self.write_vault_frontier_receipt(&proj);
@@ -259,6 +287,37 @@ impl OrgWorkgraphDriver {
             self.record_evidence("ev:repro-witness-confirmed", summary);
         }
         if let Some(resp) = obs.raw_response {
+            if let Some(oid) = resp["vcsObservation"]["headCommit"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                self.target_commit_oid = Some(oid.to_owned());
+            }
+            if let Some(rev) = resp["deLibraryRev"]
+                .as_str()
+                .or_else(|| resp["deMonitoringProjection"]["deLibraryRev"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                self.de_library_rev = Some(rev.to_owned());
+            }
+            if let Some(dig) = resp["deCatalogDigest"]
+                .as_str()
+                .or_else(|| resp["deMonitoringProjection"]["deCatalogDigest"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                self.de_catalog_digest = Some(dig.to_owned());
+            }
+            if let Some(arr) = resp["deMonitoringProjection"]["deDynamicMatchedModules"].as_array()
+            {
+                let mods: Vec<String> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                if !mods.is_empty() {
+                    self.de_dynamic_matched_modules = mods;
+                }
+            }
             if resp["cargoWorkspaceMembers"]
                 .as_array()
                 .is_some_and(|arr| !arr.is_empty())
@@ -317,6 +376,64 @@ impl OrgWorkgraphDriver {
         };
         let out_path = vault_dir.join("org-frontier-receipt.org");
         let mut doc = proj.projected_writeback_org.clone();
+        doc.push_str("\n* Org Audit Ledger (Temporal Causality x ASCENT Relational Logic x ISO GQL)\n");
+        doc.push_str(":PROPERTIES:\n");
+        doc.push_str(&format!(":ORG_AUDIT_CUT: {}\n", self.cut.saturating_sub(1)));
+        doc.push_str(&format!(":ENTRY_DOC_DIGEST: {}\n", proj.entry_doc_digest));
+        doc.push_str(&format!(":ZONE1_PREFIX_DIGEST: {}\n", proj.zone1_prefix_digest));
+        doc.push_str(&format!(":ZONE1_PREFIX_STABLE: {}\n", self.zone1_prefix_stable));
+        doc.push_str(&format!(
+            ":TARGET_COMMIT_OID: {}\n",
+            self.target_commit_oid.as_deref().unwrap_or("unobserved")
+        ));
+        doc.push_str(&format!(
+            ":DE_LIBRARY_REV: {}\n",
+            self.de_library_rev.as_deref().unwrap_or("static-default")
+        ));
+        doc.push_str(&format!(
+            ":DE_CATALOG_DIGEST: {}\n",
+            self.de_catalog_digest.as_deref().unwrap_or("none")
+        ));
+        doc.push_str(&format!(
+            ":BITEMPORAL_CONE_DIGEST: {}\n",
+            proj.bitemporal_cone_digest
+        ));
+        doc.push_str(&format!(
+            ":BITEMPORAL_CONE_DIRTY: {}\n",
+            proj.bitemporal_cone_dirty
+        ));
+        doc.push_str(&format!(
+            ":BITEMPORAL_CONE_UNCERTAIN: {}\n",
+            proj.bitemporal_cone_uncertain
+        ));
+        doc.push_str(&format!(":FRONTIER_MODE: {}\n", proj.frontier_mode));
+        doc.push_str(&format!(":COMPRESSION_RATIO_PCT: {}\n", proj.compression_ratio_pct));
+        doc.push_str(&format!(":BUDGET_SHED_COUNT: {}\n", proj.budget_shed_count));
+        doc.push_str(&format!(":ORG_GRAPH_NODES: {}\n", proj.org_graph_nodes));
+        doc.push_str(&format!(":ORG_GRAPH_EDGES: {}\n", proj.org_graph_edges));
+        doc.push_str(&format!(
+            ":GQL_READY_SLICES: {}\n",
+            proj.gql_ready_slice_ids.join(", ")
+        ));
+        doc.push_str(&format!(
+            ":DYNAMIC_DE_MODULES: {}\n",
+            self.de_dynamic_matched_modules.join(", ")
+        ));
+        doc.push_str(":ACTION_AUTHORIZED: false\n");
+        doc.push_str(":END:\n");
+        if !proj.gql_query_text.is_empty() {
+            doc.push_str("** ISO GQL Ready-Task Slice Query\n#+begin_src gql\n");
+            doc.push_str(&proj.gql_query_text);
+            doc.push_str("\n#+end_src\n");
+        }
+        if !proj.omission_summaries.is_empty() {
+            doc.push_str("** Stage 13 Omission Receipt\n");
+            for item in &proj.omission_summaries {
+                doc.push_str("- ");
+                doc.push_str(item);
+                doc.push('\n');
+            }
+        }
         if !self.verified_candidate_diffs.is_empty() {
             doc.push_str("\n* Magit Verified Candidate Patch Diffs (actionAuthorized=false)\n");
             for (wid, diff) in &self.verified_candidate_diffs {
@@ -389,7 +506,8 @@ impl OrgWorkgraphDriver {
     fn format_frontier_envelope(&self, proj: &OrgContextSessionProjection) -> String {
         let mut out = format!(
             "Target repository: `{}` (`{}`) | host_os=`{}`\n\
-             OrgContextSession frontier: doc=`{}` mode=`{}` discharged={:?} unsatisfied={:?}\n\n",
+             OrgContextSession frontier: doc=`{}` mode=`{}` discharged={:?} unsatisfied={:?}\n\
+             OrgAudit(Stage13): zone1_digest=`{}` stable={} comp={}% gql_ready={:?} org_graph={}n/{}e cone_dirty={} de_rev=`{}`\n\n",
             self.target_repo_display,
             self.target_repo_name,
             self.host_os,
@@ -397,6 +515,14 @@ impl OrgWorkgraphDriver {
             proj.frontier_mode,
             proj.discharged_obligation_ids,
             proj.unsatisfied_obligation_ids,
+            proj.zone1_prefix_digest,
+            self.zone1_prefix_stable,
+            proj.compression_ratio_pct,
+            proj.gql_ready_slice_ids,
+            proj.org_graph_nodes,
+            proj.org_graph_edges,
+            proj.bitemporal_cone_dirty,
+            self.de_library_rev.as_deref().unwrap_or("dynamic-auto"),
         );
         let custom_facets: Vec<&(String, String)> = proj
             .triggered_facet_instructions
@@ -414,7 +540,29 @@ impl OrgWorkgraphDriver {
             }
             out.push('\n');
         }
-        out.push_str(&proj.rendered_progressive_org);
+        // Stage 13 Two-Zone Turn Packet: emit Zone-1 stable prefix on Turn 1,
+        // and compact Zone-2 volatile frontier on Turn 2+ to keep KV prefix lean.
+        if self.progressive_solves <= 1 {
+            if !proj.zone1_prefix_text.trim().is_empty()
+                || !proj.zone2_frontier_text.trim().is_empty()
+            {
+                if !proj.zone1_prefix_text.trim().is_empty() {
+                    out.push_str(&proj.zone1_prefix_text);
+                    out.push_str("\n\n");
+                }
+                out.push_str(&proj.zone2_frontier_text);
+            } else {
+                out.push_str(&proj.rendered_progressive_org);
+            }
+        } else if !proj.zone2_frontier_text.trim().is_empty() {
+            out.push_str(&proj.zone2_frontier_text);
+        } else {
+            out.push_str(&proj.rendered_progressive_org);
+        }
+        if !proj.omission_summaries.is_empty() {
+            out.push_str("\n\nOmission Receipt (folded sections): ");
+            out.push_str(&proj.omission_summaries.join(", "));
+        }
         out
     }
 }
