@@ -1384,6 +1384,8 @@ pub struct AitiaMagitReviewSnapshot {
     pub trace_conformance_verified: usize,
     pub trace_state_transitions_verified: usize,
     pub degenerate_constant_traces_rejected: usize,
+    pub itf_value_aligned_probes: usize,
+    pub itf_value_divergent_probes_rejected: usize,
     pub human_disposition_required: bool,
     pub action_authorized: bool,
 }
@@ -1518,6 +1520,8 @@ impl AitiaMagitReviewSnapshot {
         let mut trace_conformance_verified = 0usize;
         let mut trace_state_transitions_verified = 0usize;
         let mut degenerate_constant_traces_rejected = 0usize;
+        let mut itf_value_aligned_probes = 0usize;
+        let mut itf_value_divergent_probes_rejected = 0usize;
         if let Some(traces) = resp
             .get("traceConformanceExecutions")
             .and_then(Value::as_array)
@@ -1532,13 +1536,30 @@ impl AitiaMagitReviewSnapshot {
                     trace_conformance_verified = trace_conformance_verified.saturating_add(1);
                     trace_state_transitions_verified = trace_state_transitions_verified
                         .saturating_add(json_u64_to_usize(&entry["stateTransitionCount"]));
-                } else if entry
-                    .get("degenerateConstantTrace")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    degenerate_constant_traces_rejected =
-                        degenerate_constant_traces_rejected.saturating_add(1);
+                    if entry
+                        .get("itfValueAlignmentVerified")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                    {
+                        itf_value_aligned_probes = itf_value_aligned_probes.saturating_add(1);
+                    }
+                } else {
+                    if entry
+                        .get("degenerateConstantTrace")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                    {
+                        degenerate_constant_traces_rejected =
+                            degenerate_constant_traces_rejected.saturating_add(1);
+                    }
+                    if entry
+                        .get("itfValueDivergenceRejected")
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                    {
+                        itf_value_divergent_probes_rejected =
+                            itf_value_divergent_probes_rejected.saturating_add(1);
+                    }
                 }
             }
         }
@@ -1572,6 +1593,8 @@ impl AitiaMagitReviewSnapshot {
             trace_conformance_verified,
             trace_state_transitions_verified,
             degenerate_constant_traces_rejected,
+            itf_value_aligned_probes,
+            itf_value_divergent_probes_rejected,
             human_disposition_required: true,
             action_authorized: false,
         })

@@ -157,7 +157,9 @@ fn magit_projection_tracks_dynamic_dag_nono_confinement_and_p4_t1_trace_conforma
                 "kernelNetworkBlocked": true,
                 "distinctStateCount": 3,
                 "stateTransitionCount": 2,
-                "degenerateConstantTrace": false
+                "degenerateConstantTrace": false,
+                "itfValueAlignmentVerified": true,
+                "itfValueDivergenceRejected": false
             },
             {
                 "traceId": "trace-constant-zero",
@@ -166,21 +168,36 @@ fn magit_projection_tracks_dynamic_dag_nono_confinement_and_p4_t1_trace_conforma
                 "kernelNetworkBlocked": true,
                 "distinctStateCount": 1,
                 "stateTransitionCount": 0,
-                "degenerateConstantTrace": true
+                "degenerateConstantTrace": true,
+                "itfValueAlignmentVerified": false,
+                "itfValueDivergenceRejected": false
+            },
+            {
+                "traceId": "trace-itf-divergent",
+                "conformanceVerified": false,
+                "sandboxConfinement": "nono-kernel-block-net",
+                "kernelNetworkBlocked": true,
+                "distinctStateCount": 2,
+                "stateTransitionCount": 1,
+                "degenerateConstantTrace": false,
+                "itfValueAlignmentVerified": false,
+                "itfValueDivergenceRejected": true
             }
         ]
     });
 
     let snap =
-        AitiaMagitReviewSnapshot::from_review_response(&payload).expect("project Phase 6-8 snap");
+        AitiaMagitReviewSnapshot::from_review_response(&payload).expect("project Phase 6-9 snap");
     assert!(!snap.action_authorized);
     assert!(snap.human_disposition_required);
     assert_eq!(snap.dynamic_dag_admitted, Some(true));
     assert_eq!(snap.dynamic_dag_waves, 2);
-    assert_eq!(snap.nono_kernel_confined_probes, 2);
+    assert_eq!(snap.nono_kernel_confined_probes, 3);
     assert_eq!(snap.trace_conformance_verified, 1);
     assert_eq!(snap.trace_state_transitions_verified, 2);
     assert_eq!(snap.degenerate_constant_traces_rejected, 1);
+    assert_eq!(snap.itf_value_aligned_probes, 1);
+    assert_eq!(snap.itf_value_divergent_probes_rejected, 1);
     assert!(
         snap.quint_overlay
             .as_ref()

@@ -1452,16 +1452,30 @@ theorem lane_epoch_monotone (a b : Nat) : a + b = b + a := Nat.add_comm a b
 theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
 "#;
 
-    let trace_specs = json!([{
-        "traceId": "trace-lane-conformance",
-        "modelId": "TraceProbeOverlay.qnt",
-        "targetLang": "go",
-        "traceCommand": ["go", "test", "-v", "-run", "TestEmitLaneTrace", "./..."],
-        "traceProbePath": "lane_trace_test.go",
-        "traceProbeSource": "package traceprobe\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestEmitLaneTrace(t *testing.T) {\n\tfmt.Println(`@TRACE {\"activeEpoch\":1,\"appliedEpoch\":0,\"pendingSlots\":1}`)\n\tfmt.Println(`@TRACE {\"activeEpoch\":2,\"appliedEpoch\":2,\"pendingSlots\":0}`)\n}\n",
-        "requiredStateKeys": ["activeEpoch", "appliedEpoch", "pendingSlots"],
-        "minTraceSteps": 2
-    }]);
+    let trace_specs = json!([
+        {
+            "traceId": "trace-lane-conformance",
+            "modelId": "TraceProbeOverlay.qnt",
+            "targetLang": "go",
+            "traceCommand": ["go", "test", "-v", "-run", "TestEmitLaneTrace", "./..."],
+            "traceProbePath": "lane_trace_test.go",
+            "traceProbeSource": "package traceprobe\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestEmitLaneTrace(t *testing.T) {\n\tfmt.Println(`@TRACE {\"activeEpoch\":0,\"appliedEpoch\":0,\"pendingSlots\":0}`)\n\tfmt.Println(`@TRACE {\"activeEpoch\":1,\"appliedEpoch\":0,\"pendingSlots\":1}`)\n\tfmt.Println(`@TRACE {\"activeEpoch\":4,\"appliedEpoch\":2,\"pendingSlots\":2}`)\n}\n",
+            "requiredStateKeys": ["activeEpoch", "appliedEpoch", "pendingSlots"],
+            "minTraceSteps": 2,
+            "requireItfValueAlignment": true
+        },
+        {
+            "traceId": "trace-lane-divergent",
+            "modelId": "TraceProbeOverlay.qnt",
+            "targetLang": "go",
+            "traceCommand": ["go", "test", "-v", "-run", "TestEmitDivergentTrace", "./..."],
+            "traceProbePath": "lane_divergent_trace_test.go",
+            "traceProbeSource": "package traceprobe\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestEmitDivergentTrace(t *testing.T) {\n\tfmt.Println(`@TRACE {\"activeEpoch\":0,\"appliedEpoch\":0,\"pendingSlots\":0}`)\n\tfmt.Println(`@TRACE {\"activeEpoch\":9,\"appliedEpoch\":9,\"pendingSlots\":0}`)\n}\n",
+            "requiredStateKeys": ["activeEpoch", "appliedEpoch", "pendingSlots"],
+            "minTraceSteps": 2,
+            "requireItfValueAlignment": true
+        }
+    ]);
 
     let resp = server
         .client()
@@ -1505,28 +1519,66 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
     );
     assert_eq!(
         resp["traceConformanceExecutions"][0]["traceEventCount"],
-        json!(2)
+        json!(3)
     );
     assert_eq!(
         resp["traceConformanceExecutions"][0]["distinctStateCount"],
-        json!(2)
+        json!(3)
     );
     assert_eq!(
         resp["traceConformanceExecutions"][0]["stateTransitionCount"],
-        json!(1)
+        json!(2)
     );
     assert_eq!(
         resp["traceConformanceExecutions"][0]["degenerateConstantTrace"],
         json!(false)
     );
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["itfValueAlignmentVerified"],
+        json!(true),
+        "P4-T2 positive probe must value-align with live Quint ITF counterexample: {}",
+        resp["traceConformanceExecutions"][0]
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][0]["itfTerminalStateMatched"],
+        json!(true)
+    );
+    assert!(
+        resp["traceConformanceExecutions"][0]["itfMatchedStepCount"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 3
+    );
+    // P4-T2 negative control: value-divergent @TRACE probe passes P4-T1 transition count,
+    // but MUST be rejected fail-closed because it contradicts the live Quint ITF counterexample!
+    assert_eq!(
+        resp["traceConformanceExecutions"][1]["conformanceVerified"],
+        json!(false),
+        "P4-T2 gate MUST reject value-divergent @TRACE probe: {}",
+        resp["traceConformanceExecutions"][1]
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][1]["degenerateConstantTrace"],
+        json!(false)
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][1]["itfValueDivergenceRejected"],
+        json!(true)
+    );
+    assert_eq!(
+        resp["traceConformanceExecutions"][1]["itfTerminalStateMatched"],
+        json!(false)
+    );
     let snap = AitiaMagitReviewSnapshot::from_review_response(&resp)
-        .expect("project Phase 6-8 AitiaMagitReviewSnapshot");
+        .expect("project Phase 6-9 AitiaMagitReviewSnapshot");
     assert!(!snap.action_authorized);
     assert_eq!(snap.dynamic_dag_admitted, Some(true));
     assert_eq!(snap.dynamic_dag_waves, 2);
     assert_eq!(snap.trace_conformance_verified, 1);
-    assert_eq!(snap.trace_state_transitions_verified, 1);
+    assert_eq!(snap.trace_state_transitions_verified, 2);
     assert_eq!(snap.degenerate_constant_traces_rejected, 0);
+    assert_eq!(snap.itf_value_aligned_probes, 1);
+    assert_eq!(snap.itf_value_divergent_probes_rejected, 1);
     if Path::new("/opt/homebrew/bin/nono").is_file() {
         assert_eq!(
             resp["traceConformanceExecutions"][0]["sandboxConfinement"],
@@ -1536,12 +1588,13 @@ theorem staleOverwriteCountermodel (e : Nat) : e < e + 1 := Nat.lt_succ_self e
             resp["traceConformanceExecutions"][0]["kernelNetworkBlocked"],
             json!(true)
         );
-        assert_eq!(snap.nono_kernel_confined_probes, 1);
+        assert_eq!(snap.nono_kernel_confined_probes, 2);
     }
-    // Target repository must remain 100% untouched (probe lived ONLY in ephemeral worktree!).
+    // Target repository must remain 100% untouched (probes lived ONLY in ephemeral worktrees!).
     assert!(
-        !repo_dir.join("lane_trace_test.go").exists(),
-        "ephemeral trace probe must NEVER pollute target repository"
+        !repo_dir.join("lane_trace_test.go").exists()
+            && !repo_dir.join("lane_divergent_trace_test.go").exists(),
+        "ephemeral trace probes must NEVER pollute target repository"
     );
 
     // Negative controls:
