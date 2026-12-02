@@ -14,11 +14,6 @@
         (only-in :tao3k/yuanxu/graph/types
                  yuanxu-graph-nodes
                  yuanxu-graph-edges)
-        (only-in :tao3k/agentic-ai-lab/modules/temporal-causality/time/objects
-                 agentic-ai-lab-temporal-instant
-                 agentic-ai-lab-temporal-axes)
-        (only-in :tao3k/agentic-ai-lab/modules/temporal-causality/time/bitemporal-cone
-                 agentic-ai-lab-bitemporal-cone-assess)
         (only-in :tao3k/agentic-ai-lab/modules/ai-agentic-context/funs-org-elements-gql
                  agentic-ai-lab-ai-agentic-context-ready-task-slices)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/obligation-graph
@@ -32,8 +27,6 @@
                  non-empty-string?))
 
 (export marlin-graph-engine-solve-org-context-vector)
-
-(def +org-audit-clock-domain+ "marlin.org-audit.bitemporal.v1")
 
 (def (error-org-context-vector (diag : :string))
   (vector +marlin-graph-engine-abi-version+
@@ -111,35 +104,10 @@
                             (.ref ready 'slices))))
        (values gql-text slice-ids node-count edge-count)))))
 
-(def (compute-org-bitemporal-cone entry-path cut discharged-ids)
-  (with-catch
-   (lambda (_) (vector "" #t #t))
-   (lambda ()
-     (let* ((sealed-ev (agentic-ai-lab-temporal-instant
-                        (string-append entry-path ":vt:1")
-                        +org-audit-clock-domain+ 1 "marlin:org-audit" 'observed))
-            (sealed-ig (agentic-ai-lab-temporal-instant
-                        (string-append entry-path ":kt:1")
-                        +org-audit-clock-domain+ 1 "marlin:org-audit" 'observed))
-            (query-ev (agentic-ai-lab-temporal-instant
-                       (string-append entry-path ":vt:" (number->string cut))
-                       +org-audit-clock-domain+ cut "marlin:org-audit" 'observed))
-            (query-ig (agentic-ai-lab-temporal-instant
-                       (string-append entry-path ":kt:" (number->string cut))
-                       +org-audit-clock-domain+ cut "marlin:org-audit" 'observed))
-            (s-axes (agentic-ai-lab-temporal-axes "org-audit:sealed" sealed-ev sealed-ig #f))
-            (q-axes (agentic-ai-lab-temporal-axes "org-audit:query" query-ev query-ig #f))
-            (deps (if (pair? discharged-ids) discharged-ids (list entry-path)))
-            (receipt (agentic-ai-lab-bitemporal-cone-assess
-                      (string-append "org-cone:" entry-path ":cut=" (number->string cut))
-                      deps s-axes q-axes '())))
-       (vector (.ref receipt 'semantic-digest)
-               (.ref receipt 'cone-dirty?)
-               (.ref receipt 'incomparable-or-unknown?))))))
-
 ;;; Solves a pure Org Context work-graph via `agentic-ai-lab`'s Stage 13
-;;; `OrgContextSession.` (`ObligationGraph × DisclosureGraph` Two-Zone Turn Packet),
-;;; ISO GQL `ready-task-slices`, and bi-temporal causal-cone assessment.
+;;; `OrgContextSession.` (`ObligationGraph × DisclosureGraph` Two-Zone Turn Packet
+;;; with built-in always-on bi-temporal causal-cone assessment) and ISO GQL
+;;; `ready-task-slices`.
 ;;;
 ;;; Input 6-slot (or 8-slot) rooted vector:
 ;;;   #(entry-path entry-org-text evidence-vec focus-ids-vec case-signals-vec cut
@@ -229,7 +197,9 @@
               (zone2-text (alist-ref-default wire 'zone2-frontier-text ""))
               ((values gql-text ready-slices node-count edge-count)
                (compute-org-gql-audit projected-session))
-              (cone-vec (compute-org-bitemporal-cone entry-path cut discharged)))
+              (cone-vec (vector (alist-ref-default wire 'bitemporal-cone-digest "")
+                                (alist-ref-default wire 'cone-dirty? #t)
+                                (alist-ref-default wire 'cone-incomparable-or-unknown? #t))))
          (vector +marlin-graph-engine-abi-version+
                  #t
                  (alist-ref-default wire 'entry-doc-digest "")
