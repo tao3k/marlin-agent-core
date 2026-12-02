@@ -90,4 +90,7 @@ pub struct OrgContextSessionProjection {
     pub bitemporal_cone_digest: String,
     pub bitemporal_cone_dirty: bool,
     pub bitemporal_cone_uncertain: bool,
+    pub bitemporal_root_invalidated_ids: Vec<String>,
+    pub bitemporal_cascade_invalidated_ids: Vec<String>,
+    pub contract_advisories: Vec<String>,
 }

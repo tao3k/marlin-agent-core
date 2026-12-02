@@ -220,9 +220,9 @@ pub(super) fn decode_org_context_session(
     let vec = val
         .into_collection(CollectionKind::Vector)
         .map_err(|e| e.to_string())?;
-    if vec.len() != 24 {
+    if vec.len() != 24 && vec.len() != 25 {
         return Err(format!(
-            "expected 24-slot Stage 13 OrgContextSession vector, got {}",
+            "expected 24- or 25-slot Stage 13/16 OrgContextSession vector, got {}",
             vec.len()
         ));
     }
@@ -272,6 +272,23 @@ pub(super) fn decode_org_context_session(
     if cone_vec.len() != 3 {
         return Err("expected 3-slot #(cone-digest dirty? uncertain?) bitemporal cone".to_owned());
     }
+    let (root_inv, cascade_inv, advisories) = if vec.len() == 25 {
+        let s16 = vec
+            .element(24)
+            .map_err(|e| e.to_string())?
+            .into_collection(CollectionKind::Vector)
+            .map_err(|e| e.to_string())?;
+        if s16.len() != 3 {
+            return Err("expected 3-slot #(root-inv cascade-inv advisories) Stage 16 vector".to_owned());
+        }
+        (
+            decode_str_vec(s16.element(0).map_err(|e| e.to_string())?)?,
+            decode_str_vec(s16.element(1).map_err(|e| e.to_string())?)?,
+            decode_str_vec(s16.element(2).map_err(|e| e.to_string())?)?,
+        )
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
     Ok(OrgContextSessionProjection {
         entry_doc_digest: decode_str(vec.element(2).map_err(|e| e.to_string())?)?,
         frontier_mode: decode_sym(vec.element(3).map_err(|e| e.to_string())?)?,
@@ -298,5 +315,8 @@ pub(super) fn decode_org_context_session(
         bitemporal_cone_digest: decode_str(cone_vec.element(0).map_err(|e| e.to_string())?)?,
         bitemporal_cone_dirty: decode_bool(cone_vec.element(1).map_err(|e| e.to_string())?)?,
         bitemporal_cone_uncertain: decode_bool(cone_vec.element(2).map_err(|e| e.to_string())?)?,
+        bitemporal_root_invalidated_ids: root_inv,
+        bitemporal_cascade_invalidated_ids: cascade_inv,
+        contract_advisories: advisories,
     })
 }

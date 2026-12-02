@@ -18,6 +18,8 @@
                  agentic-ai-lab-ai-agentic-context-ready-task-slices)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/obligation-graph
                  make-evidence-fact)
+        (only-in :tao3k/agentic-ai-lab/modules/graph-engine/org-temporal-gql-context
+                 make-org-bitemporal-mutation)
         (only-in :tao3k/agentic-ai-lab/modules/graph-engine/org-context-session
                  open-org-context-session
                  org-context-session-project-frontier
@@ -32,7 +34,44 @@
   (vector +marlin-graph-engine-abi-version+
           #f "" 'error #f
           '#() '#() '#() '#() '#() 0 diag #f ""
-          "" "" "" '#() 0 0 "" '#() '#(0 0) '#("" #t #t)))
+          "" "" "" '#() 0 0 "" '#() '#(0 0) '#("" #t #t)
+          '#(#() #() #())))
+
+(def (decode-bitemporal-mutations-vector (mut-vec : :vector) (cut : :fixnum))
+  (let loop ((i 0) (acc '()))
+    (if (>= i (vector-length mut-vec))
+      (reverse acc)
+      (let ((row (vector-ref mut-vec i)))
+        (cond
+         ((non-empty-string? row)
+          (loop (+ i 1)
+                (cons (make-org-bitemporal-mutation
+                       (string-append "mut:" (number->string i) ":" row)
+                       row cut cut)
+                      acc)))
+         ((and (vector? row) (= (vector-length row) 4)
+               (non-empty-string? (vector-ref row 0))
+               (non-empty-string? (vector-ref row 1))
+               (fixnum? (vector-ref row 2))
+               (fixnum? (vector-ref row 3)))
+          (loop (+ i 1)
+                (cons (make-org-bitemporal-mutation
+                       (vector-ref row 0)
+                       (vector-ref row 1)
+                       (vector-ref row 2)
+                       (vector-ref row 3))
+                      acc)))
+         (else
+          (error "invalid bitemporal mutation entry (expected subject-string or #(id subject vt kt))" row)))))))
+
+(def (format-contract-advisory entry)
+  (cond
+   ((string? entry) entry)
+   ((hash-table? entry)
+    (let ((id (or (hash-get entry "id") (hash-get entry "assertion_id") "advisory"))
+          (msg (or (hash-get entry "message") "")))
+      (string-append id ": " msg)))
+   (else "")))
 
 (def (decode-evidence-vector (ev-vec : :vector) (cut : :fixnum))
   (let loop ((i 0) (acc '()))
@@ -109,42 +148,48 @@
 ;;; with built-in always-on bi-temporal causal-cone assessment) and ISO GQL
 ;;; `ready-task-slices`.
 ;;;
-;;; Input 6-slot (or 8-slot) rooted vector:
+;;; Input 6-slot, 8-slot, or 9-slot rooted vector:
 ;;;   #(entry-path entry-org-text evidence-vec focus-ids-vec case-signals-vec cut
-;;;     [max-disclosed-bytes defeater-ids-vec])
-;;; Output 24-slot rooted vector:
+;;;     [max-disclosed-bytes defeater-ids-vec [bitemporal-mutations-vec]])
+;;; Output 25-slot rooted vector:
 ;;;   0..13:  version, ok?, entry-doc-digest, frontier-mode, governance-healthy?,
 ;;;           discharged-vec, unsatisfied-vec, blocked-vec, triggered-facets-vec,
 ;;;           facet-instructions-vec, max-disclosure-depth, rendered-progressive-org,
 ;;;           action-authorized?, projected-writeback-org
-;;;   14..23: zone1-prefix-digest, zone1-prefix-text, zone2-frontier-text,
+;;;   14..24: zone1-prefix-digest, zone1-prefix-text, zone2-frontier-text,
 ;;;           omission-summary-vec, compression-ratio-pct, budget-shed-count,
 ;;;           gql-query-text, gql-ready-slice-ids-vec,
 ;;;           #(org-node-count org-edge-count),
-;;;           #(bitemporal-cone-digest cone-dirty? incomparable-or-unknown?)
+;;;           #(bitemporal-cone-digest cone-dirty? incomparable-or-unknown?),
+;;;           #(root-invalidated-vec cascade-invalidated-vec contract-advisories-vec)
 (def (marlin-graph-engine-solve-org-context-vector input)
   (with-catch
    (lambda (exn)
      (error-org-context-vector (exception->string exn)))
    (lambda ()
      (unless (and (vector? input) (or (= (vector-length input) 6)
-                                      (= (vector-length input) 8)))
-       (error "invalid OrgContextSession request vector (expected 6 or 8 slots)"))
+                                      (= (vector-length input) 8)
+                                      (= (vector-length input) 9)))
+       (error "invalid OrgContextSession request vector (expected 6, 8, or 9 slots)"))
      (let* ((entry-path (vector-ref input 0))
             (entry-org-text (vector-ref input 1))
             (evidence-vec (vector-ref input 2))
             (focus-ids-vec (vector-ref input 3))
             (signals-vec (vector-ref input 4))
             (cut (vector-ref input 5))
-            (max-bytes (if (and (= (vector-length input) 8)
+            (max-bytes (if (and (>= (vector-length input) 8)
                                 (fixnum? (vector-ref input 6))
                                 (> (vector-ref input 6) 0))
                          (vector-ref input 6)
                          #f))
-            (defeater-ids (if (and (= (vector-length input) 8)
+            (defeater-ids (if (and (>= (vector-length input) 8)
                                    (vector? (vector-ref input 7)))
                             (decode-string-vector (vector-ref input 7) "defeater-ids")
-                            '())))
+                            '()))
+            (bitemp-muts (if (and (= (vector-length input) 9)
+                                  (vector? (vector-ref input 8)))
+                           (decode-bitemporal-mutations-vector (vector-ref input 8) cut)
+                           '())))
        (unless (and (non-empty-string? entry-path)
                     (non-empty-string? entry-org-text)
                     (vector? evidence-vec)
@@ -163,6 +208,7 @@
                         defeater-property-ids: defeater-ids
                         case-signals: signals
                         max-disclosed-bytes: max-bytes
+                        bitemporal-mutations: bitemp-muts
                         cut: cut))
               (projected-res (org-context-session-project-frontier
                               session
@@ -199,7 +245,12 @@
                (compute-org-gql-audit projected-session))
               (cone-vec (vector (alist-ref-default wire 'bitemporal-cone-digest "")
                                 (alist-ref-default wire 'cone-dirty? #t)
-                                (alist-ref-default wire 'cone-incomparable-or-unknown? #t))))
+                                (alist-ref-default wire 'cone-incomparable-or-unknown? #t)))
+              (stage16-vec
+               (vector (list->vector (alist-ref-default wire 'bitemporal-root-invalidated-ids '()))
+                       (list->vector (alist-ref-default wire 'bitemporal-cascade-invalidated-ids '()))
+                       (list->vector (map format-contract-advisory
+                                          (alist-ref-default wire 'contract-advisories '()))))))
          (vector +marlin-graph-engine-abi-version+
                  #t
                  (alist-ref-default wire 'entry-doc-digest "")
@@ -223,4 +274,5 @@
                  gql-text
                  (list->vector ready-slices)
                  (vector node-count edge-count)
-                 cone-vec))))))
+                 cone-vec
+                 stage16-vec))))))
