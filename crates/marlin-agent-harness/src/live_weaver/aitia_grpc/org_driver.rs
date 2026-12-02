@@ -68,6 +68,7 @@ pub(super) struct OrgWorkgraphDriver {
     de_library_rev: Option<String>,
     de_catalog_digest: Option<String>,
     de_dynamic_matched_modules: Vec<String>,
+    last_engineering_metrics: Option<Value>,
     first_zone1_prefix_digest: Option<String>,
     zone1_prefix_stable: bool,
     last_writeback_path: Option<String>,
@@ -115,6 +116,7 @@ impl OrgWorkgraphDriver {
             de_library_rev: None,
             de_catalog_digest: None,
             de_dynamic_matched_modules: Vec::new(),
+            last_engineering_metrics: None,
             first_zone1_prefix_digest: None,
             zone1_prefix_stable: true,
             last_writeback_path: None,
@@ -318,6 +320,25 @@ impl OrgWorkgraphDriver {
                     self.de_dynamic_matched_modules = mods;
                 }
             }
+            if let Some(metrics) = resp.get("engineeringMetrics").filter(|v| v.is_object()) {
+                eprintln!(
+                    "[de-engineering-metrics] files={} loc={} adp_total={} density={}/kLOC grade={} cov={}%({}/{}) P1={} P2={} P3={} P4={} hotspots={}",
+                    metrics["filesScanned"].as_u64().unwrap_or(0),
+                    metrics["totalLocScanned"].as_u64().unwrap_or(0),
+                    metrics["adpFindingsTotal"].as_u64().unwrap_or(0),
+                    metrics["adpDensityPerKloc"].as_str().unwrap_or("0.00"),
+                    metrics["robustnessGrade"].as_str().unwrap_or("?"),
+                    metrics["deCatalogCoveragePct"].as_u64().unwrap_or(0),
+                    metrics["deCatalogActivatedModules"].as_u64().unwrap_or(0),
+                    metrics["deCatalogTotalModules"].as_u64().unwrap_or(0),
+                    metrics["adpByPathology"]["P1-masking"].as_u64().unwrap_or(0),
+                    metrics["adpByPathology"]["P2-misplaced"].as_u64().unwrap_or(0),
+                    metrics["adpByPathology"]["P3-over-blocking"].as_u64().unwrap_or(0),
+                    metrics["adpByPathology"]["P4-bloat"].as_u64().unwrap_or(0),
+                    metrics["adpTopHotspots"].as_array().map_or(0, Vec::len),
+                );
+                self.last_engineering_metrics = Some(metrics.clone());
+            }
             if resp["cargoWorkspaceMembers"]
                 .as_array()
                 .is_some_and(|arr| !arr.is_empty())
@@ -432,6 +453,79 @@ impl OrgWorkgraphDriver {
                 doc.push_str("- ");
                 doc.push_str(item);
                 doc.push('\n');
+            }
+        }
+        if let Some(ref metrics) = self.last_engineering_metrics {
+            doc.push_str("** Pillar 4 — Deterministic Engineering Metrics & Nine-Pillar Scorecard (PR01-PR09)\n");
+            doc.push_str(":PROPERTIES:\n");
+            doc.push_str(&format!(
+                ":FILES_SCANNED: {}\n",
+                metrics["filesScanned"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":TOTAL_LOC_SCANNED: {}\n",
+                metrics["totalLocScanned"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":ADP_FINDINGS_TOTAL: {}\n",
+                metrics["adpFindingsTotal"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":ADP_DENSITY_PER_KLOC: {}\n",
+                metrics["adpDensityPerKloc"].as_str().unwrap_or("0.00")
+            ));
+            doc.push_str(&format!(
+                ":ROBUSTNESS_GRADE: {}\n",
+                metrics["robustnessGrade"].as_str().unwrap_or("?")
+            ));
+            doc.push_str(&format!(
+                ":DE_CATALOG_COVERAGE_PCT: {}\n",
+                metrics["deCatalogCoveragePct"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":ADP_P1_MASKING: {}\n",
+                metrics["adpByPathology"]["P1-masking"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":ADP_P2_MISPLACED: {}\n",
+                metrics["adpByPathology"]["P2-misplaced"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":ADP_P3_OVER_BLOCKING: {}\n",
+                metrics["adpByPathology"]["P3-over-blocking"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(&format!(
+                ":ADP_P4_BLOAT: {}\n",
+                metrics["adpByPathology"]["P4-bloat"].as_u64().unwrap_or(0)
+            ));
+            doc.push_str(":END:\n");
+            if let Some(pillars) = metrics["ninePillarScorecard"].as_array() {
+                doc.push_str("| Pillar | Name | Status | Measured Evidence |\n|---+---+---+---|\n");
+                for p in pillars {
+                    doc.push_str(&format!(
+                        "| {} | {} | {} | {} |\n",
+                        p["pillarId"].as_str().unwrap_or(""),
+                        p["name"].as_str().unwrap_or(""),
+                        p["status"].as_str().unwrap_or(""),
+                        p["evidence"].as_str().unwrap_or(""),
+                    ));
+                }
+            }
+            if let Some(hotspots) = metrics["adpTopHotspots"].as_array()
+                && !hotspots.is_empty()
+            {
+                doc.push_str("*** Top AI Anti-Defensive-Programming Hotspots\n");
+                for h in hotspots {
+                    doc.push_str(&format!(
+                        "- [{}][{}] `{}:{}` ({}) `{}`\n",
+                        h["pathology"].as_str().unwrap_or(""),
+                        h["ruleId"].as_str().unwrap_or(""),
+                        h["path"].as_str().unwrap_or(""),
+                        h["line"].as_u64().unwrap_or(0),
+                        h["deModule"].as_str().unwrap_or(""),
+                        h["excerpt"].as_str().unwrap_or(""),
+                    ));
+                }
             }
         }
         if !self.verified_candidate_diffs.is_empty() {
@@ -575,9 +669,13 @@ fn has_host_os_build_constraint_failure(resp: &Value) -> bool {
         if entry["passed"].as_bool().unwrap_or(false) {
             return false;
         }
-        let serialized = serde_json::to_string(entry).unwrap_or_default();
-        serialized.contains("build constraints exclude")
-            || serialized.contains("no buildable Go source files")
-            || serialized.contains("only supported on linux")
+        ["outputExcerpt", "diagnostic", "error"]
+            .iter()
+            .filter_map(|field| entry[field].as_str())
+            .any(|text| {
+                text.contains("build constraints exclude")
+                    || text.contains("no buildable Go source files")
+                    || text.contains("only supported on linux")
+            })
     })
 }

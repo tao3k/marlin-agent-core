@@ -167,7 +167,7 @@ fn materialize_intent_case_artifact_bundle(
             return Err(
                 IntentCaseArtifactBundleMaterializationError::UnsafeArtifactPath {
                     artifact_id: artifact.artifact_id.clone(),
-                    path: artifact.path.clone().unwrap_or_default(),
+                    path: relative.display().to_string(),
                 },
             );
         }
@@ -181,7 +181,7 @@ fn materialize_intent_case_artifact_bundle(
         verify_confined_no_symlinks(output_root, &relative).map_err(|()| {
             IntentCaseArtifactBundleMaterializationError::UnsafeArtifactPath {
                 artifact_id: artifact.artifact_id.clone(),
-                path: artifact.path.clone().unwrap_or_default(),
+                path: relative.display().to_string(),
             }
         })?;
         let content = render_artifact_content(
@@ -381,7 +381,7 @@ fn bundle_root(
         .ok_or_else(|| {
             IntentCaseArtifactBundleMaterializationError::UnsafeArtifactPath {
                 artifact_id: first_artifact.artifact_id.clone(),
-                path: first_artifact.path.clone().unwrap_or_default(),
+                path: relative_path.display().to_string(),
             }
         })?
         .to_owned();
@@ -391,7 +391,7 @@ fn bundle_root(
         .ok_or_else(|| {
             IntentCaseArtifactBundleMaterializationError::UnsafeArtifactPath {
                 artifact_id: first_artifact.artifact_id.clone(),
-                path: first_artifact.path.clone().unwrap_or_default(),
+                path: relative_path.display().to_string(),
             }
         })?
         .to_owned();
