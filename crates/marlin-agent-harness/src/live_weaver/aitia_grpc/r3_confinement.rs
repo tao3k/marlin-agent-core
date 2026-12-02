@@ -106,8 +106,9 @@ impl R3MonotonicConfinementState {
         let repo_ok = check_pinned_repo(&self.pinned_repo, tool_name, args, &mut denial_reasons);
         let arg_within_policy = self.policy_level >= 1 && repo_ok;
         let ref_ok = check_base_ref(args, &mut denial_reasons);
+        let focus_ok = check_focus_paths(args, &mut denial_reasons);
         let specs_ok = check_spec_arrays(args, &mut denial_reasons);
-        let typed_value_valid = ref_ok && specs_ok;
+        let typed_value_valid = ref_ok && focus_ok && specs_ok;
         let endorsement_granted = arg_within_policy && typed_value_valid && !arg_confidential;
 
         if !endorsement_granted {
@@ -183,6 +184,29 @@ fn check_base_ref(args: &Value, reasons: &mut Vec<String>) -> bool {
         return false;
     }
     true
+}
+
+fn check_focus_paths(args: &Value, reasons: &mut Vec<String>) -> bool {
+    let Some(arr) = args.get("focusPaths").and_then(Value::as_array) else {
+        return true;
+    };
+    let mut valid = true;
+    for item in arr {
+        match item.as_str() {
+            Some(path) if is_safe_r3_rel_path(path) => {}
+            Some(path) => {
+                reasons.push(format!(
+                    "R3 path traversal/absolute `focusPaths`=`{path}` rejected"
+                ));
+                valid = false;
+            }
+            None => {
+                reasons.push("R3 non-string entry in `focusPaths` rejected".to_owned());
+                valid = false;
+            }
+        }
+    }
+    valid
 }
 
 fn check_spec_arrays(args: &Value, reasons: &mut Vec<String>) -> bool {

@@ -6,6 +6,7 @@
 //! workbench review projection for `aitia serve-marlin-grpc` (RFC 0024 / RFC 0026).
 
 mod constants;
+mod focus_signals;
 mod grpc_client;
 mod magit_snapshot;
 mod open_edb;

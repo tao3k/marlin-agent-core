@@ -20,8 +20,9 @@ use crate::SharedWorkspaceSearchIndex;
 use super::constants::{
     AITIA_REVIEW_ALLOWED_PARAMS, AITIA_REVIEW_TOOL_NAME, aitia_review_capability_id,
 };
+use super::focus_signals::enrich_summary_from_focus_paths;
 use super::grpc_client::AitiaSidecarGrpcClient;
-use super::open_edb::extract_open_edb_review_summary_from_index;
+use super::open_edb::{OpenEdbReviewSummary, extract_open_edb_review_summary_from_index};
 
 /// Production read-only `ToolRuntime` handler binding Marlin Agent Core
 /// `aitia_review_step` tool calls to a process-isolated `aitia serve-marlin-grpc`
@@ -298,34 +299,13 @@ impl ToolRuntime for AitiaReviewToolHandler {
                 }
                 (req_val, None)
             };
-            if let Some(ref shared_idx) = workspace_index
-                && let Some(obj) = req_val.as_object_mut()
-            {
-                let has_explicit_summary = obj
-                    .get("openEdbSummary")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty());
-                if !has_explicit_summary {
-                    let summary_wire = match shared_idx.read() {
-                        Ok(guard) => {
-                            let summary = extract_open_edb_review_summary_from_index(&guard, None);
-                            if summary.signals.is_empty() {
-                                Ok(None)
-                            } else {
-                                summary.to_wire_json().map(Some)
-                            }
-                        }
-                        Err(err) => {
-                            Err(format!("ASP Open EDB workspace index lock poisoned: {err}"))
-                        }
-                    };
-                    match summary_wire {
-                        Ok(Some(wire)) => {
-                            obj.insert("openEdbSummary".to_owned(), Value::String(wire));
-                        }
-                        Ok(None) => {}
-                        Err(err) => return ModelToolOutcome::Failed(err),
-                    }
+            if let Some(obj) = req_val.as_object_mut() {
+                if let Err(err) = attach_open_edb_summary_if_missing(
+                    obj,
+                    &default_repo,
+                    workspace_index.as_ref(),
+                ) {
+                    return ModelToolOutcome::Failed(err);
                 }
             }
             let res = tokio::task::spawn_blocking(move || client.step_review(&req_val)).await;
@@ -351,5 +331,66 @@ impl ToolRuntime for AitiaReviewToolHandler {
             }
         })
     }
+}
+
+fn attach_open_edb_summary_if_missing(
+    obj: &mut Map<String, Value>,
+    default_repo: &Path,
+    workspace_index: Option<&SharedWorkspaceSearchIndex>,
+) -> Result<(), String> {
+    let has_explicit_summary = obj
+        .get("openEdbSummary")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_explicit_summary {
+        return Ok(());
+    }
+    let focus_paths: Vec<String> = obj
+        .get("focusPaths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let repo_root = obj
+        .get("repo")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_repo.to_path_buf());
+
+    let mut summary = match workspace_index {
+        Some(shared_idx) => {
+            let guard = shared_idx
+                .read()
+                .map_err(|err| format!("ASP Open EDB workspace index lock poisoned: {err}"))?;
+            let focus_filter = (!focus_paths.is_empty()).then_some(focus_paths.as_slice());
+            let focused = extract_open_edb_review_summary_from_index(&guard, focus_filter);
+            if focused.signals.is_empty() && focus_filter.is_some() {
+                extract_open_edb_review_summary_from_index(&guard, None)
+            } else {
+                focused
+            }
+        }
+        None => OpenEdbReviewSummary {
+            schema: super::constants::OPEN_EDB_REVIEW_SUMMARY_SCHEMA.to_owned(),
+            generation_digest: "focus-paths-only".to_owned(),
+            scanned_files: focus_paths.len(),
+            scanned_entities: 0,
+            scanned_edges: 0,
+            signals: Vec::new(),
+            evidence: Vec::new(),
+        },
+    };
+    if !focus_paths.is_empty() {
+        enrich_summary_from_focus_paths(&mut summary, &repo_root, &focus_paths);
+    }
+    if !summary.signals.is_empty() {
+        let wire = summary.to_wire_json()?;
+        obj.insert("openEdbSummary".to_owned(), Value::String(wire));
+    }
+    Ok(())
 }
 

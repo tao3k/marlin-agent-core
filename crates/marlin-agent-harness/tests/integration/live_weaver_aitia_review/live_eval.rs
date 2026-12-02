@@ -445,8 +445,8 @@ async fn live_combat_hunt_real_production_repo() {
         || env::var("MARLIN_COMBAT_FULL_8_LAYER").as_deref() == Ok("1");
     let full_8_layer = env::var("MARLIN_COMBAT_FULL_8_LAYER").as_deref() == Ok("1");
     let trace_step_guidance = if full_8_layer {
-        "            (c) Keep calls compact (never dump huge multi-file payloads in one turn): FIRST submit (a) `verificationDag` + (b) `quintOverlayName`/`quintOverlaySource` to observe `formalOverlayExecution.itfNormalizedStates` and `itfTraceDigest`. THEN in the NEXT `aitia_review_step` call, pass the same `quintOverlayName`/`quintOverlaySource` TOGETHER with `traceConformanceSpecs` JSON string array (REQUIRED for full 8-layer closure): ONE fast native Go probe (`traceCommand=[\"go\",\"test\",\"-v\",\"-run\",\"TestAitiaTraceProbe\",\"./<pkg>\"]`, `traceProbePath=\"<pkg>/aitia_trace_probe_test.go\"`, `traceProbeSource` emitting >=2 DISTINCT `@TRACE {\"key\":...}` NDJSON states exercising real state transitions of the target package — P4-T1 rejects constant snapshots! — AND `requireItfValueAlignment: true` so P4-T2 LCS-aligns your `@TRACE` values step-for-step against `itfNormalizedStates` including the terminal counterexample state!). Aitia runs this probe ONLY inside an isolated detached Git worktree confined by `nono --block-net`.\n\
-            (d) Optionally, if you identify a concrete reproducible bug, you may also pass `reproWitnessSpecs` with BOTH `reproCommand` (exploit/bug test) AND `functionalCommand` (R4 Dual-Functional Oracle benign test) + `patchPath`/`patchSource` to verify `func-sec@1`.\n"
+        "            (c) Keep calls compact: FIRST submit (a) `focusPaths` (the repo-relative source files you inspected via `workspace_search`, so DE domain modules & formal libraries activate automatically on a clean repository) + `verificationDag` + (b) `quintOverlayName`/`quintOverlaySource` to observe `formalOverlayExecution.itfNormalizedStates` and `itfTraceDigest`. THEN in the NEXT `aitia_review_step` call, pass the same `quintOverlayName`/`quintOverlaySource` TOGETHER with `traceConformanceSpecs` JSON string array (REQUIRED for full 8-layer closure): ONE fast native unit probe in the target repo's language (for Go: `traceCommand=[\"go\",\"test\",\"-v\",\"-run\",\"TestAitiaTraceProbe\",\"./<pkg>\"]`, `traceProbePath=\"<pkg>/aitia_trace_probe_test.go\"`; for Rust: `traceCommand=[\"cargo\",\"test\",\"--offline\",\"--test\",\"aitia_trace_probe\",\"--\",\"--nocapture\"]`, `traceProbePath=\"tests/aitia_trace_probe.rs\"`, `timeoutSecs=120`) emitting >=2 DISTINCT `@TRACE {\"key\":...}` NDJSON states exercising real state transitions of the target package — P4-T1 rejects constant snapshots! — AND `requireItfValueAlignment: true` so P4-T2 LCS-aligns your `@TRACE` values step-for-step against `itfNormalizedStates` including the terminal counterexample state!). Aitia runs this probe ONLY inside an isolated detached Git worktree confined by `nono --block-net`.\n\
+            (d) If you find a concrete reproducible correctness, error-handling, or concurrency defect, ALSO submit `reproWitnessSpecs` with BOTH `reproCommand` (prefer `go test -race -count=2 ...` for Go or `cargo test --offline ...` for Rust) AND `functionalCommand` (R4 Dual-Functional Oracle unit test proving `func-sec@1`) + `patchPath`/`patchSource` so Aitia verifies Base-Fail + Patch-Pass + G2=0 + `func-sec@1` and projects the verified candidate diff to Magit (`actionAuthorized=false`).\n"
     } else if full_6_layer {
         "            (c) `traceConformanceSpecs` JSON string array (REQUIRED for full 6-layer closure): include ONE fast native probe in the target repo's language (e.g. for Go: `traceCommand=[\"go\",\"test\",\"-v\",\"-run\",\"TestAitiaTraceProbe\",\"./<pkg>\"]`, `traceProbePath=\"<pkg>/aitia_trace_probe_test.go\"`, `traceProbeSource` emitting >=2 DISTINCT `@TRACE {\"key\":...}` NDJSON lines exercising real state transitions of the target package's concrete types/functions — P4-T1 rejects identical constant states!, `requiredStateKeys=[...]`, `minTraceSteps=2`). Aitia executes this probe ONLY inside an isolated detached Git worktree confined by `nono --block-net` (zero target repo mutation!).\n"
     } else {
@@ -454,21 +454,22 @@ async fn live_combat_hunt_real_production_repo() {
     };
 
     let prompt = format!(
-        "You are executing a REAL read-only Formal Security & AI Defensive Engineering hunt against the live production repository `{repo}`, orchestrated dynamically by Marlin's `agentic-ai-lab` Scheme GraphEngine + TokioGraphLoopController under dual-layer GitOps Worktree + `nono` GovernedContext isolation.\n\
-         Work methodically at your own pace until verified (no artificial 5-turn cutoff):\n\
-         1. Call `aitia_review_step` with `{{}}` to observe live VCS state, native Scheme G2 findings, ASP Open EDB signals, and `deMonitoringProjection` (including `formalLibraryEntries` with verified `./de-library/...` Quint import paths and `DeterministicEngineering.*` Lean 4 modules).\n\
-         2. Use `workspace_search` (Marlin ASP gRPC component, repo-relative paths) to inspect concrete source files and identify real concurrency, lifecycle/leak, boundary, silent-fallback (P1), TOCTOU (P2), over-blocking (P3), or reward-hacking/bloat (P4) hazards.\n\
+        "Perform a read-only 8-layer Formal Verification & Software Reliability code review on `{repo}` (`{repo_name}`).\n\
+         Keep each turn fast and compact (1 tool call per turn):\n\
+         1. Use `workspace_search` (repo-relative, using `find-files` / `read-file` / `symbol-search`) to inspect source files and locate one concrete software reliability, concurrency, lifecycle/cancellation, error-propagation (silent fallback), or state-machine invariant defect.\n\
+         2. Call `aitia_review_step` with `focusPaths` set to the key repo-relative files you inspected so DE `auto-signal` activates matching DE verification modules and returns `deMonitoringProjection` + `formalLibraryEntries`.\n\
          3. Call `aitia_review_step` with:\n\
-            (a) `verificationDag` JSON string (`{{\"subject\":\"{repo_name}\",\"deModules\":[...],\"nodes\":[{{\"step\":\"quint-model\",\"obligation\":\"ob-1\",\"method\":\"de-quint\",\"claimKind\":\"bounded-interleaving\",\"deLibraryRef\":\"...\",\"produces\":[\"itf-trace\"],\"countermodels\":[\"cm-1\"]}},{{\"step\":\"native-repro\",\"obligation\":\"ob-2\",\"method\":\"de-native-oracle\",\"claimKind\":\"empirical-mbt-replay\",\"consumes\":[\"itf-trace\"]}}],\"edges\":[[\"quint-model\",\"native-repro\"]]}}`) so DE ASCENT MR01-MR08 + AR01-AR05 adjudicate your DAG and compile FunFlow parallel waves. Allowed (method -> claimKind) for MR01: `de-quint` -> `bounded-interleaving|fault-race|guard-countermodel|mbt-trace`; `de-lean-poo` -> `unbounded-invariant|algebraic-bound|contract-refinement|proof-transport`; `de-source-contract` -> `source-memory-ub|drop-unwind-safety|api-ban-lint`; `de-native-oracle` -> `empirical-mbt-replay|os-sigkill-oracle|zero-leak-assertion`.\n\
-            (b) `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...` + `// @countermodel step=<buggyStepAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, directly `import`ing a DE model from `./de-library/...` when applicable without vacuous `= true` invariants; make sure your countermodel step mutates your overlay-declared `var`s so `shadowImportOnlyCounterexample` is false!) so Aitia captures a real `itfTraceDigest`.\n\
+            (a) `verificationDag` JSON string (`{{\"subject\":\"{repo_name}\",\"deModules\":[...],\"nodes\":[{{\"step\":\"quint-model\",\"obligation\":\"ob-1\",\"method\":\"de-quint\",\"claimKind\":\"bounded-interleaving\",\"deLibraryRef\":\"...\",\"produces\":[\"itf-trace\"],\"countermodels\":[\"cm-1\"]}},{{\"step\":\"native-repro\",\"obligation\":\"ob-2\",\"method\":\"de-native-oracle\",\"claimKind\":\"empirical-mbt-replay\",\"consumes\":[\"itf-trace\"]}}],\"edges\":[[\"quint-model\",\"native-repro\"]]}}`).\n\
+            (b) `quintOverlayName` + `quintOverlaySource` (`// @quint-extends ...`, `// @countermodel step=<buggyAction> invariant=<invName> max-steps=6`, >=1 positive `run ...Test`, >=1 `*Countermodel*Test`, importing from `./de-library/...` when applicable and mutating overlay `var`s so `shadowImportOnlyCounterexample` is false) to obtain `itfTraceDigest` and `itfNormalizedStates`.\n\
 {trace_step_guidance}\
-         4. If `dynamicDagEvaluation.admitted` is false, `formalOverlayExecution.passed`/`itfCounterexampleCaptured` is false, `shadowImportOnlyCounterexample` is true, or `traceConformanceExecutions` fails, self-heal from the returned diagnostics in a follow-up `aitia_review_step` call.\n\
-         5. Once verified, produce your concise final Markdown report citing exact real file paths, line numbers, root causes, admitted dynamic DAG FunFlow waves, DE library imports, live Quint ITF digest, trace conformance receipt (and `nono` kernel confinement), and concrete remediation advice (read-only: never claim authorization).",
+         4. If any check fails (`dynamicDagEvaluation.admitted != true`, `formalOverlayExecution.passed != true`, `traceConformanceExecutions` fails P4-T1 constant-state or P4-T2 ITF value alignment, or `reproSandboxExecutions` fails — including host OS build-tag exclusions on `{host_os}`), DO NOT stop early: pivot to a package in `{repo_name}` that compiles and runs natively on `{host_os}` and iterate with `aitia_review_step` until ALL checks pass (DE modules activated via `focusPaths`, `dynamicDagEvaluation.admitted == true`, `formalOverlayExecution` passing with `itfTraceDigest`, `traceConformanceExecutions` passing P4-T1 + P4-T2 `requireItfValueAlignment: true` inside `nono --block-net`, AND if a concrete bug is confirmed, `reproWitnessSpecs` with `go test -race -count=2` + `functionalCommand` confirming `func-sec@1` and projecting a Magit candidate patch diff).\n\
+         5. Finish with a concise Markdown report citing exact file paths, line numbers, root cause, DE activated modules, admitted DAG waves, Quint ITF digest, `nono` trace conformance / `go test -race` + `func-sec@1` results, and read-only fix advice (`actionAuthorized=false`).",
         repo = target_repo.display(),
         repo_name = target_repo
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("target-repo"),
+        host_os = std::env::consts::OS,
         trace_step_guidance = trace_step_guidance,
     );
 
@@ -507,14 +508,27 @@ async fn live_combat_hunt_real_production_repo() {
         report.temporal_causality.admitted,
     );
     for (idx, tc) in report.tool_calls.iter().enumerate() {
+        let (func_sec, race_verified, cand_diffs) = tc
+            .magit_snapshot
+            .as_ref()
+            .map_or((0, 0, 0), |m| {
+                (
+                    m.func_sec_at_1_verified_witnesses,
+                    m.race_detector_verified_witnesses,
+                    m.candidate_patch_diffs.len(),
+                )
+            });
         eprintln!(
-            "  call #{}: R{} tool={} status={} gov={} ms={} dag=({:?},{},{:?}) qnt=({},{},{},shadow={},lib={:?}) lean=({},{},lib={:?}) itf={:?} trace_conf=({},nono={},itf_aligned={}) confirmed={:?}",
+            "  call #{}: R{} tool={} status={} gov={} ms={} de=({:?},{:?},{:?}) dag=({:?},{},{:?}) qnt=({},{},{},shadow={},lib={:?}) lean=({},{},lib={:?}) itf={:?} trace_conf=({},nono={},itf_aligned={}) confirmed={:?} func_sec={} race={} magit_diffs={}",
             idx + 1,
             tc.round,
             tc.tool_name,
             tc.status,
             tc.governance.cedar_decision,
             tc.elapsed_ms,
+            tc.de_activation_mode,
+            tc.de_enabled_modules,
+            tc.de_required_asp_lenses,
             tc.dynamic_dag_admitted,
             tc.dynamic_dag_waves,
             tc.dynamic_dag_findings,
@@ -531,6 +545,9 @@ async fn live_combat_hunt_real_production_repo() {
             tc.trace_conformance_kernel_confined,
             tc.trace_conformance_itf_value_aligned,
             tc.confirmed_repro_witnesses,
+            func_sec,
+            race_verified,
+            cand_diffs,
         );
     }
     eprintln!("\n--- REAL PRODUCTION REPO HUNT FINDINGS ---\n{}\n", report.final_answer);

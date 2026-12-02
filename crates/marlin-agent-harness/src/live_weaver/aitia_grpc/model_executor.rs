@@ -230,8 +230,9 @@ async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
     round: usize,
 ) -> Result<(String, String, Option<ModelGatewayCompletionChoice>, bool), String> {
     const STREAM_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-    const MAX_ATTEMPTS: usize = 3;
+    const MAX_ATTEMPTS: usize = 5;
     for attempt in 1..=MAX_ATTEMPTS {
+        let attempt_started = Instant::now();
         match tokio::time::timeout(
             STREAM_TURN_TIMEOUT,
             collect_streaming_turn(gateway, request.clone()),
@@ -240,16 +241,18 @@ async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
         {
             Ok(Ok(result)) => return Ok(result),
             Ok(Err(err)) if attempt < MAX_ATTEMPTS => {
-                let backoff = std::time::Duration::from_secs((attempt * 2) as u64);
+                let elapsed_ms =
+                    u64::try_from(attempt_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let backoff = std::time::Duration::from_secs((attempt * 2).min(8) as u64);
                 eprintln!(
-                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error ({err}); retrying after {}s",
+                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error after {elapsed_ms}ms ({err}); retrying after {}s",
                     backoff.as_secs()
                 );
                 tokio::time::sleep(backoff).await;
             }
             Ok(Err(err)) => return Err(err.to_string()),
             Err(_) if attempt < MAX_ATTEMPTS => {
-                let backoff = std::time::Duration::from_secs((attempt * 2) as u64);
+                let backoff = std::time::Duration::from_secs((attempt * 2).min(8) as u64);
                 eprintln!(
                     "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream timed out after {}s; retrying after {}s",
                     STREAM_TURN_TIMEOUT.as_secs(),

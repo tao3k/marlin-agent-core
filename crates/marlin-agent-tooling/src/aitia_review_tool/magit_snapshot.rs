@@ -76,6 +76,9 @@ pub struct AitiaMagitReviewSnapshot {
     pub itf_value_divergent_probes_rejected: usize,
     pub func_sec_at_1_verified_witnesses: usize,
     pub failed_functional_oracles: usize,
+    pub race_detector_verified_witnesses: usize,
+    pub race_detected_on_base_count: usize,
+    pub candidate_patch_diffs: Vec<(String, String)>,
     pub human_disposition_required: bool,
     pub action_authorized: bool,
 }
@@ -254,28 +257,7 @@ impl AitiaMagitReviewSnapshot {
             }
         }
 
-        let mut func_sec_at_1_verified_witnesses = 0usize;
-        let mut failed_functional_oracles = 0usize;
-        if let Some(repros) = resp
-            .get("reproSandboxExecutions")
-            .and_then(Value::as_array)
-        {
-            for entry in repros {
-                if entry.get("funcSecAt1Verified").and_then(Value::as_bool) == Some(true) {
-                    func_sec_at_1_verified_witnesses =
-                        func_sec_at_1_verified_witnesses.saturating_add(1);
-                } else if entry.get("verdict").and_then(Value::as_str)
-                    == Some("failed-functional-oracle")
-                    || (entry.get("functionalOracleRan").and_then(Value::as_bool) == Some(true)
-                        && entry
-                            .get("functionalOraclePassed")
-                            .and_then(Value::as_bool)
-                            == Some(false))
-                {
-                    failed_functional_oracles = failed_functional_oracles.saturating_add(1);
-                }
-            }
-        }
+        let repro_metrics = accumulate_repro_metrics(resp);
 
         Ok(Self {
             target_repo,
@@ -308,12 +290,72 @@ impl AitiaMagitReviewSnapshot {
             degenerate_constant_traces_rejected,
             itf_value_aligned_probes,
             itf_value_divergent_probes_rejected,
-            func_sec_at_1_verified_witnesses,
-            failed_functional_oracles,
+            func_sec_at_1_verified_witnesses: repro_metrics.func_sec_at_1_verified_witnesses,
+            failed_functional_oracles: repro_metrics.failed_functional_oracles,
+            race_detector_verified_witnesses: repro_metrics.race_detector_verified_witnesses,
+            race_detected_on_base_count: repro_metrics.race_detected_on_base_count,
+            candidate_patch_diffs: repro_metrics.candidate_patch_diffs,
             human_disposition_required: true,
             action_authorized: false,
         })
     }
+}
+
+struct ReproMetricsSummary {
+    func_sec_at_1_verified_witnesses: usize,
+    failed_functional_oracles: usize,
+    race_detector_verified_witnesses: usize,
+    race_detected_on_base_count: usize,
+    candidate_patch_diffs: Vec<(String, String)>,
+}
+
+fn accumulate_repro_metrics(resp: &Value) -> ReproMetricsSummary {
+    let mut summary = ReproMetricsSummary {
+        func_sec_at_1_verified_witnesses: 0,
+        failed_functional_oracles: 0,
+        race_detector_verified_witnesses: 0,
+        race_detected_on_base_count: 0,
+        candidate_patch_diffs: Vec::new(),
+    };
+    let Some(repros) = resp
+        .get("reproSandboxExecutions")
+        .and_then(Value::as_array)
+    else {
+        return summary;
+    };
+    for entry in repros {
+        let confirmed = entry.get("verdict").and_then(Value::as_str) == Some("confirmed");
+        if entry.get("funcSecAt1Verified").and_then(Value::as_bool) == Some(true) {
+            summary.func_sec_at_1_verified_witnesses =
+                summary.func_sec_at_1_verified_witnesses.saturating_add(1);
+        } else if entry.get("verdict").and_then(Value::as_str) == Some("failed-functional-oracle")
+            || (entry.get("functionalOracleRan").and_then(Value::as_bool) == Some(true)
+                && entry.get("functionalOraclePassed").and_then(Value::as_bool) == Some(false))
+        {
+            summary.failed_functional_oracles =
+                summary.failed_functional_oracles.saturating_add(1);
+        }
+        if confirmed && entry.get("raceDetectorEnabled").and_then(Value::as_bool) == Some(true) {
+            summary.race_detector_verified_witnesses =
+                summary.race_detector_verified_witnesses.saturating_add(1);
+        }
+        if entry.get("raceDetectedOnBase").and_then(Value::as_bool) == Some(true) {
+            summary.race_detected_on_base_count =
+                summary.race_detected_on_base_count.saturating_add(1);
+        }
+        if let (Some(wid), Some(diff)) = (
+            entry.get("witnessId").and_then(Value::as_str),
+            entry
+                .get("candidatePatchDiff")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            summary
+                .candidate_patch_diffs
+                .push((wid.to_owned(), diff.to_owned()));
+        }
+    }
+    summary
 }
 
 fn json_u64_to_usize(v: &Value) -> usize {
