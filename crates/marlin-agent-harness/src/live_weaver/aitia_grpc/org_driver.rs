@@ -161,7 +161,7 @@ impl OrgWorkgraphDriver {
             }
         }
         eprintln!(
-            "[scheme-org-session] solve=#{} cut={} mode={} healthy={} discharged={:?} unsatisfied={:?} facets={:?} depth={} bytes={} comp={}% z1={} stable={} gql_ready={:?} org_graph={}n/{}e cone_dirty={}",
+            "[scheme-org-session] solve=#{} cut={} mode={} healthy={} discharged={:?} unsatisfied={:?} facets={:?} depth={} bytes={} comp={}% z1={} stable={} gql_ready={:?} org_graph={}n/{}e cone_dirty={} stage16=(root_inv={:?},cascade_inv={:?},adv={})",
             self.progressive_solves,
             self.cut - 1,
             proj.frontier_mode,
@@ -178,6 +178,9 @@ impl OrgWorkgraphDriver {
             proj.org_graph_nodes,
             proj.org_graph_edges,
             proj.bitemporal_cone_dirty,
+            proj.bitemporal_root_invalidated_ids,
+            proj.bitemporal_cascade_invalidated_ids,
+            proj.contract_advisories.len(),
         );
         let rendered = self.format_frontier_envelope(&proj);
         self.write_vault_frontier_receipt(&proj);
@@ -338,6 +341,49 @@ impl OrgWorkgraphDriver {
                     metrics["adpTopHotspots"].as_array().map_or(0, Vec::len),
                 );
                 self.last_engineering_metrics = Some(metrics.clone());
+            }
+            if let Some(dcr) = resp.get("deConfigResolution").filter(|v| v.is_object()) {
+                eprintln!(
+                    "[de-config-resolution] valid={} schema={} fmt={} mode={} proj={}({}) subs={:?} quint=(en={},bound={},steps={},dis={}) lean=(en={},dis={})",
+                    dcr["valid"].as_bool().unwrap_or(false),
+                    dcr["schemaValidated"].as_bool().unwrap_or(false),
+                    dcr["sourceFormat"].as_str().unwrap_or("none"),
+                    dcr["activationMode"].as_str().unwrap_or("?"),
+                    dcr["projectConfigLoaded"].as_bool().unwrap_or(false),
+                    dcr["projectConfigSource"].as_str().unwrap_or(""),
+                    dcr["enabledSubdomains"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                    dcr["formalLibraries"]["quint"]["enable"].as_bool().unwrap_or(false),
+                    dcr["formalLibraries"]["quint"]["bound"].as_str().unwrap_or(""),
+                    dcr["formalLibraries"]["quint"]["maxSteps"].as_u64().unwrap_or(0),
+                    dcr["formalLibraries"]["quint"]["discharged"].as_bool().unwrap_or(false),
+                    dcr["formalLibraries"]["lean"]["enable"].as_bool().unwrap_or(false),
+                    dcr["formalLibraries"]["lean"]["discharged"].as_bool().unwrap_or(false),
+                );
+            }
+            if let Some(ao) = resp.get("ascentOverlayEvaluation").filter(|v| v.is_object()) {
+                eprintln!(
+                    "[ai-ascent-overlay] valid={} anti_downgrade={} floor={} fmt={} derived={:?} discharged={:?} open={:?} lenses={:?} depth={}",
+                    ao["valid"].as_bool().unwrap_or(false),
+                    ao["antiDowngradeIntact"].as_bool().unwrap_or(false),
+                    ao["coreFloorPreserved"].as_bool().unwrap_or(false),
+                    ao["sourceFormat"].as_str().unwrap_or("none"),
+                    ao["derivedObligations"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                    ao["dischargedObligations"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                    ao["openObligations"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                    ao["tunedLenses"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                    ao["tunedFocusDepth"].as_u64().unwrap_or(0),
+                );
+            }
+            if let Some(odv) = resp.get("orgDossierValidation").filter(|v| v.is_object()) {
+                eprintln!(
+                    "[org-dossier-validation] valid={} orgize_checks={} det={} rule={} sub={} violations={:?}",
+                    odv["valid"].as_bool().unwrap_or(false),
+                    odv["orgizeAssertionsChecked"].as_u64().unwrap_or(0),
+                    odv["detectionId"].as_str().unwrap_or(""),
+                    odv["resolvedRuleId"].as_str().unwrap_or(""),
+                    odv["resolvedSubdomain"].as_str().unwrap_or(""),
+                    odv["violations"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                );
             }
             if resp["cargoWorkspaceMembers"]
                 .as_array()
