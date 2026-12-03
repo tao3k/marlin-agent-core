@@ -39,16 +39,10 @@ pub(super) struct OrgReceiptObservation<'a> {
     pub(super) raw_response: Option<&'a Value>,
 }
 
-/// Ordered gate-to-stage-signal mapping matching the `.org` work-graph `:ID:`s.
-const FRONTIER_STAGE_SIGNALS: &[(&str, &str)] = &[
-    ("gate-source-discovery", "stage-discovery"),
-    ("gate-formal-model", "stage-formal-model"),
-    ("gate-native-conformance", "stage-native-conformance"),
-    ("gate-repro-patch-witness", "stage-repro-witness"),
-    ("gate-human-disposition", ""),
-];
-
 /// Stateful progressive Org work-graph driver held inside `HuntingGraphLoopState`.
+/// All stage-gate ordering, `:DEPENDS_ON:` frontier computation, `:REQUIRED_EVIDENCE:`
+/// satisfaction, and `:RULE_SIGNALS:` facet dispatch live strictly inside Scheme
+/// (`org-session-abi.ss` + `agentic-ai-lab` `OrgContextSession.`) and the `.org` file.
 #[derive(Clone, Debug)]
 pub(super) struct OrgWorkgraphDriver {
     entry_path: String,
@@ -134,7 +128,10 @@ impl OrgWorkgraphDriver {
         &mut self,
         scheme_bridge: &HarnessSchemeBridge,
     ) -> Result<String, String> {
-        let (focus_ids, signals) = self.compute_active_focus_and_signals();
+        // Pass empty `focus_ids` so Scheme `org-session-abi.ss` auto-derives the
+        // active frontier focus IDs and `:RULE_SIGNALS:` straight from the `.org` DAG.
+        let focus_ids: Vec<String> = Vec::new();
+        let signals: Vec<String> = self.dynamic_signals.iter().cloned().collect();
         let evidence: Vec<OrgContextEvidenceFact> = self
             .observed_evidence
             .iter()
@@ -213,13 +210,8 @@ impl OrgWorkgraphDriver {
             .map(|p| p.triggered_facets.clone())
             .unwrap_or_default();
         let rendered = self.solve_and_render(scheme_bridge)?;
-        let mount_newly_disclosed = self.last_projection.as_ref().is_some_and(|p| {
-            p.unsatisfied_obligation_ids
-                .iter()
-                .any(|id| id == "gate-formal-model")
-                && self.active_library_mount_org.is_some()
-                && self.active_library_mount_org != self.last_delivered_library_mount_org
-        });
+        let mount_newly_disclosed = self.active_library_mount_org.is_some()
+            && self.active_library_mount_org != self.last_delivered_library_mount_org;
         let changed = mount_newly_disclosed
             || self.last_projection.as_ref().is_some_and(|p| {
                 p.discharged_obligation_ids != prev_discharged || p.triggered_facets != prev_facets
@@ -267,7 +259,11 @@ impl OrgWorkgraphDriver {
             self.record_evidence("ev:source-discovery-ok", "workspace_search completed");
             return;
         }
-        if !obs.de_enabled_modules.is_empty() {
+        let is_turn1_discovery = obs
+            .raw_response
+            .and_then(|r| r["deConfigResolution"]["activationMode"].as_str())
+            .is_some_and(|mode| mode == "ai-on-demand-discovery");
+        if !is_turn1_discovery && !obs.de_enabled_modules.is_empty() {
             self.record_evidence(
                 "ev:de-modules-activated",
                 &format!("de_modules={}", obs.de_enabled_modules.join(",")),
@@ -429,14 +425,13 @@ impl OrgWorkgraphDriver {
                     "[progressive-library-mount] disclosed=true quint={q_cnt} lean={l_cnt} mods={mods:?} bytes={}",
                     mount_org.len(),
                 );
-                let pointer = format!(
-                    "* Progressive DE Formal Library Mount Active (Stage 2)\n\
-                     Activated modules mounted in `progressiveLibraryMount.mountOrg` (Quint={q_cnt}, Lean={l_cnt}): {}.\n\
-                     Compose your Quint using qualified alias `import <Mod> as Base from \"./de-library/...\"` (avoiding `.*` `init`/`step` collisions; compose `all {{ Base::init, <myVar>' = ... }}` and `Base::h' = Base::h` in assert actions) and Lean 4 (`import DeterministicEngineering.<Mod>` + concrete target `def`/`structure`).",
-                    mods.join(", "),
-                );
-                if self.active_library_mount_org.as_deref() != Some(pointer.as_str()) {
-                    self.active_library_mount_org = Some(pointer);
+                // Forward pure-Scheme `mountPointerOrg` directly (zero hardcoded Quint/Lean prose in Rust).
+                let pointer_opt = pm["mountPointerOrg"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned);
+                if self.active_library_mount_org != pointer_opt {
+                    self.active_library_mount_org = pointer_opt;
                     self.dirty = true;
                 }
             } else {
@@ -666,50 +661,6 @@ impl OrgWorkgraphDriver {
         }
     }
 
-    fn compute_active_focus_and_signals(&self) -> (Vec<String>, Vec<String>) {
-        let mut focus_ids = Vec::new();
-        let mut signals: Vec<String> = self.dynamic_signals.iter().cloned().collect();
-
-        let next_gate = if let Some(prev) = &self.last_projection {
-            FRONTIER_STAGE_SIGNALS
-                .iter()
-                .find(|(gate, _)| {
-                    !prev.discharged_obligation_ids.iter().any(|d| d == gate)
-                        && !self.gate_now_satisfied(gate)
-                })
-                .copied()
-                .unwrap_or(("gate-human-disposition", ""))
-        } else {
-            FRONTIER_STAGE_SIGNALS[0]
-        };
-
-        focus_ids.push(next_gate.0.to_owned());
-        if !next_gate.1.is_empty() && !signals.iter().any(|s| s == next_gate.1) {
-            signals.push(next_gate.1.to_owned());
-        }
-        (focus_ids, signals)
-    }
-
-    fn gate_now_satisfied(&self, gate: &str) -> bool {
-        match gate {
-            "gate-source-discovery" => {
-                self.observed_evidence.contains_key("ev:source-discovery-ok")
-                    && self.observed_evidence.contains_key("ev:de-modules-activated")
-            }
-            "gate-formal-model" => {
-                self.observed_evidence.contains_key("ev:verification-dag-admitted")
-                    && self.observed_evidence.contains_key("ev:quint-itf-captured")
-            }
-            "gate-native-conformance" => {
-                self.observed_evidence.contains_key("ev:native-trace-aligned")
-            }
-            "gate-repro-patch-witness" => {
-                self.observed_evidence.contains_key("ev:repro-witness-confirmed")
-            }
-            _ => false,
-        }
-    }
-
     fn format_frontier_envelope(&self, proj: &OrgContextSessionProjection) -> String {
         let mut out = format!(
             "Target repository: `{}` (`{}`) | host_os=`{}`\n\
@@ -754,14 +705,8 @@ impl OrgWorkgraphDriver {
             out.push_str("\n\nOmission Receipt (folded sections): ");
             out.push_str(&proj.omission_summaries.join(", "));
         }
-        // Stage-2 Progressive DE Formal Library Mount Guide (synthesized in pure Scheme
-        // strictly for the AI's activated modules; automatically folds away once Stage 2 discharges).
-        if proj
-            .unsatisfied_obligation_ids
-            .iter()
-            .any(|id| id == "gate-formal-model")
-            && let Some(ref mount_org) = self.active_library_mount_org
-        {
+        // Progressive DE Formal Library Mount pointer (synthesized & auto-folded in pure Scheme).
+        if let Some(ref mount_org) = self.active_library_mount_org {
             out.push_str("\n\n");
             out.push_str(mount_org);
         }
