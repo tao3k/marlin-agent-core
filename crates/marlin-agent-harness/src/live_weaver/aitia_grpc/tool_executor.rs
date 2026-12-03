@@ -99,17 +99,15 @@ async fn execute_pending_tool_node(
 
     let mut effective_call = call.clone();
     let is_aitia_review = tool_name == AITIA_REVIEW_TOOL_NAME;
-    if is_aitia_review {
-        let sticky_report = {
+    if is_aitia_review && !effective_call.arguments.contains_key("sessionId") {
+        let sid = {
             let st = state.lock().await;
-            st.sticky_de_config
-                .inject_sticky_if_absent(&mut effective_call.arguments)
+            st.scenario_id.clone()
         };
-        if sticky_report.carried_de_config || sticky_report.carried_ascent_rules {
-            eprintln!(
-                "[sticky-de-session] round={round} carried_de_config={} carried_ascent_rules={}",
-                sticky_report.carried_de_config, sticky_report.carried_ascent_rules,
-            );
+        if !sid.is_empty() {
+            effective_call
+                .arguments
+                .insert("sessionId".to_owned(), Value::String(sid));
         }
     }
 
@@ -344,10 +342,6 @@ fn record_tool_outcome(
         }
         ModelToolOutcome::Completed(body) => {
             let resp: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            if tool_name == AITIA_REVIEW_TOOL_NAME {
-                st.sticky_de_config
-                    .record_validated_from_call(&call.arguments, &resp);
-            }
             let (telemetry, summary) = parse_aitia_review_telemetry(
                 round,
                 call_id_str,

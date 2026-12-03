@@ -11,7 +11,6 @@ mod org_driver;
 mod planner;
 mod policy;
 mod r3_confinement;
-mod sticky_config;
 mod tool_executor;
 mod types;
 
@@ -30,5 +29,4 @@ pub use policy::{
     aitia_review_readonly_governance_policy,
 };
 pub use r3_confinement::{R3ArgumentConfinementDecision, R3MonotonicConfinementState};
-pub use sticky_config::{StickyDeSessionConfig, StickyInjectionReport};
 pub use types::{AitiaReviewCallTelemetry, LiveAitiaReviewReport};

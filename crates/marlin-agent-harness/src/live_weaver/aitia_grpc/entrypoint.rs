@@ -457,7 +457,6 @@ async fn run_live_aitia_review_eval_traced<G: ModelStreamingGateway>(
         graph_engine_admitted_dispatches: 1,
         graph_engine_reconciled_receipts: 0,
         r3_confinement: R3MonotonicConfinementState::new(target_repo),
-        sticky_de_config: super::sticky_config::StickyDeSessionConfig::default(),
         org_driver,
         messages: vec![user_gateway_message(user_prompt)],
         trajectory,

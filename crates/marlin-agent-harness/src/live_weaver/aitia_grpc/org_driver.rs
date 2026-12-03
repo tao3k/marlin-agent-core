@@ -400,11 +400,18 @@ impl OrgWorkgraphDriver {
                     odv["violations"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
                 );
             }
-            let is_turn1_discovery = resp["deConfigResolution"]["activationMode"]
-                .as_str()
-                .is_some_and(|m| m == "ai-on-demand-discovery");
-            if !is_turn1_discovery
-                && let Some(pm) = resp.get("progressiveLibraryMount").filter(|v| v.is_object())
+            if let Some(sc) = resp.get("stickySessionCarried").filter(|v| v.is_object())
+                && (sc["deConfigCarried"].as_bool().unwrap_or(false)
+                    || sc["ascentRulesCarried"].as_bool().unwrap_or(false))
+            {
+                eprintln!(
+                    "[scheme-sticky-session] session={} de_carried={} ascent_carried={}",
+                    sc["sessionId"].as_str().unwrap_or(""),
+                    sc["deConfigCarried"].as_bool().unwrap_or(false),
+                    sc["ascentRulesCarried"].as_bool().unwrap_or(false),
+                );
+            }
+            if let Some(pm) = resp.get("progressiveLibraryMount").filter(|v| v.is_object())
                 && pm["disclosed"].as_bool().unwrap_or(false)
                 && let Some(mount_org) = pm["mountOrg"].as_str().filter(|s| !s.trim().is_empty())
             {
@@ -724,28 +731,12 @@ impl OrgWorkgraphDriver {
             proj.bitemporal_cone_dirty,
             self.de_library_rev.as_deref().unwrap_or("dynamic-auto"),
         );
-        let custom_facets: Vec<&(String, String)> = proj
-            .triggered_facet_instructions
-            .iter()
-            .filter(|(fid, instr)| fid.starts_with("facet-") && !instr.trim().is_empty())
-            .collect();
-        if !custom_facets.is_empty() {
-            out.push_str("Active Org Facets:\n");
-            for (fid, instr) in custom_facets {
-                out.push_str("- [");
-                out.push_str(fid);
-                out.push_str("] ");
-                out.push_str(instr);
-                out.push('\n');
-            }
-            out.push('\n');
-        }
-        // Stage 13 Two-Zone Turn Packet: emit Zone-1 stable prefix on Turn 1,
-        // and compact Zone-2 volatile frontier on Turn 2+ to keep KV prefix lean.
+        // Stage 13 Two-Zone Turn Packet: Scheme renders Zone-1 stable prefix +
+        // Zone-2 volatile frontier (including active facet guidance & omission
+        // receipts) directly — Rust only forwards it without duplicating facets.
+        let has_zone2 = !proj.zone2_frontier_text.trim().is_empty();
         if self.progressive_solves <= 1 {
-            if !proj.zone1_prefix_text.trim().is_empty()
-                || !proj.zone2_frontier_text.trim().is_empty()
-            {
+            if !proj.zone1_prefix_text.trim().is_empty() || has_zone2 {
                 if !proj.zone1_prefix_text.trim().is_empty() {
                     out.push_str(&proj.zone1_prefix_text);
                     out.push_str("\n\n");
@@ -754,12 +745,12 @@ impl OrgWorkgraphDriver {
             } else {
                 out.push_str(&proj.rendered_progressive_org);
             }
-        } else if !proj.zone2_frontier_text.trim().is_empty() {
+        } else if has_zone2 {
             out.push_str(&proj.zone2_frontier_text);
         } else {
             out.push_str(&proj.rendered_progressive_org);
         }
-        if !proj.omission_summaries.is_empty() {
+        if !has_zone2 && !proj.omission_summaries.is_empty() {
             out.push_str("\n\nOmission Receipt (folded sections): ");
             out.push_str(&proj.omission_summaries.join(", "));
         }

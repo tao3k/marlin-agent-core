@@ -13,7 +13,6 @@ use serde_json::Value;
 
 use super::org_driver::OrgWorkgraphDriver;
 use super::r3_confinement::R3MonotonicConfinementState;
-use super::sticky_config::StickyDeSessionConfig;
 use crate::live_weaver::artifacts::TrajectoryBuilder;
 use crate::live_weaver::governance::GovernanceDecisionReceipt;
 use crate::live_weaver::runner::{TrajectoryEvent, TurnTelemetry};
@@ -125,7 +124,6 @@ pub(super) struct HuntingGraphLoopState {
     pub(super) graph_engine_admitted_dispatches: usize,
     pub(super) graph_engine_reconciled_receipts: usize,
     pub(super) r3_confinement: R3MonotonicConfinementState,
-    pub(super) sticky_de_config: StickyDeSessionConfig,
     pub(super) org_driver: Option<OrgWorkgraphDriver>,
     pub(super) messages: Vec<ModelGatewayMessage>,
     pub(super) trajectory: TrajectoryBuilder,
