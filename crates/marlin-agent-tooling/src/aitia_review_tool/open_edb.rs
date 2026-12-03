@@ -282,6 +282,12 @@ fn inspect_edb_entity<F>(
             "auth-boundary-check",
             "subprocess-exec",
             "storage-state-mutation",
+            "unchecked-lowering-escape",
+            "init-escape-boundary",
+            "continuation-reentry-boundary",
+            "cross-module-ssxi-trust",
+            "compiler-self-cert-annotation",
+            "debug-only-admission-guard",
         ] {
             if k_lc == direct || v_lc.contains(direct) {
                 record(
@@ -394,6 +400,12 @@ fn inspect_edb_edge<F>(
         "auth-boundary-check",
         "subprocess-exec",
         "storage-state-mutation",
+        "unchecked-lowering-escape",
+        "init-escape-boundary",
+        "continuation-reentry-boundary",
+        "cross-module-ssxi-trust",
+        "compiler-self-cert-annotation",
+        "debug-only-admission-guard",
     ] {
         if rel_lc == direct || rel_lc.replace('_', "-") == direct {
             record(

@@ -39,10 +39,14 @@ pub struct AitiaSidecarGrpcClient {
 impl AitiaSidecarGrpcClient {
     #[must_use]
     pub fn new(addr: SocketAddr, bearer_token: Option<String>) -> Self {
+        let timeout_secs = std::env::var("AITIA_GRPC_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(300, |v| v.clamp(30, 600));
         Self {
             addr,
             bearer_token,
-            timeout: Duration::from_secs(180),
+            timeout: Duration::from_secs(timeout_secs),
         }
     }
 

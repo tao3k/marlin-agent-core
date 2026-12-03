@@ -131,9 +131,24 @@ impl AitiaReviewToolHandler {
             ("repro_witnesses", "reproWitnesses"),
             ("repro_witness_specs", "reproWitnessSpecs"),
             ("trace_conformance_specs", "traceConformanceSpecs"),
+            ("repro_sandbox", "reproSandbox"),
         ] {
             if let Some(value) = admitted.get_str(param_key) {
                 obj.insert(wire_key.to_owned(), Value::String(value.to_owned()));
+            }
+        }
+        if !obj.contains_key("reproSandbox")
+            && let Ok(raw_cfg) = std::env::var("MARLIN_REPRO_SANDBOX_CONFIG")
+        {
+            let trimmed = raw_cfg.trim();
+            if !trimmed.is_empty() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    obj.insert("reproSandbox".to_owned(), parsed);
+                } else if let Ok(text) = std::fs::read_to_string(Path::new(trimmed))
+                    && let Ok(parsed) = serde_json::from_str::<Value>(&text)
+                {
+                    obj.insert("reproSandbox".to_owned(), parsed);
+                }
             }
         }
 

@@ -27,6 +27,7 @@ pub(super) const AITIA_REVIEW_ALLOWED_PARAMS: &[&str] = &[
     "repro_witnesses",
     "repro_witness_specs",
     "trace_conformance_specs",
+    "repro_sandbox",
 ];
 
 /// Canonical [`ToolCapabilityId`] (`"review"`) for read-only Aitia SDLC review tools.

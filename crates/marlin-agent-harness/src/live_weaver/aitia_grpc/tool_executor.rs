@@ -18,7 +18,6 @@ use marlin_agent_tooling::{AITIA_REVIEW_TOOL_NAME, AitiaReviewToolHandler, GrpcS
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::org_driver::OrgReceiptObservation;
 use super::types::{
     HuntingGraphLoopState, PendingGraphToolNode, empty_call_telemetry, parse_aitia_review_telemetry,
 };
@@ -99,15 +98,28 @@ async fn execute_pending_tool_node(
 
     let mut effective_call = call.clone();
     let is_aitia_review = tool_name == AITIA_REVIEW_TOOL_NAME;
-    if is_aitia_review && !effective_call.arguments.contains_key("sessionId") {
-        let sid = {
+    if is_aitia_review {
+        let (sid, embedded_ev_chain) = {
             let st = state.lock().await;
-            st.scenario_id.clone()
+            let sid = st.scenario_id.clone();
+            let ev_chain = if !effective_call.arguments.contains_key("evidenceChain") {
+                st.org_driver
+                    .as_ref()
+                    .and_then(|d| d.embedded_evidence_chain_json())
+            } else {
+                None
+            };
+            (sid, ev_chain)
         };
-        if !sid.is_empty() {
+        if !effective_call.arguments.contains_key("sessionId") && !sid.is_empty() {
             effective_call
                 .arguments
                 .insert("sessionId".to_owned(), Value::String(sid));
+        }
+        if let Some(ev_chain) = embedded_ev_chain {
+            effective_call
+                .arguments
+                .insert("evidenceChain".to_owned(), ev_chain);
         }
     }
 
@@ -320,22 +332,7 @@ fn record_tool_outcome(
             );
             tel.action_authorized = false;
             if let Some(driver) = st.org_driver.as_mut() {
-                driver.observe_tool_receipt(&OrgReceiptObservation {
-                    tool_name: &tool_name,
-                    completed: true,
-                    de_enabled_modules: &tel.de_enabled_modules,
-                    dynamic_dag_admitted: tel.dynamic_dag_admitted,
-                    dynamic_dag_waves: tel.dynamic_dag_waves,
-                    quint_itf_valid: false,
-                    itf_trace_digest: None,
-                    trace_conformance_verified_count: 0,
-                    trace_conformance_kernel_confined: false,
-                    trace_conformance_itf_value_aligned: false,
-                    repro_witness_confirmed: false,
-                    repro_witness_summary: None,
-                    candidate_patch_diffs: Vec::new(),
-                    raw_response: None,
-                });
+                driver.observe_tool_receipt(&tool_name, true, Some(&tel.arguments), None);
             }
             st.tool_calls.push(tel);
             st.messages.push(tool_gateway_message(call.id, body));
@@ -357,53 +354,12 @@ fn record_tool_outcome(
                 .push(TrajectoryEventKind::ToolSearchCompleted, vec![gov_ev], summary);
             st.round_events.push(ev);
             if let Some(driver) = st.org_driver.as_mut() {
-                let (func_sec, race_verified, candidate_patch_diffs) = telemetry
-                    .magit_snapshot
-                    .as_ref()
-                    .map_or((0, 0, Vec::new()), |m| {
-                        (
-                            m.func_sec_at_1_verified_witnesses,
-                            m.race_detector_verified_witnesses,
-                            m.candidate_patch_diffs
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect(),
-                        )
-                    });
-                let repro_witness_confirmed = !telemetry.confirmed_repro_witnesses.is_empty()
-                    && telemetry.g2_dirty_repro_patches.is_empty()
-                    && func_sec >= 1
-                    && !candidate_patch_diffs.is_empty();
-                let repro_witness_summary = repro_witness_confirmed.then(|| {
-                    format!(
-                        "confirmed={} func_sec={} race={} magit_diffs={} g2=0",
-                        telemetry.confirmed_repro_witnesses.join(","),
-                        func_sec,
-                        race_verified,
-                        candidate_patch_diffs.len(),
-                    )
-                });
-                driver.observe_tool_receipt(&OrgReceiptObservation {
-                    tool_name: &tool_name,
-                    completed: telemetry.status == "completed",
-                    de_enabled_modules: &telemetry.de_enabled_modules,
-                    dynamic_dag_admitted: telemetry.dynamic_dag_admitted,
-                    dynamic_dag_waves: telemetry.dynamic_dag_waves,
-                    quint_itf_valid: telemetry.quint_overlay_executed
-                        && telemetry.quint_overlay_passed
-                        && telemetry.quint_countermodel_verified
-                        && telemetry.itf_counterexample_captured
-                        && !telemetry.shadow_import_only_counterexample,
-                    itf_trace_digest: telemetry.itf_trace_digest.as_deref(),
-                    trace_conformance_verified_count: telemetry.trace_conformance_verified_count,
-                    trace_conformance_kernel_confined: telemetry.trace_conformance_kernel_confined,
-                    trace_conformance_itf_value_aligned: telemetry
-                        .trace_conformance_itf_value_aligned,
-                    repro_witness_confirmed,
-                    repro_witness_summary,
-                    candidate_patch_diffs,
-                    raw_response: Some(&resp),
-                });
+                driver.observe_tool_receipt(
+                    &tool_name,
+                    telemetry.status == "completed",
+                    Some(&telemetry.arguments),
+                    Some(&resp),
+                );
             }
             st.tool_calls.push(telemetry);
             st.messages.push(tool_gateway_message(call.id, body));

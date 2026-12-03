@@ -69,13 +69,115 @@ fn scan_focus_file_source(
     let mut has_lock: Option<(usize, &str)> = None;
     let mut has_sleep_or_await: Option<(usize, &str)> = None;
 
+    let is_scheme = rel_path.ends_with(".ss") || rel_path.ends_with(".scm");
     for (idx, line) in src.lines().enumerate() {
         let line_no = idx + 1;
         let t = line.trim();
-        if t.is_empty() || t.starts_with("//") || t.starts_with('#') {
+        if t.is_empty()
+            || (!is_scheme && (t.starts_with("//") || t.starts_with('#')))
+            || (is_scheme && t.starts_with(';'))
+        {
             continue;
         }
         let lower = t.to_ascii_lowercase();
+
+        if is_scheme {
+            if t.contains("##unchecked-structure-ref")
+                || t.contains("##unchecked-structure-set!")
+                || t.contains("(declare (not safe))")
+                || t.contains("IRCallUnchecked")
+                || t.contains("##structure-ref")
+                || t.contains("##structure-set!")
+            {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "unchecked-lowering-escape",
+                    rel_path,
+                    line_no,
+                    "unchecked_lowering",
+                    "focusPath Scheme unchecked Gambit lowering / not-safe boundary",
+                );
+            }
+            if t.contains("ir-lazy-bind!")
+                || t.contains("##make-structure")
+                || t.contains("make-object")
+                || t.contains("rebind:")
+                || t.contains("protected:")
+            {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "init-escape-boundary",
+                    rel_path,
+                    line_no,
+                    "init_escape",
+                    "focusPath Scheme object construction / lazy / rebind initializer boundary",
+                );
+            }
+            if t.contains("call/cc")
+                || t.contains("call-with-current-continuation")
+                || t.contains("dynamic-wind")
+            {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "continuation-reentry-boundary",
+                    rel_path,
+                    line_no,
+                    "continuation_reentry",
+                    "focusPath Scheme continuation capture / reentry boundary",
+                );
+            }
+            if t.contains("ir-read-ssxi")
+                || t.contains("ir-write-ssxi")
+                || lower.contains(".ssxi")
+                || lower.contains("ssxi")
+            {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "cross-module-ssxi-trust",
+                    rel_path,
+                    line_no,
+                    "ssxi_trust",
+                    "focusPath Scheme cross-module SSXI optimizer metadata boundary",
+                );
+            }
+            if t.contains("@unsafe") || t.contains("@effect") || t.contains("@type-assert") {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "compiler-self-cert-annotation",
+                    rel_path,
+                    line_no,
+                    "compiler_escape_hatch",
+                    "focusPath Scheme compiler escape-hatch annotation (@unsafe/@effect/@type-assert)",
+                );
+            }
+            if t.contains("(with-debug") {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "debug-only-admission-guard",
+                    rel_path,
+                    line_no,
+                    "with_debug_guard",
+                    "focusPath Scheme with-debug conditional guard boundary",
+                );
+            }
+            if t.contains("(with-catch") || t.contains("(ignore-errors") {
+                record_focus_signal(
+                    summary,
+                    signals,
+                    "defensive-swallow-candidate",
+                    rel_path,
+                    line_no,
+                    "scheme_catch",
+                    "focusPath Scheme with-catch / ignore-errors boundary",
+                );
+            }
+        }
 
         if t.contains("go func(")
             || t.contains("tokio::spawn")

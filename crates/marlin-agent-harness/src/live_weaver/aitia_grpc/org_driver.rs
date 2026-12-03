@@ -10,39 +10,22 @@
 //! the `.org` file and is progressively disclosed by Scheme ASCENT as verified
 //! `observed-fact` tool receipts discharge obligations.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::live_weaver::scheme_bridge::{
     HarnessSchemeBridge, OrgContextEvidenceFact, OrgContextSessionProjection,
 };
 
-/// Minimal read-only observation extracted from a completed tool receipt so
-/// `org_driver` stays strictly acyclic relative to `types.rs`.
-pub(super) struct OrgReceiptObservation<'a> {
-    pub(super) tool_name: &'a str,
-    pub(super) completed: bool,
-    pub(super) de_enabled_modules: &'a [String],
-    pub(super) dynamic_dag_admitted: Option<bool>,
-    pub(super) dynamic_dag_waves: usize,
-    pub(super) quint_itf_valid: bool,
-    pub(super) itf_trace_digest: Option<&'a str>,
-    pub(super) trace_conformance_verified_count: usize,
-    pub(super) trace_conformance_kernel_confined: bool,
-    pub(super) trace_conformance_itf_value_aligned: bool,
-    pub(super) repro_witness_confirmed: bool,
-    pub(super) repro_witness_summary: Option<String>,
-    pub(super) candidate_patch_diffs: Vec<(String, String)>,
-    pub(super) raw_response: Option<&'a Value>,
-}
-
 /// Stateful progressive Org work-graph driver held inside `HuntingGraphLoopState`.
 /// All stage-gate ordering, `:DEPENDS_ON:` frontier computation, `:REQUIRED_EVIDENCE:`
-/// satisfaction, and `:RULE_SIGNALS:` facet dispatch live strictly inside Scheme
-/// (`org-session-abi.ss` + `agentic-ai-lab` `OrgContextSession.`) and the `.org` file.
+/// satisfaction, tool-receipt -> evidence/signal derivation, and `:RULE_SIGNALS:` facet
+/// dispatch live strictly inside Scheme (`org-session-abi.ss` + `agentic-ai-lab`
+/// `OrgContextSession.`) and the `.org` file. Rust only forwards compact tool receipt
+/// JSON envelopes and persists vault audit receipts.
 #[derive(Clone, Debug)]
 pub(super) struct OrgWorkgraphDriver {
     entry_path: String,
@@ -52,8 +35,7 @@ pub(super) struct OrgWorkgraphDriver {
     external_vault_dir: Option<PathBuf>,
     host_os: &'static str,
     cut: usize,
-    observed_evidence: BTreeMap<String, String>,
-    dynamic_signals: BTreeSet<String>,
+    observed_receipts: Vec<String>,
     verified_candidate_diffs: BTreeMap<String, String>,
     dirty: bool,
     progressive_solves: usize,
@@ -102,8 +84,7 @@ impl OrgWorkgraphDriver {
             external_vault_dir: external_vault_dir.map(Path::to_path_buf),
             host_os: std::env::consts::OS,
             cut: 1,
-            observed_evidence: BTreeMap::new(),
-            dynamic_signals: BTreeSet::new(),
+            observed_receipts: Vec::new(),
             verified_candidate_diffs: BTreeMap::new(),
             dirty: true,
             progressive_solves: 0,
@@ -128,15 +109,18 @@ impl OrgWorkgraphDriver {
         &mut self,
         scheme_bridge: &HarnessSchemeBridge,
     ) -> Result<String, String> {
-        // Pass empty `focus_ids` so Scheme `org-session-abi.ss` auto-derives the
-        // active frontier focus IDs and `:RULE_SIGNALS:` straight from the `.org` DAG.
+        // Pass empty `focus_ids` and `signals` so Scheme `org-session-abi.ss` derives
+        // every `ev:*` fact, dynamic signal (`rust-cargo-workspace`, `host-os-build-constraint`,
+        // `lean-proof-enabled`), active frontier focus ID, and `:RULE_SIGNALS:` purely
+        // from the forwarded tool receipts and the `.org` work-graph.
         let focus_ids: Vec<String> = Vec::new();
-        let signals: Vec<String> = self.dynamic_signals.iter().cloned().collect();
+        let signals: Vec<String> = Vec::new();
         let evidence: Vec<OrgContextEvidenceFact> = self
-            .observed_evidence
+            .observed_receipts
             .iter()
-            .map(|(id, payload)| OrgContextEvidenceFact {
-                evidence_id: id.clone(),
+            .enumerate()
+            .map(|(idx, payload)| OrgContextEvidenceFact {
+                evidence_id: format!("ev:tool-receipt-json:{idx}"),
                 payload: payload.clone(),
                 origin_tier: "observed-fact".to_owned(),
             })
@@ -209,12 +193,19 @@ impl OrgWorkgraphDriver {
             .as_ref()
             .map(|p| p.triggered_facets.clone())
             .unwrap_or_default();
+        let prev_advisories = self
+            .last_projection
+            .as_ref()
+            .map(|p| p.contract_advisories.clone())
+            .unwrap_or_default();
         let rendered = self.solve_and_render(scheme_bridge)?;
         let mount_newly_disclosed = self.active_library_mount_org.is_some()
             && self.active_library_mount_org != self.last_delivered_library_mount_org;
         let changed = mount_newly_disclosed
             || self.last_projection.as_ref().is_some_and(|p| {
-                p.discharged_obligation_ids != prev_discharged || p.triggered_facets != prev_facets
+                p.discharged_obligation_ids != prev_discharged
+                    || p.triggered_facets != prev_facets
+                    || p.contract_advisories != prev_advisories
             });
         if changed {
             if mount_newly_disclosed {
@@ -248,61 +239,98 @@ impl OrgWorkgraphDriver {
         self.solve_and_render(scheme_bridge)
     }
 
-    /// Observe a verified tool receipt (strictly `observed-fact` authority tier)
-    /// and record any newly satisfied evidence IDs or dynamic case signals.
-    pub(super) fn observe_tool_receipt(&mut self, obs: &OrgReceiptObservation<'_>) {
+    /// Extract the declarative `#+begin_src json :evidence-chain-frontier ... #+end_src`
+    /// JSON block from the loaded `.org` work-graph so Marlin can forward it transparently
+    /// to AITIA on `aitia_review_step` (zero policy logic in Rust).
+    pub(super) fn embedded_evidence_chain_json(&self) -> Option<Value> {
+        const MARKER: &str = "#+begin_src json :evidence-chain-frontier";
+        const END_MARKER: &str = "#+end_src";
+        let start = self.entry_org_text.find(MARKER)?;
+        let after_marker = start + MARKER.len();
+        let body_start = self.entry_org_text[after_marker..]
+            .find('\n')
+            .map(|off| after_marker + off + 1)
+            .unwrap_or(after_marker);
+        let body_end = self.entry_org_text[body_start..].find(END_MARKER)?;
+        let body = self.entry_org_text[body_start..body_start + body_end].trim();
+        serde_json::from_str::<Value>(body).ok()
+    }
+
+    /// Forward a completed tool receipt to Scheme (`org-session-abi.ss`) for pure-Scheme
+    /// evidence/signal projection and record audit/vault telemetry metadata.
+    pub(super) fn observe_tool_receipt(
+        &mut self,
+        tool_name: &str,
+        completed: bool,
+        request_args: Option<&Value>,
+        raw_response: Option<&Value>,
+    ) {
         self.consecutive_resumes = 0;
-        if !obs.completed {
+        if !completed {
             return;
         }
-        if obs.tool_name == "workspace_search" {
-            self.record_evidence("ev:source-discovery-ok", "workspace_search completed");
-            return;
+        let compact_request = request_args.map(|req| {
+            json!({
+                "query": req.get("query").cloned().unwrap_or(Value::Null),
+                "focusPaths": req.get("focusPaths").cloned().unwrap_or(Value::Null),
+                "mode": req.get("mode").cloned().unwrap_or(Value::Null),
+            })
+        });
+        let compact_receipt = if let Some(resp) = raw_response {
+            json!({
+                "tool": tool_name,
+                "completed": true,
+                "request": compact_request.unwrap_or(Value::Null),
+                "response": {
+                    "deConfigResolution": resp.get("deConfigResolution").cloned().unwrap_or(Value::Null),
+                    "deMonitoringProjection": {
+                        "enabledModules": resp["deMonitoringProjection"]["enabledModules"].clone(),
+                    },
+                    "dynamicDagEvaluation": {
+                        "admitted": resp["dynamicDagEvaluation"]["admitted"].clone(),
+                        "funflowWaves": resp["dynamicDagEvaluation"]["funflowWaves"].clone(),
+                    },
+                    "formalOverlayExecution": {
+                        "machineExecuted": resp["formalOverlayExecution"]["machineExecuted"].clone(),
+                        "passed": resp["formalOverlayExecution"]["passed"].clone(),
+                        "countermodelVerified": resp["formalOverlayExecution"]["countermodelVerified"].clone(),
+                        "itfCounterexampleCaptured": resp["formalOverlayExecution"]["itfCounterexampleCaptured"].clone(),
+                        "shadowImportOnlyCounterexample": resp["formalOverlayExecution"]["shadowImportOnlyCounterexample"].clone(),
+                        "itfTraceDigest": resp["formalOverlayExecution"]["itfTraceDigest"].clone(),
+                    },
+                    "traceConformanceExecutions": resp.get("traceConformanceExecutions").cloned().unwrap_or(Value::Null),
+                    "confirmedReproWitnesses": resp.get("confirmedReproWitnesses").cloned().unwrap_or(Value::Null),
+                    "g2DirtyReproPatches": resp.get("g2DirtyReproPatches").cloned().unwrap_or(Value::Null),
+                    "reproSandboxExecutions": resp.get("reproSandboxExecutions").cloned().unwrap_or(Value::Null),
+                    "cargoWorkspaceMembers": resp.get("cargoWorkspaceMembers").cloned().unwrap_or(Value::Null),
+                }
+            })
+        } else {
+            json!({
+                "tool": tool_name,
+                "completed": true,
+                "request": compact_request.unwrap_or(Value::Null),
+            })
+        };
+        if let Ok(encoded) = serde_json::to_string(&compact_receipt) {
+            self.observed_receipts.push(encoded);
+            self.dirty = true;
         }
-        let is_turn1_discovery = obs
-            .raw_response
-            .and_then(|r| r["deConfigResolution"]["activationMode"].as_str())
-            .is_some_and(|mode| mode == "ai-on-demand-discovery");
-        if !is_turn1_discovery && !obs.de_enabled_modules.is_empty() {
-            self.record_evidence(
-                "ev:de-modules-activated",
-                &format!("de_modules={}", obs.de_enabled_modules.join(",")),
-            );
-        }
-        if obs.dynamic_dag_admitted == Some(true) && obs.dynamic_dag_waves >= 2 {
-            self.record_evidence(
-                "ev:verification-dag-admitted",
-                &format!("dag_waves={}", obs.dynamic_dag_waves),
-            );
-        }
-        if obs.quint_itf_valid {
-            let digest = obs.itf_trace_digest.unwrap_or("itf-captured");
-            self.record_evidence("ev:quint-itf-captured", digest);
-        }
-        if obs.trace_conformance_verified_count >= 1 && obs.trace_conformance_itf_value_aligned {
-            self.record_evidence(
-                "ev:native-trace-aligned",
-                &format!(
-                    "verified={} nono={} itf_aligned=true",
-                    obs.trace_conformance_verified_count,
-                    obs.trace_conformance_kernel_confined
-                ),
-            );
-        }
-        for (witness_id, diff) in &obs.candidate_patch_diffs {
-            if !diff.trim().is_empty() {
-                self.verified_candidate_diffs
-                    .insert(witness_id.clone(), diff.clone());
+        if let Some(resp) = raw_response {
+            if let Some(repros) = resp.get("reproSandboxExecutions").and_then(Value::as_array) {
+                for entry in repros {
+                    if let (Some(wid), Some(diff)) = (
+                        entry.get("witnessId").and_then(Value::as_str),
+                        entry
+                            .get("candidatePatchDiff")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty()),
+                    ) {
+                        self.verified_candidate_diffs
+                            .insert(wid.to_owned(), diff.to_owned());
+                    }
+                }
             }
-        }
-        if obs.repro_witness_confirmed {
-            let summary = obs
-                .repro_witness_summary
-                .as_deref()
-                .unwrap_or("confirmed=true func_sec=true g2=0");
-            self.record_evidence("ev:repro-witness-confirmed", summary);
-        }
-        if let Some(resp) = obs.raw_response {
             if let Some(oid) = resp["vcsObservation"]["headCommit"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -447,14 +475,22 @@ impl OrgWorkgraphDriver {
                     gate["lean"]["importedDeModules"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
                 );
             }
-            if resp["cargoWorkspaceMembers"]
-                .as_array()
-                .is_some_and(|arr| !arr.is_empty())
-            {
-                self.record_signal("rust-cargo-workspace");
-            }
-            if has_host_os_build_constraint_failure(resp) {
-                self.record_signal("host-os-build-constraint");
+            if let Some(pr) = resp.get("progressReview").filter(|v| v.is_object()) {
+                eprintln!(
+                    "[aitia-progress-review] subjects={}/{}({}%) loc={}/{}({}%) unexplored={} backtrack_violations={} weak_rejected={} exit_gate={}({}%) decision={}",
+                    pr["coveredScopeSubjects"].as_u64().unwrap_or(0),
+                    pr["totalScopeSubjects"].as_u64().unwrap_or(0),
+                    pr["subjectCoveragePct"].as_u64().unwrap_or(0),
+                    pr["coveredLoc"].as_u64().unwrap_or(0),
+                    pr["totalLoc"].as_u64().unwrap_or(0),
+                    pr["locCoveragePct"].as_u64().unwrap_or(0),
+                    pr["unexploredCount"].as_u64().unwrap_or(0),
+                    pr["backtrackViolationCount"].as_u64().unwrap_or(0),
+                    pr["weakEvidenceRejectedCount"].as_u64().unwrap_or(0),
+                    pr["exitGateReached"].as_bool().unwrap_or(false),
+                    pr["exitGateTargetPct"].as_u64().unwrap_or(90),
+                    pr["reviewPhaseDecision"].as_str().unwrap_or("?"),
+                );
             }
         }
     }
@@ -647,20 +683,6 @@ impl OrgWorkgraphDriver {
         }
     }
 
-    fn record_evidence(&mut self, evidence_id: &str, payload: &str) {
-        if !self.observed_evidence.contains_key(evidence_id) {
-            self.observed_evidence
-                .insert(evidence_id.to_owned(), payload.to_owned());
-            self.dirty = true;
-        }
-    }
-
-    fn record_signal(&mut self, signal: &str) {
-        if self.dynamic_signals.insert(signal.to_owned()) {
-            self.dirty = true;
-        }
-    }
-
     fn format_frontier_envelope(&self, proj: &OrgContextSessionProjection) -> String {
         let mut out = format!(
             "Target repository: `{}` (`{}`) | host_os=`{}`\n\
@@ -712,23 +734,4 @@ impl OrgWorkgraphDriver {
         }
         out
     }
-}
-
-fn has_host_os_build_constraint_failure(resp: &Value) -> bool {
-    let Some(arr) = resp["traceConformanceExecutions"].as_array() else {
-        return false;
-    };
-    arr.iter().any(|entry| {
-        if entry["passed"].as_bool().unwrap_or(false) {
-            return false;
-        }
-        ["outputExcerpt", "diagnostic", "error"]
-            .iter()
-            .filter_map(|field| entry[field].as_str())
-            .any(|text| {
-                text.contains("build constraints exclude")
-                    || text.contains("no buildable Go source files")
-                    || text.contains("only supported on linux")
-            })
-    })
 }
