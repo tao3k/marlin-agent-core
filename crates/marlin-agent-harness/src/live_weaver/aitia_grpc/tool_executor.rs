@@ -97,7 +97,23 @@ async fn execute_pending_tool_node(
     )
     .await;
 
-    let req_val = Value::Object(call.arguments.clone());
+    let mut effective_call = call.clone();
+    let is_aitia_review = tool_name == AITIA_REVIEW_TOOL_NAME;
+    if is_aitia_review {
+        let sticky_report = {
+            let st = state.lock().await;
+            st.sticky_de_config
+                .inject_sticky_if_absent(&mut effective_call.arguments)
+        };
+        if sticky_report.carried_de_config || sticky_report.carried_ascent_rules {
+            eprintln!(
+                "[sticky-de-session] round={round} carried_de_config={} carried_ascent_rules={}",
+                sticky_report.carried_de_config, sticky_report.carried_ascent_rules,
+            );
+        }
+    }
+
+    let req_val = Value::Object(effective_call.arguments.clone());
     if !gov_receipt.permitted {
         let denial = gov_receipt.reason.clone();
         return record_denied_tool_call(
@@ -142,8 +158,8 @@ async fn execute_pending_tool_node(
     let call_started = Instant::now();
     let is_asp_search = search_handlers.contains_key(&tool_name);
     let outcome = match search_handlers.get(&tool_name) {
-        Some(search_handler) => search_handler.run_tool(call.clone(), context.child_context()).await,
-        None => aitia_handler.run_tool(call.clone(), context.child_context()).await,
+        Some(search_handler) => search_handler.run_tool(effective_call, context.child_context()).await,
+        None => aitia_handler.run_tool(effective_call, context.child_context()).await,
     };
     let elapsed_ms = u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     emit_tool_completion_event(&context, &invocation, &tool_name, is_asp_search, elapsed_ms).await;
@@ -328,6 +344,10 @@ fn record_tool_outcome(
         }
         ModelToolOutcome::Completed(body) => {
             let resp: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            if tool_name == AITIA_REVIEW_TOOL_NAME {
+                st.sticky_de_config
+                    .record_validated_from_call(&call.arguments, &resp);
+            }
             let (telemetry, summary) = parse_aitia_review_telemetry(
                 round,
                 call_id_str,

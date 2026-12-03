@@ -9,5 +9,8 @@ mod policy;
 #[cfg(feature = "live-weaver")]
 #[path = "unit/r3_confinement.rs"]
 mod r3_confinement;
+#[cfg(feature = "live-weaver")]
+#[path = "unit/sticky_config.rs"]
+mod sticky_config;
 #[path = "unit/runtime_repair_loop.rs"]
 mod runtime_repair_loop;
