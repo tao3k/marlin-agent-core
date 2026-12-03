@@ -260,8 +260,13 @@ async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
                 let elapsed_ms =
                     u64::try_from(attempt_started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let backoff = std::time::Duration::from_secs((attempt * 2).min(8) as u64);
+                let msg_summary: Vec<String> = request
+                    .messages()
+                    .iter()
+                    .map(|m| format!("{:?}:{}B(tc={})", m.role, m.content.len(), m.tool_calls.len()))
+                    .collect();
                 eprintln!(
-                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error after {elapsed_ms}ms ({err}); retrying after {}s",
+                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error after {elapsed_ms}ms ({err}) msgs={msg_summary:?}; retrying after {}s",
                     backoff.as_secs()
                 );
                 tokio::time::sleep(backoff).await;

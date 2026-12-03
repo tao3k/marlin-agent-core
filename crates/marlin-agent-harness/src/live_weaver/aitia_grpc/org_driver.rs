@@ -69,6 +69,8 @@ pub(super) struct OrgWorkgraphDriver {
     de_catalog_digest: Option<String>,
     de_dynamic_matched_modules: Vec<String>,
     last_engineering_metrics: Option<Value>,
+    active_library_mount_org: Option<String>,
+    last_delivered_library_mount_org: Option<String>,
     first_zone1_prefix_digest: Option<String>,
     zone1_prefix_stable: bool,
     last_writeback_path: Option<String>,
@@ -117,6 +119,8 @@ impl OrgWorkgraphDriver {
             de_catalog_digest: None,
             de_dynamic_matched_modules: Vec::new(),
             last_engineering_metrics: None,
+            active_library_mount_org: None,
+            last_delivered_library_mount_org: None,
             first_zone1_prefix_digest: None,
             zone1_prefix_stable: true,
             last_writeback_path: None,
@@ -209,10 +213,21 @@ impl OrgWorkgraphDriver {
             .map(|p| p.triggered_facets.clone())
             .unwrap_or_default();
         let rendered = self.solve_and_render(scheme_bridge)?;
-        let changed = self.last_projection.as_ref().is_some_and(|p| {
-            p.discharged_obligation_ids != prev_discharged || p.triggered_facets != prev_facets
+        let mount_newly_disclosed = self.last_projection.as_ref().is_some_and(|p| {
+            p.unsatisfied_obligation_ids
+                .iter()
+                .any(|id| id == "gate-formal-model")
+                && self.active_library_mount_org.is_some()
+                && self.active_library_mount_org != self.last_delivered_library_mount_org
         });
+        let changed = mount_newly_disclosed
+            || self.last_projection.as_ref().is_some_and(|p| {
+                p.discharged_obligation_ids != prev_discharged || p.triggered_facets != prev_facets
+            });
         if changed {
+            if mount_newly_disclosed {
+                self.last_delivered_library_mount_org = self.active_library_mount_org.clone();
+            }
             Ok(Some(rendered))
         } else {
             Ok(None)
@@ -383,6 +398,51 @@ impl OrgWorkgraphDriver {
                     odv["resolvedRuleId"].as_str().unwrap_or(""),
                     odv["resolvedSubdomain"].as_str().unwrap_or(""),
                     odv["violations"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                );
+            }
+            let is_turn1_discovery = resp["deConfigResolution"]["activationMode"]
+                .as_str()
+                .is_some_and(|m| m == "ai-on-demand-discovery");
+            if !is_turn1_discovery
+                && let Some(pm) = resp.get("progressiveLibraryMount").filter(|v| v.is_object())
+                && pm["disclosed"].as_bool().unwrap_or(false)
+                && let Some(mount_org) = pm["mountOrg"].as_str().filter(|s| !s.trim().is_empty())
+            {
+                let mods: Vec<String> = pm["mountedModules"]
+                    .as_array()
+                    .map_or_else(Vec::new, |a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let q_cnt = pm["mountedQuintCount"].as_u64().unwrap_or(0);
+                let l_cnt = pm["mountedLeanCount"].as_u64().unwrap_or(0);
+                eprintln!(
+                    "[progressive-library-mount] disclosed=true quint={q_cnt} lean={l_cnt} mods={mods:?} bytes={}",
+                    mount_org.len(),
+                );
+                let pointer = format!(
+                    "* Progressive DE Formal Library Mount Active (Stage 2)\n\
+                     Activated modules mounted in `progressiveLibraryMount.mountOrg` (Quint={q_cnt}, Lean={l_cnt}): {}.\n\
+                     Compose your Quint using qualified alias `import <Mod> as Base from \"./de-library/...\"` (avoiding `.*` `init`/`step` collisions; compose `all {{ Base::init, <myVar>' = ... }}` and `Base::h' = Base::h` in assert actions) and Lean 4 (`import DeterministicEngineering.<Mod>` + concrete target `def`/`structure`).",
+                    mods.join(", "),
+                );
+                if self.active_library_mount_org.as_deref() != Some(pointer.as_str()) {
+                    self.active_library_mount_org = Some(pointer);
+                    self.dirty = true;
+                }
+            } else {
+                self.active_library_mount_org = None;
+            }
+            if let Some(gate) = resp.get("formalOverlaySemanticGate").filter(|v| v.is_object()) {
+                eprintln!(
+                    "[scheme-formal-overlay-gate] valid={} qnt=(valid={},de_imp={:?}) lean=(valid={},de_imp={:?})",
+                    gate["valid"].as_bool().unwrap_or(true),
+                    gate["quint"]["valid"].as_bool().unwrap_or(true),
+                    gate["quint"]["importedDeModules"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
+                    gate["lean"]["valid"].as_bool().unwrap_or(true),
+                    gate["lean"]["importedDeModules"].as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect()),
                 );
             }
             if resp["cargoWorkspaceMembers"]
@@ -702,6 +762,17 @@ impl OrgWorkgraphDriver {
         if !proj.omission_summaries.is_empty() {
             out.push_str("\n\nOmission Receipt (folded sections): ");
             out.push_str(&proj.omission_summaries.join(", "));
+        }
+        // Stage-2 Progressive DE Formal Library Mount Guide (synthesized in pure Scheme
+        // strictly for the AI's activated modules; automatically folds away once Stage 2 discharges).
+        if proj
+            .unsatisfied_obligation_ids
+            .iter()
+            .any(|id| id == "gate-formal-model")
+            && let Some(ref mount_org) = self.active_library_mount_org
+        {
+            out.push_str("\n\n");
+            out.push_str(mount_org);
         }
         out
     }
