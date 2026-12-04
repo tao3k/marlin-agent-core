@@ -13,11 +13,15 @@ use marlin_agent_graph::{
     TaskActorScopeMode,
 };
 use marlin_agent_protocol::{
-    SandboxClosureDigest, SandboxFanoutDispatch, SandboxFanoutPlanId, SandboxScheduleMode,
-    SandboxWorkerEffectSpec, SubAgentWorkerId,
+    ModelToolCall, ModelToolCallId, ModelToolName, SandboxClosureDigest, SandboxFanoutDispatch,
+    SandboxFanoutPlanId, SandboxScheduleMode, SandboxWorkerEffectSpec, SubAgentWorkerId,
 };
 use marlin_agent_runtime::{
-    SandboxFanoutRuntimeError, TaskActorRuntimeRegistry, execute_sandbox_fanout_for_actor,
+    CapabilityToolDeclarationRequest, ModelToolDeclaration, ModelToolOutcome,
+    SandboxFanoutAdmitter, SandboxFanoutCapabilityBinder, SandboxFanoutRuntimeError,
+    SandboxFanoutToolInvocation, TaskActorRuntimeRegistry, TokioAgentRuntime, ToolCapabilityId,
+    ToolCapabilityRegistry, ToolParameterName, ToolParameterSpec, ToolParameterSpecRequest,
+    ToolParameterType, execute_sandbox_fanout_for_actor,
 };
 
 fn seed_actor_with_context(
@@ -227,4 +231,214 @@ async fn kv_prefix_mismatch_and_estop_refuse_context_engine_advancement() {
         SandboxFanoutRuntimeError::EstopAborted
     );
     assert_eq!(registry.governed_context(&task_id).unwrap().capsule().context_cut, 3);
+}
+
+fn sandbox_fanout_tool_declaration() -> ModelToolDeclaration {
+    let param = |name: &str,
+                 param_type: ToolParameterType,
+                 required: bool,
+                 allowed_values: Vec<String>| {
+        ToolParameterSpec::from_request(ToolParameterSpecRequest {
+            name: ToolParameterName::new(name).unwrap(),
+            param_type,
+            description: format!("parameter {name}"),
+            required,
+            allowed_values,
+        })
+        .unwrap()
+    };
+    ModelToolDeclaration::from_capability_request(CapabilityToolDeclarationRequest {
+        name: ModelToolName::new("sandbox_fanout").unwrap(),
+        description: "Freeze NONO sandbox closure and fan out SubAgents".to_owned(),
+        capability_id: ToolCapabilityId::sandbox_fanout(),
+        parameters: vec![
+            param("plan_id", ToolParameterType::String, true, vec![]),
+            param(
+                "schedule_mode",
+                ToolParameterType::String,
+                true,
+                vec!["parallel-matrix".to_owned(), "serialized-pinned".to_owned()],
+            ),
+            param("max_concurrency", ToolParameterType::Integer, true, vec![]),
+            param("readonly_inputs", ToolParameterType::StringArray, true, vec![]),
+            param("scenarios", ToolParameterType::StringArray, true, vec![]),
+            param("kv_prefix_digest", ToolParameterType::String, false, vec![]),
+        ],
+        timeout_seconds: 300,
+        output_limit: 131_072,
+    })
+    .expect("SandboxFanoutToolDeclaration admits cleanly")
+}
+
+struct TestSchemeAdmitter {
+    scratch_root: String,
+}
+
+impl SandboxFanoutAdmitter for TestSchemeAdmitter {
+    fn admit(
+        &self,
+        invocation: &SandboxFanoutToolInvocation,
+    ) -> Result<SandboxFanoutDispatch, String> {
+        if invocation.schedule_mode == SandboxScheduleMode::SerializedPinned
+            && invocation.max_concurrency != 1
+        {
+            return Err("serialized-pinned requires max_concurrency = 1".to_owned());
+        }
+        let workers = invocation
+            .scenarios
+            .iter()
+            .enumerate()
+            .map(|(idx, scenario)| {
+                worker(
+                    idx + 1,
+                    &self.scratch_root,
+                    format!("printf 'scenario={scenario}'"),
+                    (invocation.schedule_mode == SandboxScheduleMode::SerializedPinned).then_some(0),
+                )
+            })
+            .collect();
+        Ok(SandboxFanoutDispatch {
+            plan_id: SandboxFanoutPlanId::new(invocation.plan_id.clone())
+                .map_err(|e| e.to_string())?,
+            closure_digest: SandboxClosureDigest::new("sha256:dispatcher-nono-closure").unwrap(),
+            kv_prefix_digest: invocation.kv_prefix_digest.clone(),
+            acl_epoch: 7,
+            schedule_mode: invocation.schedule_mode,
+            max_concurrency: invocation.max_concurrency,
+            base_prefix_tokens: 40_000,
+            workers,
+        })
+    }
+}
+
+#[tokio::test]
+async fn model_tool_offer_dispatches_sandbox_fanout_into_context_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch_root = tmp.path().to_string_lossy().into_owned();
+    let kv_prefix = "sha256:dispatcher-shared-context-prefix";
+    let (actor_registry, task_id) = seed_actor_with_context("task-dispatcher-1", 10, kv_prefix);
+    let actor_registry = Arc::new(actor_registry);
+    let estop = Arc::new(AtomicBool::new(false));
+    let admitter: Arc<dyn SandboxFanoutAdmitter> = Arc::new(TestSchemeAdmitter { scratch_root });
+
+    let mut cap_registry = ToolCapabilityRegistry::new();
+    cap_registry
+        .register_binder(Arc::new(SandboxFanoutCapabilityBinder::new(
+            Arc::clone(&actor_registry),
+            task_id.clone(),
+            Arc::clone(&admitter),
+            Arc::clone(&estop),
+        )))
+        .expect("register sandbox-fanout binder");
+
+    let decl = sandbox_fanout_tool_declaration();
+    let catalog = cap_registry
+        .bind_declarations(vec![decl.clone()])
+        .expect("bind sandbox_fanout declaration");
+    let offer = catalog.offer();
+    assert!(offer.verify_pinned_schema(&decl.definition()).is_ok());
+
+    let (owner, _rx) = TokioAgentRuntime::new(16);
+    let handler = cap_registry
+        .bind_declaration(&decl)
+        .expect("registered handler");
+
+    // 1. Live tool call without explicit kv_prefix_digest binds automatically from Context Engine.
+    let call = ModelToolCall {
+        id: ModelToolCallId::new("call-fanout-1").unwrap(),
+        name: ModelToolName::new("sandbox_fanout").unwrap(),
+        arguments: serde_json::json!({
+            "plan_id": "dispatcher-smoke-3way",
+            "schedule_mode": "parallel-matrix",
+            "max_concurrency": 3,
+            "readonly_inputs": ["scheme/agent-tooling"],
+            "scenarios": ["smoke-a", "smoke-b", "smoke-c"]
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    assert_eq!(offer.admit_calls(std::slice::from_ref(&call)), Ok(()));
+    let outcome = handler.run_tool(call, owner.context()).await;
+    match outcome {
+        ModelToolOutcome::Completed(summary) => {
+            assert!(summary.contains("plan=dispatcher-smoke-3way"), "{summary}");
+            assert!(summary.contains("cut=11"), "{summary}");
+            assert!(summary.contains("workers=3 passed=3 failed=0"), "{summary}");
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+    assert_eq!(
+        actor_registry
+            .governed_context(&task_id)
+            .unwrap()
+            .capsule()
+            .context_cut,
+        11
+    );
+
+    // 2. Policy refusal (serialized-pinned with max_concurrency=4) returns Failed & leaves cut=11.
+    let bad_call = ModelToolCall {
+        id: ModelToolCallId::new("call-fanout-bad").unwrap(),
+        name: ModelToolName::new("sandbox_fanout").unwrap(),
+        arguments: serde_json::json!({
+            "plan_id": "dispatcher-bad-serial",
+            "schedule_mode": "serialized-pinned",
+            "max_concurrency": 4,
+            "readonly_inputs": ["scheme/agent-tooling"],
+            "scenarios": ["bench-a"]
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    assert_eq!(offer.admit_calls(std::slice::from_ref(&bad_call)), Ok(()));
+    let outcome = handler.run_tool(bad_call, owner.context()).await;
+    match outcome {
+        ModelToolOutcome::Failed(msg) => {
+            assert!(
+                msg.contains("serialized-pinned requires max_concurrency = 1"),
+                "{msg}"
+            );
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(
+        actor_registry
+            .governed_context(&task_id)
+            .unwrap()
+            .capsule()
+            .context_cut,
+        11
+    );
+
+    // 3. E-Stop active returns Failed & leaves cut=11 untouched.
+    estop.store(true, std::sync::atomic::Ordering::Release);
+    let estop_call = ModelToolCall {
+        id: ModelToolCallId::new("call-fanout-estop").unwrap(),
+        name: ModelToolName::new("sandbox_fanout").unwrap(),
+        arguments: serde_json::json!({
+            "plan_id": "dispatcher-estop",
+            "schedule_mode": "parallel-matrix",
+            "max_concurrency": 1,
+            "readonly_inputs": ["scheme/agent-tooling"],
+            "scenarios": ["smoke-a"]
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    let outcome = handler.run_tool(estop_call, owner.context()).await;
+    match outcome {
+        ModelToolOutcome::Failed(msg) => assert!(msg.contains("E-Stop"), "{msg}"),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(
+        actor_registry
+            .governed_context(&task_id)
+            .unwrap()
+            .capsule()
+            .context_cut,
+        11
+    );
 }

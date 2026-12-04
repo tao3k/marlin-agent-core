@@ -4,7 +4,12 @@
 
 //! One native Scheme value projection for any declared tool capability.
 
-use std::{collections::HashSet, fmt::Display, path::PathBuf, sync::Arc, sync::RwLock};
+use std::{
+    collections::HashSet,
+    fmt::Display,
+    path::PathBuf,
+    sync::{Arc, RwLock, atomic::AtomicBool},
+};
 
 use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierBuffer, IdentifierKind, ObjectKind,
@@ -13,7 +18,8 @@ use gerbil_scheme::{
 use marlin_agent_protocol::ModelToolName;
 use marlin_agent_runtime::{
     CapabilityToolDeclarationRequest, ModelToolCatalog, ModelToolCatalogError,
-    ModelToolDeclaration, ToolCapabilityId, ToolCapabilityRegistry, ToolParameterName,
+    ModelToolDeclaration, SandboxFanoutAdmitter, SandboxFanoutCapabilityBinder, TaskActorId,
+    TaskActorRuntimeRegistry, ToolCapabilityId, ToolCapabilityRegistry, ToolParameterName,
     ToolParameterSpec, ToolParameterSpecRequest, ToolParameterType,
 };
 #[cfg(feature = "grpc")]
@@ -292,6 +298,27 @@ pub fn register_aitia_review_capability_with_index(
             crate::AitiaReviewCapabilityBinder::new(client, default_repo, external_vault_dir)
                 .with_workspace_index(workspace_index),
         ))
+        .map(|_| ())
+}
+
+/// Register the NONO sandbox SubAgent fan-out capability (`"sandbox-fanout"`)
+/// on an extensible Rust-owned [`ToolCapabilityRegistry`], wiring live
+/// [`ModelToolOffer`] dispatch into Marlin's [`TaskActorRuntimeRegistry`]
+/// Context Engine.
+pub fn register_sandbox_fanout_capability(
+    registry: &mut ToolCapabilityRegistry,
+    actor_registry: Arc<TaskActorRuntimeRegistry>,
+    task_id: TaskActorId,
+    admitter: Arc<dyn SandboxFanoutAdmitter>,
+    estop: Arc<AtomicBool>,
+) -> Result<(), ModelToolCatalogError> {
+    registry
+        .register_binder(Arc::new(SandboxFanoutCapabilityBinder::new(
+            actor_registry,
+            task_id,
+            admitter,
+            estop,
+        )))
         .map(|_| ())
 }
 

@@ -38,7 +38,7 @@ pub use projection::{
 pub use projection::{
     SharedWorkspaceSearchIndex, ToolingProjectionError, catalog_from_declarations_with_registry,
     decode_tooling, project_linked, register_aitia_review_capability,
-    register_aitia_review_capability_with_index,
+    register_aitia_review_capability_with_index, register_sandbox_fanout_capability,
 };
 pub use sandbox_fanout_projection::{
     decode_sandbox_fanout_dispatch, project_sandbox_fanout_linked,

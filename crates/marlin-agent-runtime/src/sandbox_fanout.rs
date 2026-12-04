@@ -21,15 +21,19 @@ use std::time::{Duration, Instant};
 
 use marlin_agent_graph::{AdmittedGovernedContext, DisclosureDepth, TaskActorId};
 use marlin_agent_protocol::{
-    LinearTokenSavingsReceipt, SandboxFanoutDispatch, SandboxScheduleMode, SandboxWorkerEffectSpec,
-    SubAgentWorkerId, SubAgentWorkerReceipt,
+    LinearTokenSavingsReceipt, ModelToolCall, SandboxFanoutDispatch, SandboxScheduleMode,
+    SandboxWorkerEffectSpec, SubAgentWorkerId, SubAgentWorkerReceipt,
 };
 use thiserror::Error;
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::{TaskActorRuntimeError, TaskActorRuntimeRegistry};
+use crate::{
+    ModelToolCatalogError, ModelToolDeclaration, ModelToolHandler, ModelToolOutcome,
+    RuntimeContext, RuntimeFuture, TaskActorRuntimeError, TaskActorRuntimeRegistry,
+    ToolCapabilityBinder, ToolCapabilityId, ToolRuntime,
+};
 
 /// Native runtime error for [`execute_sandbox_fanout_for_actor`].
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
@@ -292,5 +296,249 @@ fn update_peak(peak: &AtomicUsize, observed: usize) {
             Ok(_) => break,
             Err(actual) => cur = actual,
         }
+    }
+}
+
+/// Typed invocation arguments extracted from a validated `sandbox_fanout`
+/// [`ModelToolCall`] and bound to the actor's live `kv_prefix_digest`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SandboxFanoutToolInvocation {
+    pub plan_id: String,
+    pub schedule_mode: SandboxScheduleMode,
+    pub max_concurrency: usize,
+    pub readonly_inputs: Vec<String>,
+    pub scenarios: Vec<String>,
+    pub kv_prefix_digest: String,
+}
+
+/// Authority boundary that lowers a validated [`SandboxFanoutToolInvocation`]
+/// through Gerbil Scheme (`marlin_sandbox_fanout_project`) into a Rust
+/// [`SandboxFanoutDispatch`]. Policy checks stay in Scheme; Rust never
+/// duplicates closure or Lethal Trifecta policy logic.
+pub trait SandboxFanoutAdmitter: Send + Sync {
+    fn admit(
+        &self,
+        invocation: &SandboxFanoutToolInvocation,
+    ) -> Result<SandboxFanoutDispatch, String>;
+}
+
+/// Live [`ToolRuntime`] handler for the Scheme-declared `sandbox_fanout` tool.
+/// Bridges [`ModelToolOffer`] dispatch directly into
+/// [`execute_sandbox_fanout_for_actor`] and Marlin's [`TaskActorRuntimeRegistry`]
+/// Context Engine.
+pub struct SandboxFanoutToolHandler {
+    declaration: ModelToolDeclaration,
+    actor_registry: Arc<TaskActorRuntimeRegistry>,
+    task_id: TaskActorId,
+    admitter: Arc<dyn SandboxFanoutAdmitter>,
+    estop: Arc<AtomicBool>,
+}
+
+impl SandboxFanoutToolHandler {
+    /// Construct a handler bound to `task_id`'s Context Engine actor and `admitter`.
+    #[must_use]
+    pub fn new(
+        declaration: ModelToolDeclaration,
+        actor_registry: Arc<TaskActorRuntimeRegistry>,
+        task_id: TaskActorId,
+        admitter: Arc<dyn SandboxFanoutAdmitter>,
+        estop: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            declaration,
+            actor_registry,
+            task_id,
+            admitter,
+            estop,
+        }
+    }
+}
+
+impl ToolRuntime for SandboxFanoutToolHandler {
+    type Invocation = ModelToolCall;
+    type Output = ModelToolOutcome;
+
+    fn run_tool(
+        &self,
+        call: ModelToolCall,
+        _context: RuntimeContext,
+    ) -> RuntimeFuture<Self::Output> {
+        let declaration = self.declaration.clone();
+        let actor_registry = Arc::clone(&self.actor_registry);
+        let task_id = self.task_id.clone();
+        let admitter = Arc::clone(&self.admitter);
+        let estop = Arc::clone(&self.estop);
+        Box::pin(async move {
+            let args = match declaration.admit_arguments(&call) {
+                Ok(args) => args,
+                Err(_) => {
+                    return ModelToolOutcome::Failed("invalid sandbox_fanout tool arguments".into());
+                }
+            };
+            let plan_id = match args.require_str("plan_id") {
+                Ok(v) if !v.trim().is_empty() => v.to_owned(),
+                _ => return ModelToolOutcome::Failed("missing required plan_id".into()),
+            };
+            let schedule_mode = match args.require_str("schedule_mode") {
+                Ok("parallel-matrix") => SandboxScheduleMode::ParallelMatrix,
+                Ok("serialized-pinned") => SandboxScheduleMode::SerializedPinned,
+                _ => return ModelToolOutcome::Failed("invalid schedule_mode".into()),
+            };
+            let max_concurrency = match args.require_i64("max_concurrency") {
+                Ok(v) if v >= 1 => usize::try_from(v).unwrap_or(1),
+                _ => return ModelToolOutcome::Failed("max_concurrency must be >= 1".into()),
+            };
+            let readonly_inputs: Vec<String> = match args.get_string_array("readonly_inputs") {
+                Some(items) if !items.is_empty() => {
+                    items.into_iter().map(str::to_owned).collect()
+                }
+                _ => {
+                    return ModelToolOutcome::Failed(
+                        "readonly_inputs must be a non-empty string array".into(),
+                    );
+                }
+            };
+            let scenarios: Vec<String> = match args.get_string_array("scenarios") {
+                Some(items) if !items.is_empty() => {
+                    items.into_iter().map(str::to_owned).collect()
+                }
+                _ => {
+                    return ModelToolOutcome::Failed(
+                        "scenarios must be a non-empty string array".into(),
+                    );
+                }
+            };
+            let kv_prefix_digest = match args.get_str("kv_prefix_digest") {
+                Some(v) if !v.trim().is_empty() => v.to_owned(),
+                _ => match actor_registry.governed_context(&task_id) {
+                    Some(ctx) => ctx.capsule().kv_prefix_digest.as_str().to_owned(),
+                    None => {
+                        return ModelToolOutcome::Failed(format!(
+                            "actor {task_id} has no bound GovernedContextCapsule in Context Engine"
+                        ));
+                    }
+                },
+            };
+
+            let invocation = SandboxFanoutToolInvocation {
+                plan_id,
+                schedule_mode,
+                max_concurrency,
+                readonly_inputs,
+                scenarios,
+                kv_prefix_digest,
+            };
+
+            let dispatch = match admitter.admit(&invocation) {
+                Ok(dispatch) => dispatch,
+                Err(reason) => {
+                    return ModelToolOutcome::Failed(format!("sandbox_fanout denied: {reason}"));
+                }
+            };
+
+            match execute_sandbox_fanout_for_actor(&actor_registry, &task_id, &dispatch, estop)
+                .await
+            {
+                Ok(result) => {
+                    let passed = result.receipts.iter().filter(|r| r.passed).count();
+                    let failed = result.receipts.len().saturating_sub(passed);
+                    let capsule = result.updated_context.capsule();
+                    let mut rendered = format!(
+                        "sandbox_fanout completed: plan={} cut={} depth={:?} workers={} passed={} failed={} peak_active={} saved_tokens={} ({:.2}%)",
+                        dispatch.plan_id,
+                        capsule.context_cut,
+                        capsule.disclosure_depth,
+                        result.receipts.len(),
+                        passed,
+                        failed,
+                        result.peak_active_workers,
+                        result.token_savings.tokens_saved,
+                        (result.token_savings.savings_basis_points as f64) / 100.0,
+                    );
+                    for receipt in &result.receipts {
+                        let status = if receipt.passed { "ok" } else { "fail" };
+                        let line = format!(
+                            "\n- {} [{}] status={} exit={:?} ms={}",
+                            receipt.worker_id,
+                            receipt.scenario_id,
+                            status,
+                            receipt.exit_code,
+                            receipt.duration_ms
+                        );
+                        if rendered.len() + line.len() <= declaration.output_limit() {
+                            rendered.push_str(&line);
+                        } else {
+                            break;
+                        }
+                    }
+                    ModelToolOutcome::Completed(rendered)
+                }
+                Err(err) => ModelToolOutcome::Failed(err.to_string()),
+            }
+        })
+    }
+}
+
+/// Built-in [`ToolCapabilityBinder`] for the Scheme-declared `"sandbox-fanout"` capability.
+pub struct SandboxFanoutCapabilityBinder {
+    capability_id: ToolCapabilityId,
+    actor_registry: Arc<TaskActorRuntimeRegistry>,
+    task_id: TaskActorId,
+    admitter: Arc<dyn SandboxFanoutAdmitter>,
+    estop: Arc<AtomicBool>,
+}
+
+impl SandboxFanoutCapabilityBinder {
+    /// Construct a binder connecting `"sandbox-fanout"` tool declarations to
+    /// `actor_registry` and `admitter`.
+    #[must_use]
+    pub fn new(
+        actor_registry: Arc<TaskActorRuntimeRegistry>,
+        task_id: TaskActorId,
+        admitter: Arc<dyn SandboxFanoutAdmitter>,
+        estop: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            capability_id: ToolCapabilityId::sandbox_fanout(),
+            actor_registry,
+            task_id,
+            admitter,
+            estop,
+        }
+    }
+}
+
+impl ToolCapabilityBinder for SandboxFanoutCapabilityBinder {
+    fn capability_id(&self) -> &ToolCapabilityId {
+        &self.capability_id
+    }
+
+    fn bind(
+        &self,
+        declaration: &ModelToolDeclaration,
+    ) -> Result<Arc<ModelToolHandler>, ModelToolCatalogError> {
+        const REQUIRED_PARAMS: &[&str] = &[
+            "plan_id",
+            "schedule_mode",
+            "max_concurrency",
+            "readonly_inputs",
+            "scenarios",
+        ];
+        let has_required = REQUIRED_PARAMS.iter().all(|expected| {
+            declaration
+                .parameters()
+                .iter()
+                .any(|param| param.name().as_str() == *expected)
+        });
+        if !has_required {
+            return Err(ModelToolCatalogError::InvalidCallSet);
+        }
+        Ok(Arc::new(SandboxFanoutToolHandler::new(
+            declaration.clone(),
+            Arc::clone(&self.actor_registry),
+            self.task_id.clone(),
+            Arc::clone(&self.admitter),
+            Arc::clone(&self.estop),
+        )))
     }
 }

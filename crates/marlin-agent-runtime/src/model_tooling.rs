@@ -70,6 +70,12 @@ impl ToolCapabilityId {
         Self("search".to_owned())
     }
 
+    /// Canonical identifier for the built-in NONO sandbox fan-out capability (`"sandbox-fanout"`).
+    #[must_use]
+    pub fn sandbox_fanout() -> Self {
+        Self("sandbox-fanout".to_owned())
+    }
+
     /// Convert a built-in [`ModelToolCapability`] into its canonical [`ToolCapabilityId`].
     #[must_use]
     pub fn from_builtin(capability: ModelToolCapability) -> Self {
@@ -485,7 +491,7 @@ impl ModelToolDeclaration {
         if request.description.trim().is_empty()
             || request.description.len() > 4096
             || request.parameters.len() > MAX_TOOL_PARAMETERS
-            || !(1..=120).contains(&request.timeout_seconds)
+            || !(1..=600).contains(&request.timeout_seconds)
             || !(1..=1024 * 1024).contains(&request.output_limit)
         {
             return Err("invalid tool declaration");

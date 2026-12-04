@@ -93,7 +93,9 @@ pub use resilience::{
     RuntimeEdgeService,
 };
 pub use sandbox_fanout::{
-    SandboxFanoutExecutionResult, SandboxFanoutRuntimeError, execute_sandbox_fanout_for_actor,
+    SandboxFanoutAdmitter, SandboxFanoutCapabilityBinder, SandboxFanoutExecutionResult,
+    SandboxFanoutRuntimeError, SandboxFanoutToolHandler, SandboxFanoutToolInvocation,
+    execute_sandbox_fanout_for_actor,
 };
 pub use task_actor::{
     TaskActorRuntimeError, TaskActorRuntimeRecord, TaskActorRuntimeRegistry,
