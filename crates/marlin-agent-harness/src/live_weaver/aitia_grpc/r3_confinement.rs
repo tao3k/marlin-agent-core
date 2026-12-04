@@ -226,7 +226,7 @@ fn check_spec_arrays(args: &Value, reasons: &mut Vec<String>) -> bool {
 
 fn check_single_spec(spec: &Value, reasons: &mut Vec<String>) -> bool {
     let mut valid = true;
-    for path_key in ["traceProbePath", "reproTestPath", "patchPath"] {
+    for path_key in ["traceProbePath", "reproTestPath", "patchPath", "functionalTestPath"] {
         if let Some(path) = spec.get(path_key).and_then(Value::as_str)
             && !is_safe_r3_rel_path(path)
         {
@@ -234,6 +234,18 @@ fn check_single_spec(spec: &Value, reasons: &mut Vec<String>) -> bool {
                 "R3 path traversal/absolute `{path_key}`=`{path}` rejected"
             ));
             valid = false;
+        }
+    }
+    if let Some(repls) = spec.get("patchReplacements").and_then(Value::as_array) {
+        for item in repls {
+            if let Some(path) = item.get("path").and_then(Value::as_str)
+                && !is_safe_r3_rel_path(path)
+            {
+                reasons.push(format!(
+                    "R3 path traversal/absolute `patchReplacements.path`=`{path}` rejected"
+                ));
+                valid = false;
+            }
         }
     }
     for cmd_key in ["traceCommand", "reproCommand", "functionalCommand"] {

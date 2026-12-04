@@ -104,7 +104,7 @@ impl<G: ModelStreamingGateway> GraphNodeExecutor for WeaverModelGraphNodeExecuto
             .await;
             let turn_ms = u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-            let (text, thinking, choice_opt, tool_requested) = match stream_res {
+            let (mut text, mut thinking, mut choice_opt, mut tool_requested) = match stream_res {
                 Ok(v) => v,
                 Err(err) => {
                     let mut st = state.lock().await;
@@ -116,6 +116,36 @@ impl<G: ModelStreamingGateway> GraphNodeExecutor for WeaverModelGraphNodeExecuto
                     );
                 }
             };
+            // Recover once when a reasoning model exhausts max_tokens during thinking
+            // before emitting its tool call or text answer.
+            if !is_final_safety_cap
+                && !tool_requested
+                && let Some(ref c) = choice_opt
+                && c.finish_reason.as_deref() == Some("max_tokens")
+                && c.message.tool_calls.is_empty()
+                && text.trim().is_empty()
+                && c.message.content.trim().is_empty()
+            {
+                eprintln!(
+                    "[graph-loop] round={round} exhausted max_tokens during thinking (thinking_bytes={}); retrying once with concise-reasoning nudge",
+                    thinking.len()
+                );
+                let mut retry_msgs = { state.lock().await.messages.clone() };
+                retry_msgs.push(user_gateway_message(
+                    "Your previous thinking hit max_tokens before emitting a tool call. Keep your reasoning brief (<= 300 words) and immediately emit your next tool call now.",
+                ));
+                let retry_req = ModelGatewayRequest::new(endpoint.clone(), retry_msgs)
+                    .with_options(tool_options.clone());
+                if let Ok((r_text, r_thinking, r_choice, r_tool_req)) =
+                    collect_streaming_turn_with_retry(gateway.as_ref(), retry_req, round).await
+                    && r_choice.is_some()
+                {
+                    text = r_text;
+                    thinking = r_thinking;
+                    choice_opt = r_choice;
+                    tool_requested = r_tool_req;
+                }
+            }
             let Some(choice) = choice_opt else {
                 let mut st = state.lock().await;
                 st.aborted_reason = Some(format!(
@@ -246,8 +276,12 @@ async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
     round: usize,
 ) -> Result<(String, String, Option<ModelGatewayCompletionChoice>, bool), String> {
     const STREAM_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-    const MAX_ATTEMPTS: usize = 5;
-    for attempt in 1..=MAX_ATTEMPTS {
+    let max_attempts: usize = std::env::var("MARLIN_LIVE_EVAL_STREAM_MAX_ATTEMPTS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|n| n.clamp(1, 15))
+        .unwrap_or(5);
+    for attempt in 1..=max_attempts {
         let attempt_started = Instant::now();
         match tokio::time::timeout(
             STREAM_TURN_TIMEOUT,
@@ -256,26 +290,26 @@ async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
         .await
         {
             Ok(Ok(result)) => return Ok(result),
-            Ok(Err(err)) if attempt < MAX_ATTEMPTS => {
+            Ok(Err(err)) if attempt < max_attempts => {
                 let elapsed_ms =
                     u64::try_from(attempt_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let backoff = std::time::Duration::from_secs((attempt * 2).min(8) as u64);
+                let backoff = std::time::Duration::from_secs((attempt * 2).min(5) as u64);
                 let msg_summary: Vec<String> = request
                     .messages()
                     .iter()
                     .map(|m| format!("{:?}:{}B(tc={})", m.role, m.content.len(), m.tool_calls.len()))
                     .collect();
                 eprintln!(
-                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream error after {elapsed_ms}ms ({err}) msgs={msg_summary:?}; retrying after {}s",
+                    "[graph-loop] round={round} attempt={attempt}/{max_attempts} stream error after {elapsed_ms}ms ({err}) msgs={msg_summary:?}; retrying after {}s",
                     backoff.as_secs()
                 );
                 tokio::time::sleep(backoff).await;
             }
             Ok(Err(err)) => return Err(err.to_string()),
-            Err(_) if attempt < MAX_ATTEMPTS => {
-                let backoff = std::time::Duration::from_secs((attempt * 2).min(8) as u64);
+            Err(_) if attempt < max_attempts => {
+                let backoff = std::time::Duration::from_secs((attempt * 2).min(5) as u64);
                 eprintln!(
-                    "[graph-loop] round={round} attempt={attempt}/{MAX_ATTEMPTS} stream timed out after {}s; retrying after {}s",
+                    "[graph-loop] round={round} attempt={attempt}/{max_attempts} stream timed out after {}s; retrying after {}s",
                     STREAM_TURN_TIMEOUT.as_secs(),
                     backoff.as_secs()
                 );
@@ -283,7 +317,7 @@ async fn collect_streaming_turn_with_retry<G: ModelStreamingGateway>(
             }
             Err(_) => {
                 return Err(format!(
-                    "streaming turn timed out after {}s across {MAX_ATTEMPTS} attempts",
+                    "streaming turn timed out after {}s across {max_attempts} attempts",
                     STREAM_TURN_TIMEOUT.as_secs()
                 ));
             }

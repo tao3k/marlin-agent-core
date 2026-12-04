@@ -29,10 +29,27 @@
         FrontierDedupPolicy.
         DefaultFrontierDedupPolicy
         IncrementalAuditFrontierPolicy
+        default-case-cache-dir
+        case-dossier-dir
         extend-frontier-policy
         frontier-policy->hash
         frontier-policy->json
         reconcile-evidence-chain-frontier)
+
+;; External audit case / dossier cache root (never store generated DET-*.org inside DE library).
+;; Resolution order: $AITIA_CASE_CACHE_DIR -> $XDG_CACHE_HOME/aitia/cases -> $HOME/.cache/aitia/cases.
+(def (default-case-cache-dir)
+  (let ((explicit (getenv "AITIA_CASE_CACHE_DIR" #f)))
+    (if (and (string? explicit) (> (string-length explicit) 0))
+      explicit
+      (let ((xdg (getenv "XDG_CACHE_HOME" #f)))
+        (if (and (string? xdg) (> (string-length xdg) 0))
+          (string-append xdg "/aitia/cases")
+          (let ((home (getenv "HOME" "/tmp")))
+            (string-append home "/.cache/aitia/cases")))))))
+
+(def (case-dossier-dir case-id)
+  (string-append (default-case-cache-dir) "/" case-id "/dossiers"))
 
 (define-type (FrontierDedupPolicyContract @ Type.)
   .element?:

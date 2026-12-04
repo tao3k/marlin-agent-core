@@ -324,6 +324,27 @@ impl ManagedAitiaSidecarServer {
                 "refused non-loopback aitia listenAddr `{addr}` in tooling client"
             ));
         }
+        // Keep draining stdout/stderr for the lifetime of the child so the read end
+        // never closes (preventing SIGPIPE in Gambit/Rust) and the pipe never blocks.
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                line.clear();
+            }
+        });
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut err_reader = BufReader::new(stderr);
+                let mut line = String::new();
+                while err_reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        eprintln!("[aitia-sidecar-stderr] {trimmed}");
+                    }
+                    line.clear();
+                }
+            });
+        }
         Ok(Self {
             child,
             client: AitiaSidecarGrpcClient::new(addr, Some(bearer_token.to_owned())),
