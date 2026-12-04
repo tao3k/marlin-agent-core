@@ -7,6 +7,12 @@
 (import (only-in :tao3k/yuanxu/lang yuanxu!))
 
 (yuanxu!
+  ;; Enforce ./t/yanxu/Marlin/<module>/ ownership and disallow undeclared
+  ;; subdirectories at build and qualification time. Keep legacy flat
+  ;; ./t/*-test.ss temporarily admitted while remaining module suites migrate
+  ;; into ./t/yanxu/Marlin/<module>/.
+  :test-independent-dirs ("fixtures")
+  allow-root-independent-tests?: #t
   :load-modules "."
   mode: explicit
   mount: Marlin
