@@ -9,5 +9,5 @@
 
 (def ToolingScope
   (.new/checked ToolingScopeContract
-    identity: 'marlin/tooling
+    identity: 'marlin/agent-tooling
     project: (lambda () (project-tooling ToolingCatalogValue))))

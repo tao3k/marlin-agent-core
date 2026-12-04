@@ -26,13 +26,43 @@
         (only-in :orgize/languages/org/modules/org-contract/directory-runtime org-directory-validate)
         (rename-in (only-in :tao3k/agentic-ai-lab/modules/gitops/interface GitOps)
                    (GitOps LabGitOps))
+        (rename-in (only-in :tao3k/agentic-ai-lab/modules/sandbox/interface Sandbox)
+                   (Sandbox LabSandboxModule))
+        (only-in :tao3k/agentic-ai-lab/modules/sandbox/features/nono/feature
+                 SandboxNonoExports)
+        (only-in :tao3k/agentic-ai-lab/modules/sandbox/features/nono/profile-interface
+                 nono-sandbox-profile)
+        (only-in :tao3k/agentic-ai-lab/modules/sandbox/features/fanout/types
+                 SandboxClosureContract FanoutScenarioContract
+                 SharedContextBindingContract BarrierWritebackContract
+                 FanoutPlanContract)
+        (only-in :tao3k/agentic-ai-lab/modules/sandbox/features/fanout/objects
+                 SandboxFanoutExports
+                 SandboxClosure. FanoutScenario. SharedContextBinding.
+                 BarrierWritebackContract. FanoutPlan.)
+        (only-in :tao3k/agentic-ai-lab/modules/sandbox/features/fanout/funs
+                 sandbox-closure-freeze sandbox-closure-derive
+                 sandbox-derive-attenuated-profile sandbox-fanout-validate
+                 sandbox-fanout-admit sandbox-fanout-receipt-admitted?
+                 sandbox-fanout-estimate-token-savings)
         (only-in :tao3k/agentic-ai-lab/modules/module-authoring/interface
                  yuanxu-module-interface agentic-ai-lab-modules
                  agentic-ai-lab-module-closure agentic-ai-lab-module-names
                  agentic-ai-lab-module-option-schemas
                  agentic-ai-lab-module-validation-receipts))
 (export LabContext LabFunflow LabDurableWork LabContextDurable
-        LabTemporal LabGitOps LabDurableJournal LabOrgDirectory
+        LabTemporal LabGitOps LabSandbox LabSandboxNono LabSandboxFanout
+        LabDurableJournal LabOrgDirectory
+        nono-sandbox-profile
+        SandboxClosure. FanoutScenario. SharedContextBinding.
+        BarrierWritebackContract. FanoutPlan.
+        SandboxClosureContract FanoutScenarioContract
+        SharedContextBindingContract BarrierWritebackContract
+        FanoutPlanContract
+        sandbox-closure-freeze sandbox-closure-derive
+        sandbox-derive-attenuated-profile sandbox-fanout-validate
+        sandbox-fanout-admit sandbox-fanout-receipt-admitted?
+        sandbox-fanout-estimate-token-savings
         FunflowNode. EffectClass. PureCAS. VerifiedEpistemic. FencedEffect.
         WorkspaceTopology.
         DurableWorkPolicy. RepoNode. WorktreeNode. TaskNode. SubTaskNode.
@@ -51,6 +81,9 @@
 (def LabDurableWork DurableWorkExports)
 (def LabContextDurable ContextDurableExports)
 (def LabTemporal (.get TemporalCausality core exports))
+(def LabSandbox (.get LabSandboxModule core exports))
+(def LabSandboxNono SandboxNonoExports)
+(def LabSandboxFanout SandboxFanoutExports)
 
 (def LabDurableJournal
   (.o open: journal-open

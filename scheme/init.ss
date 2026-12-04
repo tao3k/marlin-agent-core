@@ -25,7 +25,7 @@
   (ui)
   (ui-tui)
   (ui-mygo)
-  (tooling)
+  (agent-tooling +sandbox)
   (agent-testing)
   (agent-hooks)
   (scheme-package-hooks)

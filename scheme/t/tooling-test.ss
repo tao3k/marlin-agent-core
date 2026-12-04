@@ -1,24 +1,34 @@
 ;;; SPDX-FileCopyrightText: 2026 tao3k team and Contributors
 ;;; SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-(import (only-in :clan/poo/object .get)
+(import (only-in :clan/poo/object .cc .def .get .ref .slot?)
+        (only-in :clan/poo/mop .new/checked)
         (only-in :clan/poo/type element?)
         (only-in :std/string/misc string-contains)
         (only-in :marlin-agent-core/init marlin-agent-core.init.exports)
-        (only-in :marlin-agent-core/tooling/types
+        (only-in :marlin-agent-core/interface
+                 FanoutScenarioContract SharedContextBinding. BarrierWritebackContract.)
+        (only-in :marlin-agent-core/agent-tooling/types
                  ToolCapabilityIdType
                  NativeToolDeclarations)
-        (only-in :marlin-agent-core/tooling/objects
+        (only-in :marlin-agent-core/agent-tooling/objects
                  AitiaReviewToolDeclaration
                  ToolingCatalogValue
                  ToolingCatalogWithAitiaReviewValue)
-        (only-in :marlin-agent-core/tooling/funcs
+        (only-in :marlin-agent-core/agent-tooling/funcs
                  deftool
                  extend-tooling-catalog
                  project-tool
-                 project-tooling))
+                 project-tooling)
+        (only-in :marlin-agent-core/agent-tooling/features/sandbox/types
+                 NativeSandboxFanoutEnvelopeProjection)
+        (only-in :marlin-agent-core/agent-tooling/features/sandbox/objects
+                 SmokeMatrixNonoProfile.
+                 BenchmarkSweepNonoProfile.
+                 SandboxFanoutToolDeclaration
+                 ToolingCatalogWithSandboxFanoutValue))
 
-(def tooling (.get marlin-agent-core.init.exports Marlin tooling))
+(def tooling (.get marlin-agent-core.init.exports Marlin agent-tooling))
 (def declarations ((.get tooling project)))
 (def bash-decl (vector-ref declarations 0))
 (def bash-desc (vector-ref bash-decl 1))
@@ -28,7 +38,7 @@
 (def search-desc (vector-ref search-decl 1))
 (def search-params (vector-ref search-decl 4))
 (def search-p0 (vector-ref search-params 0))
-(unless (and (eq? (.get tooling identity) 'marlin/tooling)
+(unless (and (eq? (.get tooling identity) 'marlin/agent-tooling)
              (= (vector-length declarations) 2)
              (eq? (vector-ref bash-decl 0) 'bash)
              (string? bash-desc)
@@ -162,4 +172,89 @@
              (= (vector-ref aitia-decl 5) 60)
              (= (vector-ref aitia-decl 6) 131072))
   (error "AitiaReviewToolDeclaration projection failed v0.19 contract" aitia-decl))
+
+;; P4: `(agent-tooling +sandbox)` inherits Lab `(sandbox +nono +fanout)` and
+;; projects rooted C-ABI vectors with zero JSON serialization in Scheme.
+(unless (and (.slot? tooling 'sandbox)
+             (eq? (.get (.get tooling sandbox) feature) 'sandbox))
+  (error "(agent-tooling +sandbox) feature not attached to Marlin agent-tooling"))
+
+(def sandbox-feature (.get tooling sandbox))
+(def sandbox-catalog-proj (project-tooling ToolingCatalogWithSandboxFanoutValue))
+(def sandbox-tool-decl (vector-ref sandbox-catalog-proj 2))
+(unless (and (element? NativeToolDeclarations sandbox-catalog-proj)
+             (= (vector-length sandbox-catalog-proj) 3)
+             (eq? (vector-ref sandbox-tool-decl 0) 'sandbox_fanout)
+             (eq? (vector-ref sandbox-tool-decl 2) 'sandbox-fanout))
+  (error "SandboxFanoutToolDeclaration projection failed" sandbox-tool-decl))
+
+(def (make-test-worker id wid scratch . maybe-core)
+  (.new/checked FanoutScenarioContract
+    (scenario-id := id)
+    (worker-id := wid)
+    (command := "cargo")
+    (args := (list "test" "--test" id))
+    (scratch-dir := scratch)
+    (requested-scope-level := 'scratch-only)
+    (requested-network-mode := 'blocked)
+    (requested-cpu-budget := 1)
+    (requested-memory-mb := 1024)
+    (requested-timeout-ms := 60000)
+    (requested-capabilities := '(process-run filesystem-read tmpdir))
+    (cpu-pin-core := (if (null? maybe-core) #f (car maybe-core)))))
+
+(def smoke-closure (.ref SmokeMatrixNonoProfile. 'closure))
+(.def (MarlinSmokeRun. @ SmokeMatrixNonoProfile.)
+  scenarios: (list (make-test-worker "smoke-1" "w1" "/tmp/marlin-nono/w1")
+                   (make-test-worker "smoke-2" "w2" "/tmp/marlin-nono/w2")
+                   (make-test-worker "smoke-3" "w3" "/tmp/marlin-nono/w3")
+                   (make-test-worker "smoke-4" "w4" "/tmp/marlin-nono/w4")
+                   (make-test-worker "smoke-5" "w5" "/tmp/marlin-nono/w5"))
+  shared-context: (.cc SharedContextBinding.
+                       session-id: "marlin-smoke-session"
+                       base-context-cut: 4
+                       kv-prefix-digest: (.ref smoke-closure 'kv-prefix-digest)
+                       acl-epoch: (.ref smoke-closure 'acl-epoch)
+                       disclosure-floor: 'l1-summary
+                       taint-check-required?: #t)
+  barrier-writeback: (.cc BarrierWritebackContract.
+                          expected-worker-ids: '("w1" "w2" "w3" "w4" "w5")
+                          atomic-commit?: #t
+                          next-context-cut: 5
+                          min-disclosure-on-failure: 'l3-defeater))
+
+(def smoke-projected ((.get sandbox-feature admit-and-project) MarlinSmokeRun.))
+(unless (and (element? NativeSandboxFanoutEnvelopeProjection smoke-projected)
+             (eq? (vector-ref smoke-projected 0) 'agentic-ai-lab.agent-sandbox-fanout-admission.v1)
+             (equal? (vector-ref smoke-projected 1) "marlin-smoke-matrix")
+             (eq? (vector-ref smoke-projected 4) 'parallel-matrix)
+             (= (vector-ref smoke-projected 5) 6)
+             (= (vector-ref smoke-projected 9) 5)
+             (= (vector-length (vector-ref smoke-projected 15)) 5))
+  (error "Marlin +sandbox rooted C-ABI fanout projection mismatch" smoke-projected))
+
+(def bench-closure (.ref BenchmarkSweepNonoProfile. 'closure))
+(.def (MarlinBenchRun. @ BenchmarkSweepNonoProfile.)
+  scenarios: (list (make-test-worker "bench-a" "b1" "/tmp/marlin-bench/b1" 0)
+                   (make-test-worker "bench-b" "b2" "/tmp/marlin-bench/b2" 0))
+  shared-context: (.cc SharedContextBinding.
+                       session-id: "marlin-bench-session"
+                       base-context-cut: 1
+                       kv-prefix-digest: (.ref bench-closure 'kv-prefix-digest)
+                       acl-epoch: (.ref bench-closure 'acl-epoch)
+                       disclosure-floor: 'l1-summary
+                       taint-check-required?: #t)
+  barrier-writeback: (.cc BarrierWritebackContract.
+                          expected-worker-ids: '("b1" "b2")
+                          atomic-commit?: #t
+                          next-context-cut: 2
+                          min-disclosure-on-failure: 'l3-defeater))
+
+(def bench-projected ((.get sandbox-feature admit-and-project) MarlinBenchRun.))
+(unless (and (element? NativeSandboxFanoutEnvelopeProjection bench-projected)
+             (eq? (vector-ref bench-projected 4) 'serialized-pinned)
+             (= (vector-ref bench-projected 5) 1)
+             (= (vector-ref (vector-ref (vector-ref bench-projected 15) 0) 11) 0))
+  (error "Marlin +sandbox serialized-pinned benchmark projection mismatch" bench-projected))
+
 (displayln "TOOLING-OK")

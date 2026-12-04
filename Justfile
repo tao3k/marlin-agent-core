@@ -22,7 +22,7 @@ rust-dev-gate:
   cargo test --locked -p marlin-rust-project-harness-policy --test workspace_policy
 
 # Authored Quint models and reproducible trace checks.
-property-model-gate: app-server-model-gate gitops-context-model-gate search-engine-model-gate ui-helm-model-gate graph-engine-model-gate
+property-model-gate: app-server-model-gate gitops-context-model-gate search-engine-model-gate ui-helm-model-gate graph-engine-model-gate sandbox-fanout-model-gate
   quint typecheck dev/quint/host-observer.qnt
   quint run dev/quint/host-observer.qnt --seed=42 --max-samples=100 --max-steps=8 --invariant=safe --verbosity=1
   @output=$(quint run dev/quint/host-observer.qnt --step=badStep --invariant=safe --seed=42 --max-samples=100 --max-steps=8 --verbosity=1 2>&1) && { printf '%s\n' "Unexpected success in host exit negative control"; exit 1; } || { printf '%s\n' "$output"; printf '%s\n' "$output" | grep -q 'Invariant violated'; }
@@ -144,6 +144,17 @@ graph-engine-model-gate:
   quint run dev/quint/graph-engine.qnt --main=graphEngineWorkbenchTabSafety --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1
   quint run dev/quint/graph-engine.qnt --main=graphEngineGovernedContextSafety --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1
   @for control in graphEngineTaskActorSafety:staleReceiptAcceptMutation graphEngineTaskActorSafety:prematureJoinAdvanceMutation graphEngineTaskActorSafety:detachedProjectCommitMutation graphEngineTaskActorSafety:postTerminalMutation graphEngineWorkbenchTabSafety:unpinnedIndexMutation graphEngineWorkbenchTabSafety:peekOverlapMutation graphEngineGovernedContextSafety:defeaterBelowL3Mutation graphEngineGovernedContextSafety:lethalTrifectaBypassMutation graphEngineGovernedContextSafety:settleDuringBlockerDetourMutation; do result=0; output=$(quint run dev/quint/graph-engine.qnt --main="${control%:*}" --step="${control#*:}" --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1 2>&1) || result=$?; printf '%s\n%s\n' "$control" "$output"; if [[ $result -ne 1 ]] || ! printf '%s\n' "$output" | grep -q 'Invariant violated'; then exit 1; fi; done
+
+# MAR-SBF (RFC 40.186): Declarative NONO Sandbox Closure, capability attenuation, dynamic SubAgent fan-out scheduling, and taint-gated atomic Shared Context writeback.
+sandbox-fanout-model-gate:
+  quint typecheck dev/quint/sandbox-subagent-fanout.qnt
+  quint test dev/quint/sandbox-subagent-fanout.qnt --main=sandboxClosureAttenuation
+  quint test dev/quint/sandbox-subagent-fanout.qnt --main=sandboxFanoutScheduling
+  quint test dev/quint/sandbox-subagent-fanout.qnt --main=sandboxBarrierContextWriteback
+  quint run dev/quint/sandbox-subagent-fanout.qnt --main=sandboxClosureAttenuation --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1
+  quint run dev/quint/sandbox-subagent-fanout.qnt --main=sandboxFanoutScheduling --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1
+  quint run dev/quint/sandbox-subagent-fanout.qnt --main=sandboxBarrierContextWriteback --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1
+  @for control in sandboxClosureAttenuation:capabilityEscalationMutation sandboxClosureAttenuation:lethalTrifectaDispatchMutation sandboxClosureAttenuation:staleAclEpochAccessMutation sandboxFanoutScheduling:exceedConcurrencyQuotaMutation sandboxFanoutScheduling:benchmarkConcurrencyInterferenceMutation sandboxFanoutScheduling:staleWorkerReceiptAcceptMutation sandboxFanoutScheduling:retireWithLeakedWorkerMutation sandboxBarrierContextWriteback:midFlightTrunkMutation sandboxBarrierContextWriteback:taintedReceiptCommitMutation sandboxBarrierContextWriteback:doubleBarrierCommitMutation sandboxBarrierContextWriteback:failureDefeaterBelowL3Mutation; do result=0; output=$(quint run dev/quint/sandbox-subagent-fanout.qnt --main="${control%:*}" --step="${control#*:}" --seed=42 --max-samples=1000 --max-steps=16 --invariant=safe --verbosity=1 2>&1) || result=$?; printf '%s\n%s\n' "$control" "$output"; if [[ $result -ne 1 ]] || ! printf '%s\n' "$output" | grep -q 'Invariant violated'; then exit 1; fi; done
 
 # Multi-scale Criterion benchmarks for Marlin converged search engine bridge.
 search-engine-bench:

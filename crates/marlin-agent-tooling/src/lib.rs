@@ -11,6 +11,7 @@ mod brute_search;
 #[cfg(feature = "grpc")]
 pub mod grpc_search;
 mod projection;
+mod sandbox_fanout_projection;
 #[cfg(feature = "grpc")]
 mod search_scheduler;
 
@@ -38,6 +39,9 @@ pub use projection::{
     SharedWorkspaceSearchIndex, ToolingProjectionError, catalog_from_declarations_with_registry,
     decode_tooling, project_linked, register_aitia_review_capability,
     register_aitia_review_capability_with_index,
+};
+pub use sandbox_fanout_projection::{
+    decode_sandbox_fanout_dispatch, project_sandbox_fanout_linked,
 };
 #[cfg(feature = "grpc")]
 pub use search_scheduler::{

@@ -50,6 +50,6 @@
   (.cc Type. '.element? (vector-of? NativeToolDeclarationProjection)))
 
 (def ToolingScopeContract
-  (.cc (Record identity: [(Exactly 'marlin/tooling)]
+  (.cc (Record identity: [(Exactly 'marlin/agent-tooling)]
                project: [(Fun NativeToolDeclarations <-)])
-       identity: 'marlin/tooling))
+       identity: 'marlin/agent-tooling))

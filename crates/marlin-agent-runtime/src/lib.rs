@@ -18,6 +18,7 @@ mod model_tooling;
 mod process_executor;
 mod project_envrc;
 mod resilience;
+mod sandbox_fanout;
 mod task_actor;
 mod tokio_runtime;
 
@@ -90,6 +91,9 @@ pub use project_envrc::{EnvrcIntent, EnvrcPlan, EnvrcStatus, ProjectEnvrc, Proje
 pub use resilience::{
     RuntimeEdgeLayer, RuntimeEdgePolicy, RuntimeEdgePolicyError, RuntimeEdgePolicyReceipt,
     RuntimeEdgeService,
+};
+pub use sandbox_fanout::{
+    SandboxFanoutExecutionResult, SandboxFanoutRuntimeError, execute_sandbox_fanout_for_actor,
 };
 pub use task_actor::{
     TaskActorRuntimeError, TaskActorRuntimeRecord, TaskActorRuntimeRegistry,

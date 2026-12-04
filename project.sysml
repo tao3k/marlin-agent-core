@@ -39,6 +39,7 @@ package MarlinAgentCORE {
     dependency searchEngineDesign from project to MarlinSearchEngine::target;
     dependency modernHelmDesign from project to MarlinUiHelm::target;
     dependency graphEngineDesign from project to MarlinGraphEngine::target;
+    dependency sandboxSubagentFanoutDesign from project to MarlinSandboxSubagentFanout::target;
     dependency tuiTurnLifecycle from project to MarlinTuiLifecycle::TurnLifecycle;
 
     view projectStructure {

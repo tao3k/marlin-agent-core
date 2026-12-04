@@ -155,11 +155,14 @@ pub use scenario::{
     AGENT_SCENARIO_CONTRACT_SCHEMA_ID, AgentScenario, AgentScenarioContract, AgentScenarioStep,
 };
 pub use sub_agent::{
-    SubAgentActivity, SubAgentActivityKind, SubAgentConfigSurface, SubAgentContextPolicy,
-    SubAgentContextVisibility, SubAgentPerformanceBudget, SubAgentPermissionSet,
-    SubAgentSearchReceipt, SubAgentSource, SubAgentSpawnConfig, SubAgentSpawnConfigError,
-    SubAgentSpawnConfigSet, SubAgentSpawnPolicy, SubAgentSpawnProfile, SubAgentSpawnProfileId,
-    SubAgentSpawnStrategy, SubAgentType,
+    LinearTokenSavingsReceipt, SANDBOX_FANOUT_ADMISSION_SCHEMA_ID, SandboxClosureDigest,
+    SandboxFanoutContractError, SandboxFanoutDispatch, SandboxFanoutPlanId, SandboxScheduleMode,
+    SandboxWorkerEffectSpec, SubAgentActivity, SubAgentActivityKind, SubAgentConfigSurface,
+    SubAgentContextPolicy, SubAgentContextVisibility, SubAgentPerformanceBudget,
+    SubAgentPermissionSet, SubAgentSearchReceipt, SubAgentSource, SubAgentSpawnConfig,
+    SubAgentSpawnConfigError, SubAgentSpawnConfigSet, SubAgentSpawnPolicy, SubAgentSpawnProfile,
+    SubAgentSpawnProfileId, SubAgentSpawnStrategy, SubAgentType, SubAgentWorkerId,
+    SubAgentWorkerReceipt,
 };
 pub use trace::{
     AgentExecutionTrace, AgentExecutionTraceSummary, AgentSpanName, AgentTraceSpanRecord,

@@ -45,7 +45,7 @@
               max-rounds: 4
               max-tool-calls: 20
               checkpoints:
-              '(("scheme/tooling/objects.ss" ("scheme/tooling/objects.ss"))
+              '(("scheme/agent-tooling/objects.ss" ("scheme/agent-tooling/objects.ss"))
                 ("Scheme tool declaration symbol"
                  ("WorkspaceSearchToolDeclaration" "WorkspaceSearchToolSpecValue"))
                 ("Scheme C-ABI search-dsl or tooling bridge"
