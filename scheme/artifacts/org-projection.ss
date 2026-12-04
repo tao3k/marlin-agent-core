@@ -5,9 +5,10 @@
 ;;; Bidirectional Org-Contract projection and structural AST inspection for
 ;;; GitOps Organization + Artifact catalogs.
 
-(import (only-in :clan/poo/object .alist/sort .get .o .ref .slot?)
+(import (only-in :clan/poo/object .alist/sort .get .o .ref .slot? .+)
         (only-in :std/list/list delete-duplicates/hash filter-map find)
         (only-in :std/string/misc string-trim)
+        (only-in :marlin-agent-core/interface LabContext)
         (only-in :marlin-agent-core/context-system/org-contract
                  marlin-context-org-contract-source)
         (only-in :marlin-agent-core/context-system/org-source
@@ -237,8 +238,18 @@
                              headlines))
           (org (.get catalog organization)))
       (when (<= (+ 1 (length art-nodes)) 32)
-        (marlin-context-org-contract-source
-         (.o identity: "context.org" generation: 1 source: org-text)))
+        (let* ((base-schema (.get LabContext org-contract-schema-prototype))
+               (artifacts-schema
+                (.o (:: @ base-schema)
+                    family: "context.gitops.artifacts.index"
+                    revision: (.get catalog contract-revision)
+                    identity: (.get catalog contract-id)
+                    required-root-any: '(("PROJECT_ID") ("ORGANIZATION_ID"))))
+               (org-catalog
+                (.+ (.get LabContext org-contract-catalog)
+                    (.o gitops-artifacts-index: artifacts-schema))))
+          (marlin-context-org-contract-source
+           (.o identity: "context.org" generation: 1 source: org-text catalog: org-catalog))))
       (unless (and (= (length role-nodes) (length (.alist/sort (.get org roles))))
                    (= (length agent-nodes) (length (.alist/sort (.get org agents))))
                    (= (length domain-nodes) (length (.alist/sort (.get catalog domains))))

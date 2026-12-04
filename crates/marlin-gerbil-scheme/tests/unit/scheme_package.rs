@@ -15,7 +15,7 @@ fn gerbil_tests_the_ui_workbench_in_process() {
     let runtime = GerbilRuntime::initialize().expect("initialize Gerbil runtime");
     assert_eq!(
         runtime
-            .test_package(directory, "t/ui-native-test.ss")
+            .test_package(directory, "t/yanxu/Marlin/ui-tui/ui-native-test.ss")
             .expect("Gerbil Test call"),
         0
     );
@@ -31,7 +31,7 @@ fn gerbil_tests_the_ui_c_abi_in_process() {
     let runtime = GerbilRuntime::initialize().expect("initialize Gerbil runtime");
     assert_eq!(
         runtime
-            .test_package(directory, "t/ui-c-abi-test.ss")
+            .test_package(directory, "t/yanxu/Marlin/c-abi/ui-c-abi-test.ss")
             .expect("Gerbil Test call"),
         0
     );

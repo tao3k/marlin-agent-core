@@ -6,8 +6,8 @@
 ;;; Boundary: Test owns Gerbil POO continuation projection contract coverage.
 
 (import :clan/poo/object
-        "../policy/projection/graph/topology.ss"
-        "../policy/projection/graph/continuation.ss"
+        "../../../../policy/projection/graph/topology.ss"
+        "../../../../policy/projection/graph/continuation.ss"
         :std/test)
 
 ;;; Boundary: Continuation graph is policy intent, not runtime execution.

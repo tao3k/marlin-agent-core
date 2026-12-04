@@ -5,8 +5,8 @@
 (import :std/test
         (only-in :clan/poo/object .get .o)
         (only-in :clan/poo/mop .new/checked)
-        (only-in "../emacs/modes/config.ss" UiModesScope)
-        (only-in "../emacs/modes/types.ss" UiModesScopeContract))
+        (only-in "../../../../../emacs/modes/config.ss" UiModesScope)
+        (only-in "../../../../../emacs/modes/types.ss" UiModesScopeContract))
 (export ui-modes-test)
 
 (def ui-modes-test

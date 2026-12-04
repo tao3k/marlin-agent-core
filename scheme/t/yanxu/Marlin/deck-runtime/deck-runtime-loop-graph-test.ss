@@ -6,7 +6,7 @@
 ;;; Boundary: Test owns Scheme POO LoopGraph builder and projection contracts.
 
 (import :clan/poo/object
-        "../policy/projection/graph/topology.ss"
+        "../../../../policy/projection/graph/topology.ss"
         :std/test)
 
 ;;; Boundary: Node intent is user-authored Scheme POO.

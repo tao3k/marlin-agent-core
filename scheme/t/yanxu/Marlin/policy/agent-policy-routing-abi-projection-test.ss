@@ -6,7 +6,7 @@
 ;;; Boundary: Test owns the Gerbil AgentGraph policy routing projection contract.
 
 (import :clan/poo/object
-        "../policy/projection/graph/routing.ss"
+        "../../../../policy/projection/graph/routing.ss"
         :std/test)
 
 ;;; Boundary: Definition keeps a parser-owned edit boundary for policy repair.

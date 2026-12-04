@@ -8,7 +8,7 @@
         (only-in :clan/poo/object .get .o)
         (only-in :std/encoding/hex hex-decode)
         (only-in :marlin-agent-core/init marlin-agent-core.init.exports)
-        "../context-system/batch.ss")
+        "../../../../context-system/batch.ss")
 
 (def shared #("bundle" "org" "project" "worktree" "cut:0"))
 (def batch

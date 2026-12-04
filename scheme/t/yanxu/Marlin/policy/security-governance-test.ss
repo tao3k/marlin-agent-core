@@ -12,7 +12,7 @@
 
 (import :std/test
         (only-in :clan/poo/object .get .o)
-        "../policy/security")
+        "../../../../policy/security")
 
 (export marlin-security-governance-test)
 

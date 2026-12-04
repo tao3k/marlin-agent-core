@@ -4,7 +4,7 @@
 
 (import (only-in :std/test check-equal? test-case test-suite)
         (only-in :clan/poo/object .ref)
-        "../brief-to-draft/settings.ss")
+        "../../../../brief-to-draft/settings.ss")
 
 (export brief-to-draft-options-test)
 

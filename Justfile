@@ -195,12 +195,12 @@ tui-runtime-gate:
 # Gerbil's native test runner discovers the selected package's maintained suite.
 scheme-property-gate:
   just scheme-test
-  just scheme-test t/ui-native-test.ss
+  just scheme-test t/yanxu/Marlin/ui-tui/ui-native-test.ss
 
 # Gerbil owns discovery and assertions; invoke :gerbil/tools/gxtest directly so
 # its structured return value (0 vs 42) governs the process exit status instead
 # of `gerbil test` discarding it and scraping stdout with rg/grep.
-scheme-test module="t/all-test.ss":
+scheme-test module="t/integration/all-test.ss":
   #!/usr/bin/env bash
   set -euo pipefail
   watchdog=$(command -v timeout || command -v gtimeout)
@@ -235,7 +235,7 @@ scheme-ui-abi-gate:
   fi
   (cd scheme && gxpkg env gxi t/build.ss)
   export PATH="$original_path"
-  just scheme-test t/ui-c-abi-test.ss
+  just scheme-test t/yanxu/Marlin/c-abi/ui-c-abi-test.ss
 
 scheme-package-gate:
   just scheme-test
@@ -391,7 +391,7 @@ agent-graph-abi-routing-gate: scheme-package-gate agent-policy-routing-abi-gate 
 
 # Real OS-process E2E gate for live embedded Scheme host (`marlin-scheme-host`) and operator CLI (`marlin-scheme-ctl`).
 scheme-host-e2e-gate: scheme-build
-  just scheme-test t/graph-engine-test.ss
+  just scheme-test t/yanxu/Marlin/graph-engine/graph-engine-test.ss
   cargo test --locked -p marlin-agent-app-server --features "grpc,client,ui-grpc,turso-host" --test ui_grpc
   cargo test --locked -p marlin-gerbil-scheme --features app-server-host --test scheme_host_process -- --test-threads=1
 
@@ -484,8 +484,8 @@ scheme-host-aot-stage-release directory binary="target/release/marlin-scheme-hos
 
 # Full Scheme POO x ASCENT x Bi-Temporal TM x Cedar x 12-countermodel Quint MBT x Linked-AOT governance gate.
 governance-gate: scheme-build
-  just scheme-test t/governance-policy-test.ss
-  just scheme-test t/graph-engine-c-abi-test.ss
+  just scheme-test t/yanxu/Marlin/policy/governance-policy-test.ss
+  just scheme-test t/yanxu/Marlin/graph-engine/graph-engine-c-abi-test.ss
   cargo test -p marlin-agent-kernel --lib governance_cedar
   cargo test -p marlin-agent-kernel --lib governance_admission
   cargo test -p marlin-agent-kernel --test governance_admission_mbt

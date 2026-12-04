@@ -23,7 +23,7 @@
         (only-in :tao3k/agentic-ai-lab/modules/governance/policy/strict-mediation
                  agentic-ai-lab-strict-mediation-state)
         (only-in :marlin-agent-core/policy/config PolicyScope)
-        "../policy/governance")
+        "../../../../policy/governance")
 
 (export marlin-governance-policy-test)
 

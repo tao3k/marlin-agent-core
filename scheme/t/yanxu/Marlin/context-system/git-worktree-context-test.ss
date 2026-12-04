@@ -6,14 +6,14 @@
         (only-in :clan/poo/object .ref)
         (only-in :tao3k/agentic-ai-lab/modules/ai-agentic-context/query-provider
                  context-query-current-source context-query-export)
-        (only-in "../context-system/worktree.ss"
+        (only-in "../../../../context-system/worktree.ss"
                  prepare-worktree-context deliver-worktree-context revoke-worktree-context))
 (export git-worktree-context-test)
 
 (def Index
-  ":PROPERTIES:\n:ID: index\n:CONTRACT_ID: context.index.v1\n:CONTRACT_REVISION: 1\n:END:\n")
+  ":PROPERTIES:\n:ID: index\n:CONTRACT_ID: context.org.v1\n:CONTRACT_REVISION: 1\n:END:\n")
 (def Topology
-  ":PROPERTIES:\n:ID: topology\n:CONTRACT_ID: context.topology.v1\n:CONTRACT_REVISION: 1\n:END:\n")
+  ":PROPERTIES:\n:ID: topology\n:CONTRACT_ID: context.gitops.topology.v1\n:CONTRACT_REVISION: 1\n:PROJECT_ID: marlin\n:END:\n")
 
 (def git-worktree-context-test
   (test-suite "Git worktree Context admission"
@@ -24,8 +24,8 @@
         (check (deliver-worktree-context (vector permit "other" Index Topology)) => #f)
         (let (catalog (deliver-worktree-context (vector permit "commit" Index Topology)))
           (check (vector-length catalog) => 4)
-          (check (vector-ref (vector-ref catalog 2) 2) => "context.index.v1")
-          (check (vector-ref (vector-ref catalog 3) 2) => "context.topology.v1"))))
+          (check (vector-ref (vector-ref catalog 2) 2) => "context.org.v1")
+          (check (vector-ref (vector-ref catalog 3) 2) => "context.gitops.topology.v1"))))
     (test-case "Revoked delivery leaves the retained Lab catalog and cached receipts intact"
       (let* ((current-request '#("/trusted" "/trusted" "checkout" "commit"))
              (late-request '#("/trusted" "/trusted" "other-checkout" "next-commit"))

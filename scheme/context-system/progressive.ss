@@ -72,7 +72,7 @@
          (drill-downs (opt-slot request 'drill-downs '()))
          (case-signals (opt-slot request 'case-signals '()))
          (progressive-plan
-          ((.get LabContext ascent-progressive-plan)
+          ((.get LabContext ascent-disclosure-graph)
            element-graph
            (.o rule-config focus-property-ids defeater-property-ids
                drill-downs case-signals)))
