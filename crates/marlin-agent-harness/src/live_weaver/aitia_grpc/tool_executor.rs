@@ -99,7 +99,7 @@ async fn execute_pending_tool_node(
     let mut effective_call = call.clone();
     let is_aitia_review = tool_name == AITIA_REVIEW_TOOL_NAME;
     if is_aitia_review {
-        let (sid, embedded_ev_chain) = {
+        let (sid, embedded_ev_chain, embedded_base_ref) = {
             let st = state.lock().await;
             let sid = st.scenario_id.clone();
             let ev_chain = if !effective_call.arguments.contains_key("evidenceChain") {
@@ -109,7 +109,16 @@ async fn execute_pending_tool_node(
             } else {
                 None
             };
-            (sid, ev_chain)
+            let base_ref = if !effective_call.arguments.contains_key("baseRef")
+                && !effective_call.arguments.contains_key("base_ref")
+            {
+                st.org_driver
+                    .as_ref()
+                    .and_then(|d| d.embedded_base_ref())
+            } else {
+                None
+            };
+            (sid, ev_chain, base_ref)
         };
         if !effective_call.arguments.contains_key("sessionId") && !sid.is_empty() {
             effective_call
@@ -120,6 +129,11 @@ async fn execute_pending_tool_node(
             effective_call
                 .arguments
                 .insert("evidenceChain".to_owned(), ev_chain);
+        }
+        if let Some(base_ref) = embedded_base_ref {
+            effective_call
+                .arguments
+                .insert("baseRef".to_owned(), Value::String(base_ref));
         }
     }
 

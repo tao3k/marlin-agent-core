@@ -256,6 +256,30 @@ impl OrgWorkgraphDriver {
         serde_json::from_str::<Value>(body).ok()
     }
 
+    /// Extract declarative `:MERGE_BASE:` or `:BASE_REF:` from the loaded `.org`
+    /// work-graph (with `MARLIN_COMBAT_BASE_REF` env fallback) so AITIA computes
+    /// PR diff scope (`git diff <baseRef>..HEAD`) even on clean PR checkouts.
+    pub(super) fn embedded_base_ref(&self) -> Option<String> {
+        for key in [":MERGE_BASE:", ":BASE_REF:"] {
+            for line in self.entry_org_text.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix(key) {
+                    let val = rest.trim();
+                    if !val.is_empty()
+                        && !val.chars().any(char::is_whitespace)
+                        && !val.starts_with('-')
+                    {
+                        return Some(val.to_owned());
+                    }
+                }
+            }
+        }
+        std::env::var("MARLIN_COMBAT_BASE_REF")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+    }
+
     /// Forward a completed tool receipt to Scheme (`org-session-abi.ss`) for pure-Scheme
     /// evidence/signal projection and record audit/vault telemetry metadata.
     pub(super) fn observe_tool_receipt(
@@ -297,6 +321,13 @@ impl OrgWorkgraphDriver {
                         "itfCounterexampleCaptured": resp["formalOverlayExecution"]["itfCounterexampleCaptured"].clone(),
                         "shadowImportOnlyCounterexample": resp["formalOverlayExecution"]["shadowImportOnlyCounterexample"].clone(),
                         "itfTraceDigest": resp["formalOverlayExecution"]["itfTraceDigest"].clone(),
+                    },
+                    "formalOverlaySemanticGate": resp.get("formalOverlaySemanticGate").cloned().unwrap_or(Value::Null),
+                    "leanOverlayExecution": {
+                        "machineExecuted": resp["leanOverlayExecution"]["machineExecuted"].clone(),
+                        "passed": resp["leanOverlayExecution"]["passed"].clone(),
+                        "zeroSorry": resp["leanOverlayExecution"]["zeroSorry"].clone(),
+                        "proofVerified": resp["leanOverlayExecution"]["proofVerified"].clone(),
                     },
                     "traceConformanceExecutions": resp.get("traceConformanceExecutions").cloned().unwrap_or(Value::Null),
                     "confirmedReproWitnesses": resp.get("confirmedReproWitnesses").cloned().unwrap_or(Value::Null),
@@ -364,10 +395,12 @@ impl OrgWorkgraphDriver {
             }
             if let Some(metrics) = resp.get("engineeringMetrics").filter(|v| v.is_object()) {
                 eprintln!(
-                    "[de-engineering-metrics] files={} loc={} adp_total={} density={}/kLOC grade={} cov={}%({}/{}) P1={} P2={} P3={} P4={} hotspots={}",
+                    "[de-engineering-metrics] files={} loc={} adp_total={} sd={} lenses={} density={}/kLOC grade={} cov={}%({}/{}) P1={} P2={} P3={} P4={} hotspots={}",
                     metrics["filesScanned"].as_u64().unwrap_or(0),
                     metrics["totalLocScanned"].as_u64().unwrap_or(0),
                     metrics["adpFindingsTotal"].as_u64().unwrap_or(0),
+                    metrics["staticDetectorFindingsTotal"].as_u64().unwrap_or(0),
+                    metrics["aspLensHitsTotal"].as_u64().unwrap_or(0),
                     metrics["adpDensityPerKloc"].as_str().unwrap_or("0.00"),
                     metrics["robustnessGrade"].as_str().unwrap_or("?"),
                     metrics["deCatalogCoveragePct"].as_u64().unwrap_or(0),

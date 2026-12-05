@@ -186,6 +186,17 @@
                          (dag (json-obj-ref resp "dynamicDagEvaluation"))
                          (dag-waves (json-list-or-empty (json-obj-ref dag "funflowWaves")))
                          (qnt (json-obj-ref resp "formalOverlayExecution"))
+                         (sem-gate (json-obj-ref resp "formalOverlaySemanticGate"))
+                         (qnt-gate (and (hash-table? sem-gate) (json-obj-ref sem-gate "quint")))
+                         (lean-gate (and (hash-table? sem-gate) (json-obj-ref sem-gate "lean")))
+                         (qnt-gate-ok?
+                          (and (or (not (hash-table? sem-gate))
+                                   (json-truthy? (json-obj-ref sem-gate "valid")))
+                               (or (not (hash-table? qnt-gate))
+                                   (json-truthy? (json-obj-ref qnt-gate "valid")))))
+                         (lean-gate-rejected?
+                          (and (hash-table? lean-gate)
+                               (not (json-truthy? (json-obj-ref lean-gate "valid")))))
                          (traces (json-list-or-empty (json-obj-ref resp "traceConformanceExecutions")))
                          (confirmed-wids (json-list-or-empty (json-obj-ref resp "confirmedReproWitnesses")))
                          (g2-dirty (json-list-or-empty (json-obj-ref resp "g2DirtyReproPatches")))
@@ -201,7 +212,8 @@
                       (record-ev! "ev:verification-dag-admitted"
                                   (string-append "dag_waves="
                                                  (number->string (length dag-waves)))))
-                    (when (and (json-truthy? (json-obj-ref qnt "machineExecuted"))
+                    (when (and qnt-gate-ok?
+                               (json-truthy? (json-obj-ref qnt "machineExecuted"))
                                (json-truthy? (json-obj-ref qnt "passed"))
                                (json-truthy? (json-obj-ref qnt "countermodelVerified"))
                                (json-truthy? (json-obj-ref qnt "itfCounterexampleCaptured"))
@@ -244,8 +256,9 @@
                       (record-sig! 'rust-cargo-workspace))
                     (when (receipt-has-host-os-build-constraint? traces)
                       (record-sig! 'host-os-build-constraint))
-                    (when (and (json-truthy? (json-obj-ref lean-cfg "enable"))
-                               (not (json-truthy? (json-obj-ref lean-cfg "discharged"))))
+                    (when (or (and (json-truthy? (json-obj-ref lean-cfg "enable"))
+                                   (not (json-truthy? (json-obj-ref lean-cfg "discharged"))))
+                              lean-gate-rejected?)
                       (record-sig! 'lean-proof-enabled)))))))))
         (loop (+ i 1))))
     (let ((facts
