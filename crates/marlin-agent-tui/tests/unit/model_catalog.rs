@@ -286,9 +286,11 @@ async fn journal_records_the_selected_endpoint_for_each_dispatched_turn() {
     let agent = AgentId::new("agent:models").unwrap();
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -309,9 +311,11 @@ async fn journal_records_the_selected_endpoint_for_each_dispatched_turn() {
         ));
     }
     let mut turns = Vec::new();
-    ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(
@@ -337,9 +341,11 @@ async fn rejected_catalog_route_is_not_dispatched_and_does_not_block_valid_route
     let storage = InMemoryAgentStorage::new();
     let journal = ConversationJournal::open(
         storage,
-        ProjectId::new("project:route-denial").unwrap(),
-        SessionId::new("session:route-denial").unwrap(),
-        AgentId::new("agent:route-denial").unwrap(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            ProjectId::new("project:route-denial").unwrap(),
+            SessionId::new("session:route-denial").unwrap(),
+            AgentId::new("agent:route-denial").unwrap(),
+        ),
         |_| {},
     )
     .await

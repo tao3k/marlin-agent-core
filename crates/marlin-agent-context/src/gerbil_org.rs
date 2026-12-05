@@ -23,6 +23,7 @@ const MAX_FIELD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CONTRACT_ANCHORS: usize = 32;
 static NEXT_SOURCE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Errors returned when projecting or querying the Lab Scheme Org graph.
 #[derive(Debug, thiserror::Error)]
 pub enum ContextOrgError {
     #[error("Org VM boundary failed: {0}")]
@@ -47,6 +48,7 @@ impl OrgElementId {
     }
 }
 
+/// Parser-classified syntactic kind of an Org element.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrgElementKind(String);
 
@@ -67,12 +69,14 @@ impl OrgFieldName {
     }
 }
 
+/// Request identifying one element and field name to read from an opened Org source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrgFieldRequest {
     pub element: OrgElementId,
     pub name: OrgFieldName,
 }
 
+/// Typed value projected for a single Org element field query.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OrgFieldValue {
     Missing,
@@ -81,7 +85,8 @@ pub enum OrgFieldValue {
 }
 
 macro_rules! contract_text_id {
-    ($name:ident) => {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
         #[derive(Clone, Debug, Eq, Hash, PartialEq)]
         pub struct $name(String);
         impl $name {
@@ -91,15 +96,15 @@ macro_rules! contract_text_id {
         }
     };
 }
-contract_text_id!(OrgContractSourceId);
-contract_text_id!(OrgContractId);
-contract_text_id!(OrgContractRevision);
-contract_text_id!(OrgContractAnchorId);
-contract_text_id!(OrgContractLocalId);
-contract_text_id!(OrgParserId);
-contract_text_id!(OrgSourceDigest);
-contract_text_id!(OrgSemanticDigest);
-contract_text_id!(OrgSessionIdentity);
+contract_text_id!(OrgContractSourceId, "Validated identity of a contract-backed Org source.");
+contract_text_id!(OrgContractId, "Contract identifier declared by a Lab Org cut.");
+contract_text_id!(OrgContractRevision, "Contract revision declared by a Lab Org cut.");
+contract_text_id!(OrgContractAnchorId, "Digest identity of a contract anchor in an Org cut.");
+contract_text_id!(OrgContractLocalId, "Source-local identifier of a contract anchor.");
+contract_text_id!(OrgParserId, "Identifier of the Scheme Org parser producing the cut.");
+contract_text_id!(OrgSourceDigest, "SHA-256 digest of the raw Org source text.");
+contract_text_id!(OrgSemanticDigest, "SHA-256 digest of the canonical semantic projection.");
+contract_text_id!(OrgSessionIdentity, "Optional session identifier attached to a contract cut.");
 
 impl OrgContractSourceId {
     pub fn new(value: impl Into<String>) -> Result<Self, ContextOrgError> {
@@ -111,6 +116,7 @@ impl OrgContractSourceId {
     }
 }
 
+/// Positive monotonic generation counter for a contract-backed Org source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OrgSourceGeneration(u16);
 impl OrgSourceGeneration {
@@ -125,6 +131,7 @@ impl OrgSourceGeneration {
     }
 }
 
+/// Structural anchor projected from a Lab Org contract cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrgContractAnchor {
     pub identity: OrgContractAnchorId,
@@ -148,6 +155,7 @@ pub struct OrgContractCut {
     pub anchors: Vec<OrgContractAnchor>,
 }
 
+/// Strong Scheme VM root referencing an opened contract-backed Org source.
 pub struct OrgContractSource<'vm> {
     root: RootedSchemeObject<'vm>,
     identity: OrgContractSourceId,
@@ -161,6 +169,7 @@ impl OrgElementKind {
     }
 }
 
+/// Structural element node projected from an Org document without reparsing in Rust.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrgElement {
     pub id: OrgElementId,
@@ -183,6 +192,7 @@ pub struct OrgSource<'vm> {
     identity: u64,
 }
 
+/// Resolved Yuanxu Org module handle providing owner-local graph and contract projections.
 pub struct ContextOrgModule<'vm> {
     runtime: &'vm GerbilRuntime,
     publication: RootedSchemeObject<'vm>,
@@ -340,66 +350,17 @@ impl<'vm> ContextOrgModule<'vm> {
                 "contract source does not match request",
             ));
         }
-        let source_digest = digest(output.element(3)?)?;
-        let semantic_digest = digest(output.element(4)?)?;
-        let contract = nonempty_text(output.element(5)?)?;
-        let revision = nonempty_text(output.element(6)?)?;
-        let session_value = output.element(7)?;
-        let session = match session_value.as_ref().kind()? {
-            ObjectKind::String => Some(OrgSessionIdentity(nonempty_text(session_value)?)),
-            ObjectKind::Boolean
-                if matches!(
-                    session_value.as_ref().scalar()?,
-                    SchemeScalar::Boolean(false)
-                ) =>
-            {
-                None
-            }
-            _ => return Err(ContextOrgError::Invalid("invalid session identity")),
-        };
-        let parser = nonempty_text(output.element(8)?)?;
-        let rows = output.element(9)?.into_collection(CollectionKind::Vector)?;
-        if rows.is_empty() || rows.len() > MAX_CONTRACT_ANCHORS {
-            return Err(ContextOrgError::Invalid("invalid anchor count"));
-        }
-        let mut anchors = Vec::with_capacity(rows.len());
-        let mut ids = std::collections::HashSet::with_capacity(rows.len());
-        let mut local_ids = std::collections::HashSet::with_capacity(rows.len());
-        for i in 0..rows.len() {
-            let row = rows.element(i)?.into_collection(CollectionKind::Vector)?;
-            if row.len() != 4 {
-                return Err(ContextOrgError::Invalid("invalid anchor"));
-            }
-            let anchor_id = digest(row.element(0)?)?;
-            let local_id = nonempty_text(row.element(1)?)?;
-            let kind = nonempty_text(row.element(2)?)?;
-            let start = integer(&row.element(3)?)?;
-            if start > raw.len()
-                || !raw.is_char_boundary(start)
-                || !ids.insert(anchor_id.clone())
-                || !local_ids.insert(local_id.clone())
-            {
-                return Err(ContextOrgError::Invalid(
-                    "invalid anchor identity or position",
-                ));
-            }
-            anchors.push(OrgContractAnchor {
-                identity: OrgContractAnchorId(anchor_id),
-                local_id: OrgContractLocalId(local_id),
-                kind: OrgElementKind(kind),
-                start_byte: start,
-            });
-        }
+        let anchors = decode_contract_anchors(output.element(9)?, &raw)?;
         Ok(OrgContractCut {
             identity: source.identity.clone(),
             generation: source.generation,
             source: raw,
-            source_digest: OrgSourceDigest(source_digest),
-            semantic_digest: OrgSemanticDigest(semantic_digest),
-            contract: OrgContractId(contract),
-            contract_revision: OrgContractRevision(revision),
-            session,
-            parser: OrgParserId(parser),
+            source_digest: OrgSourceDigest(digest(output.element(3)?)?),
+            semantic_digest: OrgSemanticDigest(digest(output.element(4)?)?),
+            contract: OrgContractId(nonempty_text(output.element(5)?)?),
+            contract_revision: OrgContractRevision(nonempty_text(output.element(6)?)?),
+            session: decode_contract_session(output.element(7)?)?,
+            parser: OrgParserId(nonempty_text(output.element(8)?)?),
             anchors,
         })
     }
@@ -507,6 +468,22 @@ impl<'vm> ContextOrgModule<'vm> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
+        let rows = self.encode_field_requests(source, requests)?;
+        let input = self
+            .runtime
+            .collection_from_objects(CollectionKind::Vector, &[&source.root, &rows])?;
+        let result = self
+            .runtime
+            .call_rooted(&self.fields, &input.into_object())?
+            .into_collection(CollectionKind::Vector)?;
+        decode_field_values(result, requests.len())
+    }
+
+    fn encode_field_requests(
+        &self,
+        source: &OrgSource<'_>,
+        requests: &[OrgFieldRequest],
+    ) -> Result<RootedSchemeObject<'vm>, ContextOrgError> {
         let mut rows = Vec::with_capacity(requests.len());
         for request in requests {
             if request.element.source != source.identity {
@@ -528,51 +505,116 @@ impl<'vm> ContextOrgModule<'vm> {
             );
         }
         let row_refs: Vec<_> = rows.iter().collect();
-        let rows = self
+        Ok(self
             .runtime
             .collection_from_objects(CollectionKind::Vector, &row_refs)?
-            .into_object();
-        let input = self
-            .runtime
-            .collection_from_objects(CollectionKind::Vector, &[&source.root, &rows])?;
-        let result = self
-            .runtime
-            .call_rooted(&self.fields, &input.into_object())?
-            .into_collection(CollectionKind::Vector)?;
-        if result.len() != requests.len() {
-            return Err(ContextOrgError::Invalid("field result count mismatch"));
+            .into_object())
+    }
+}
+
+fn decode_contract_session(
+    session_value: RootedSchemeObject<'_>,
+) -> Result<Option<OrgSessionIdentity>, ContextOrgError> {
+    match session_value.as_ref().kind()? {
+        ObjectKind::String => Ok(Some(OrgSessionIdentity(nonempty_text(session_value)?))),
+        ObjectKind::Boolean
+            if matches!(
+                session_value.as_ref().scalar()?,
+                SchemeScalar::Boolean(false)
+            ) =>
+        {
+            Ok(None)
         }
-        let mut values = Vec::with_capacity(result.len());
-        let mut bytes = 0usize;
-        let mut items = 0usize;
-        for index in 0..result.len() {
-            let value = result.element(index)?;
-            let field = match value.as_ref().kind()? {
-                ObjectKind::String => OrgFieldValue::Text(field_text(value, &mut bytes)?),
-                ObjectKind::Vector => {
-                    let entries = value.into_collection(CollectionKind::Vector)?;
-                    items = items
-                        .checked_add(entries.len())
-                        .ok_or(ContextOrgError::Invalid("too many field values"))?;
-                    if items > MAX_FIELD_ITEMS {
-                        return Err(ContextOrgError::Invalid("too many field values"));
-                    }
-                    let mut list = Vec::with_capacity(entries.len());
-                    for i in 0..entries.len() {
-                        list.push(field_text(entries.element(i)?, &mut bytes)?);
-                    }
-                    OrgFieldValue::TextList(list)
-                }
-                ObjectKind::Boolean
-                    if matches!(value.as_ref().scalar()?, SchemeScalar::Boolean(false)) =>
-                {
-                    OrgFieldValue::Missing
-                }
-                _ => return Err(ContextOrgError::Invalid("unsupported field value")),
-            };
-            values.push(field);
+        _ => Err(ContextOrgError::Invalid("invalid session identity")),
+    }
+}
+
+fn decode_contract_anchors(
+    value: RootedSchemeObject<'_>,
+    raw: &str,
+) -> Result<Vec<OrgContractAnchor>, ContextOrgError> {
+    let rows = value.into_collection(CollectionKind::Vector)?;
+    if rows.is_empty() || rows.len() > MAX_CONTRACT_ANCHORS {
+        return Err(ContextOrgError::Invalid("invalid anchor count"));
+    }
+    let mut anchors = Vec::with_capacity(rows.len());
+    let mut ids = std::collections::HashSet::with_capacity(rows.len());
+    let mut local_ids = std::collections::HashSet::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let row = rows.element(i)?.into_collection(CollectionKind::Vector)?;
+        if row.len() != 4 {
+            return Err(ContextOrgError::Invalid("invalid anchor"));
         }
-        Ok(values)
+        let anchor_id = digest(row.element(0)?)?;
+        let local_id = nonempty_text(row.element(1)?)?;
+        let kind = nonempty_text(row.element(2)?)?;
+        let start = integer(&row.element(3)?)?;
+        if start > raw.len()
+            || !raw.is_char_boundary(start)
+            || !ids.insert(anchor_id.clone())
+            || !local_ids.insert(local_id.clone())
+        {
+            return Err(ContextOrgError::Invalid(
+                "invalid anchor identity or position",
+            ));
+        }
+        anchors.push(OrgContractAnchor {
+            identity: OrgContractAnchorId(anchor_id),
+            local_id: OrgContractLocalId(local_id),
+            kind: OrgElementKind(kind),
+            start_byte: start,
+        });
+    }
+    Ok(anchors)
+}
+
+fn decode_field_values(
+    result: gerbil_scheme::RootedSchemeCollection<'_>,
+    expected_len: usize,
+) -> Result<Vec<OrgFieldValue>, ContextOrgError> {
+    if result.len() != expected_len {
+        return Err(ContextOrgError::Invalid("field result count mismatch"));
+    }
+    let mut values = Vec::with_capacity(result.len());
+    let mut bytes = 0usize;
+    let mut items = 0usize;
+    for index in 0..result.len() {
+        values.push(decode_field_value(
+            result.element(index)?,
+            &mut bytes,
+            &mut items,
+        )?);
+    }
+    Ok(values)
+}
+
+fn decode_field_value(
+    value: RootedSchemeObject<'_>,
+    bytes: &mut usize,
+    items: &mut usize,
+) -> Result<OrgFieldValue, ContextOrgError> {
+    match value.as_ref().kind()? {
+        ObjectKind::String => Ok(OrgFieldValue::Text(field_text(value, bytes)?)),
+        ObjectKind::Vector => {
+            let entries = value.into_collection(CollectionKind::Vector)?;
+            *items = items
+                .checked_add(entries.len())
+                .ok_or(ContextOrgError::Invalid("too many field values"))?;
+            if *items > MAX_FIELD_ITEMS {
+                return Err(ContextOrgError::Invalid("too many field values"));
+            }
+            let mut list = Vec::with_capacity(entries.len());
+            for i in 0..entries.len() {
+                list.push(field_text(entries.element(i)?, bytes)?);
+            }
+            Ok(OrgFieldValue::TextList(list))
+        }
+        ObjectKind::Boolean
+            if matches!(value.as_ref().scalar()?, SchemeScalar::Boolean(false)) =>
+        {
+            Ok(OrgFieldValue::Missing)
+        }
+        _ => Err(ContextOrgError::Invalid("unsupported field value")),
     }
 }
 

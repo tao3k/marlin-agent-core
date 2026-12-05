@@ -39,11 +39,13 @@ fn artifact(project_id: &ProjectId, index: usize) -> StorageResult<ArtifactRecor
     Ok(ArtifactRecord {
         project_id: project_id.clone(),
         artifact_hash: artifact_hash(index)?,
-        artifact_kind: "rfcdb.crash-reopen.artifact".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new("rfcdb.crash-reopen.artifact")
+            .unwrap(),
         producer_session_id: session_id()?,
         producer_agent_id: agent_id()?,
         producer_event_id: event_id(index)?,
-        media_type: "application/octet-stream".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new("application/octet-stream")
+            .unwrap(),
         size_bytes: body.len() as u64,
         body,
         created_at_unix_ms: 1_800_003_000_000 + index as i64,

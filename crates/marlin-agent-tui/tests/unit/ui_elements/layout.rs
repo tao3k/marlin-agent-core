@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 use crate::ui_elements::{
-    Extent, UiRenderInputs, hit_test, hit_test_scroll, layout_regions_with_facts,
+    Extent, UiLayoutRequest, UiRenderInputs, UiSlotRenderRequest, UiThemeRenderRequest,
+    UiTreeRenderRequest, hit_test, hit_test_scroll, layout_regions_with_facts,
     layout_regions_with_scroll, render_element, render_with_facts, render_with_regions,
     render_with_scroll,
 };
@@ -40,13 +41,16 @@ fn nested_scrolling_hits_the_visible_inner_region() {
     let offset = |id: &UiComponentId| usize::from(id.as_str() == "inner");
     let mut terminal = Terminal::new(TestBackend::new(8, 2)).unwrap();
     let mut painted = Vec::new();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             render_with_scroll(
                 frame,
-                frame.area(),
-                &tree,
-                &UiTheme::default(),
+                UiThemeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    theme: &theme,
+                },
                 &mut painted,
                 &offset,
             )
@@ -54,11 +58,13 @@ fn nested_scrolling_hits_the_visible_inner_region() {
         .unwrap();
     let mut measured = Vec::new();
     layout_regions_with_scroll(
-        &tree,
-        Rect::new(0, 0, 8, 2),
-        &|_| Extent::Cells(0),
+        UiLayoutRequest {
+            element: &tree,
+            area: Rect::new(0, 0, 8, 2),
+            extent: &|_| Extent::Cells(0),
+            facts: &|_| false,
+        },
         &mut measured,
-        &|_| false,
         &offset,
     );
     assert_eq!(terminal.backend().buffer()[(0, 1)].symbol(), "s");
@@ -192,7 +198,15 @@ fn choice_uses_same_facts_for_layout_and_paint() {
     let facts = |id: &UiComponentId| id.as_str() == "active";
     let area = Rect::new(0, 0, 12, 1);
     let mut layout = Vec::new();
-    layout_regions_with_facts(&tree, area, &|_| Extent::Flex(1), &mut layout, &facts);
+    layout_regions_with_facts(
+        UiLayoutRequest {
+            element: &tree,
+            area,
+            extent: &|_| Extent::Flex(1),
+            facts: &facts,
+        },
+        &mut layout,
+    );
     let theme = UiTheme::default();
     let inputs = UiRenderInputs {
         theme: &theme,
@@ -204,7 +218,17 @@ fn choice_uses_same_facts_for_layout_and_paint() {
     let mut painted = Vec::new();
     let mut terminal = Terminal::new(TestBackend::new(12, 1)).unwrap();
     terminal
-        .draw(|frame| render_with_facts(frame, area, &tree, &mut painted, &inputs))
+        .draw(|frame| {
+            render_with_facts(
+                frame,
+                UiTreeRenderRequest {
+                    area,
+                    element: &tree,
+                    inputs: &inputs,
+                },
+                &mut painted,
+            )
+        })
         .unwrap();
     assert_eq!(layout[0].id, painted[0].id);
     assert_eq!(layout[0].area, painted[0].area);
@@ -215,24 +239,16 @@ fn choice_uses_same_facts_for_layout_and_paint() {
 fn nested_slots_follow_declared_layout_and_share_hit_regions() {
     struct Labels;
     impl crate::ui_elements::UiSlotRenderer for Labels {
-        fn render(
-            &mut self,
-            frame: &mut ratatui::Frame<'_>,
-            area: Rect,
-            source: &marlin_agent_ui::UiSlotSource,
-            _: Option<&UiElement>,
-            _: &UiRenderInputs<'_>,
-            _: usize,
-        ) {
+        fn render(&mut self, frame: &mut ratatui::Frame<'_>, request: UiSlotRenderRequest<'_>) {
             frame.render_widget(
                 ratatui::widgets::Paragraph::new(
-                    if *source == marlin_agent_ui::UiSlotSource::RuntimePolicy {
+                    if *request.source == marlin_agent_ui::UiSlotSource::RuntimePolicy {
                         "left"
                     } else {
                         "right"
                     },
                 ),
-                area,
+                request.area,
             );
         }
     }
@@ -260,10 +276,12 @@ fn nested_slots_follow_declared_layout_and_share_hit_regions() {
         .draw(|frame| {
             crate::ui_elements::render_with_slots(
                 frame,
-                frame.area(),
-                &tree,
+                UiTreeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    inputs: &inputs,
+                },
                 &mut regions,
-                &inputs,
                 &mut Labels,
             )
         })
@@ -334,13 +352,16 @@ fn scrolling_moves_painted_rows_and_hit_regions_together() {
     };
     let mut terminal = Terminal::new(TestBackend::new(8, 2)).unwrap();
     let mut regions = Vec::new();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             render_with_scroll(
                 frame,
-                frame.area(),
-                &tree,
-                &UiTheme::default(),
+                UiThemeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    theme: &theme,
+                },
                 &mut regions,
                 &|id| usize::from(id.as_str() == "messages"),
             )
@@ -405,13 +426,16 @@ fn hit_regions_follow_painted_layout_and_clip_at_terminal_edges() {
     };
     let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
     let mut regions = Vec::new();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             render_with_regions(
                 frame,
-                Rect::new(2, 0, 12, 2),
-                &tree,
-                &UiTheme::default(),
+                UiThemeRenderRequest {
+                    area: Rect::new(2, 0, 12, 2),
+                    element: &tree,
+                    theme: &theme,
+                },
                 &mut regions,
             );
         })
@@ -435,9 +459,10 @@ fn input_measurement_counts_selected_nested_borders() {
         prefix: None,
         title: None,
         active: UiComponentId::new("focused").unwrap(),
+        trailing: None,
     };
     let tree = UiElement::Panel {
-        border_tone: UiTone::Normal,
+        border_tone: Some(UiTone::Normal),
         field_template: Box::new(UiElement::Template {
             background: marlin_agent_ui::UiBackground::None,
             spans: vec![],
@@ -448,8 +473,9 @@ fn input_measurement_counts_selected_nested_borders() {
             fallback: Box::new(input(true)),
         }])),
     };
-    assert_eq!(crate::ui_elements::input_border(&tree, &|_| false), Some(4));
-    assert_eq!(crate::ui_elements::input_border(&tree, &|_| true), Some(2));
+    let insets = |compact| crate::ui_elements::input_insets(&tree, &|_| compact).unwrap();
+    assert_eq!(insets(false).border, 4);
+    assert_eq!(insets(true).border, 2);
 }
 
 #[test]
@@ -523,10 +549,28 @@ fn sized_layout_paint_and_hit_regions_share_rectangles() {
     let mut layout = Vec::new();
     let mut painted = Vec::new();
     let area = Rect::new(0, 0, 12, 6);
-    layout_regions_with_facts(&tree, area, &extent, &mut layout, inputs.facts);
+    layout_regions_with_facts(
+        UiLayoutRequest {
+            element: &tree,
+            area,
+            extent: &extent,
+            facts: inputs.facts,
+        },
+        &mut layout,
+    );
     let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
     terminal
-        .draw(|frame| render_with_facts(frame, area, &tree, &mut painted, &inputs))
+        .draw(|frame| {
+            render_with_facts(
+                frame,
+                UiTreeRenderRequest {
+                    area,
+                    element: &tree,
+                    inputs: &inputs,
+                },
+                &mut painted,
+            )
+        })
         .unwrap();
     assert_eq!(
         layout.iter().map(|r| (&r.id, r.area)).collect::<Vec<_>>(),
@@ -556,13 +600,16 @@ fn scrolling_sized_rows_keeps_paint_and_hit_testing_aligned() {
     };
     let mut terminal = Terminal::new(TestBackend::new(8, 3)).unwrap();
     let mut regions = Vec::new();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             crate::ui_elements::render_with_scroll(
                 frame,
-                frame.area(),
-                &tree,
-                &UiTheme::default(),
+                UiThemeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    theme: &theme,
+                },
                 &mut regions,
                 &|_| 1,
             )
@@ -596,13 +643,16 @@ fn column_width_constraints_do_not_become_parent_row_heights() {
     ]);
     let mut terminal = Terminal::new(TestBackend::new(8, 4)).unwrap();
     let mut painted = Vec::new();
+    let theme = UiTheme::default();
     terminal
         .draw(|frame| {
             render_with_regions(
                 frame,
-                frame.area(),
-                &tree,
-                &UiTheme::default(),
+                UiThemeRenderRequest {
+                    area: frame.area(),
+                    element: &tree,
+                    theme: &theme,
+                },
                 &mut painted,
             )
         })

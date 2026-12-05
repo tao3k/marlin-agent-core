@@ -1,0 +1,180 @@
+:PROPERTIES:
+:ID: marlin-formal-verification-workgraph-root
+:CONTRACT_ID: context.governance.rules.v1
+:CONTRACT_REVISION: 1
+:PROJECT_ID: marlin-agent-core
+:WORKTREE_ID: detached-readonly
+:TASK_OWNER: agent/formal-verification-reviewer
+:END:
+# SPDX-FileCopyrightText: 2026 tao3k team and Contributors
+# SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
+#+title: Marlin Software Engineering Robustness & Design-Defect Formal Verification Work Graph
+#+language: en
+
+* Contract
+:PROPERTIES:
+:ID: sec-formal-verification-contract
+:CONTRACT_ID: context.governance.rules.v1
+:CONTRACT_SCOPE: document
+:END:
+
+#+begin_src scheme :org-contract
+(assert-org-element "marlin-fv.file-contract" error
+  (bindings
+   (bind file-properties (org-elements property-drawer (child-of scope))))
+  (org-elements node-property (child-of file-properties)
+                (property key "CONTRACT_ID")
+                (property value "context.governance.rules.v1"))
+  (expect exactly 1))
+
+(assert-org-element "marlin-fv.project-binding" error
+  (bindings
+   (bind file-properties (org-elements property-drawer (child-of scope))))
+  (org-elements node-property (child-of file-properties)
+                (property key "PROJECT_ID"))
+  (expect exactly 1))
+#+end_src
+
+* Progressive Governance Rules
+:PROPERTIES:
+:ID: sec-progressive-rules
+:END:
+
+#+begin_src scheme :org-progressive-rules
+(split-line-watermark 1000)
+(default-focus-depth 2)
+(require-sod-reviewer #t)
+(fold-thinking-by-default #t)
+(allow-agent-drill-down #t)
+(facet facet-org-mode-syntax
+       (triggers stage-discovery stage-repro-witness)
+       (implies)
+       (instruction "Emacs Org-mode Syntax Contract: all .org artifacts (deConfigOrg, ascentRulesOrg, orgDossierDraft, and Stage 5 report) MUST use pure Emacs Org-mode syntax (* / ** headlines, ~code~ or =verbatim=, *bold*, [[url][label]], #+begin_src <lang> ... #+end_src). Never emit Markdown syntax (triple backticks, ## headings, **bold**, inline backticks, or [text](url)); the native Orgize AST validator rejects Markdown-in-Org."))
+(facet facet-source-discovery
+       (triggers stage-discovery)
+       (implies)
+       (instruction "AI-Driven On-Demand Engineering Review (PR05/PR09): graph-engine core (Progressive Org, ASCENT, Temporal Causality, Evidence-Chain Frontier Dedup & Progress Review from agentic-ai-lab, and Orgize :org-contract) is always-on built-in, while YOU own optional DE module & formal-library activation — zero DE subdomains/formal libraries are machine-hardcoded ON and zero unsolicited alarms fire until you enable them declaratively. ALWAYS check `* Bi-Temporal & ASCENT Evidence-Chain Frontier (agentic-ai-lab Library)` and `progressReview` when present: (1) MONOTONIC NO-BACKTRACKING — NEVER revisit files/findings listed under `ALREADY_COVERED_SKIP` or `WRONG_DIRECTION_SEALED` (any backtrack attempt is mechanically refused with `evidence-chain-backtrack-forbidden` unless reopened under `STALE_REOPENED_BY_BITEMPORAL`); (2) WRONG-DIRECTION IDENTIFICATION WITH STRONG SUPPORTING EVIDENCE — when a candidate hypothesis proves sound/dead-end, NEVER dismiss it with bare prose (`wrong-direction-lacks-strong-evidence` fails closed); record an executable differential (`O0==O1`), compiler-rejection, or Quint/Lean soundness witness (`sha256:...` digest) so the wrong direction is permanently pruned; (3) FINITE PROGRESS & EXIT GATE — prioritize `STALE_REOPENED_BY_BITEMPORAL` and `UNEXPLORED_FRONTIER_PRIORITY`, and STOP cleanly once `EXIT_GATE_REACHED: true` (`complete-exit-gate-review`). Keep driving tool calls continuously (1-2 fast calls per turn; do not stop for intermediate progress prose until gate-human-disposition is reached). First call workspace_search to understand the repository's real architecture and call aitia_review_step({repo}) to inspect deConfigSchema (NixOS-style 3-layer optional DE config for subdomains, formal-libraries quint/lean with bounds, and languages), deMonitoringProjection.deCatalogMenu, deMonitoringProjection.formalMethodDispatch, progressReview, and orgContract. Then declaratively enable the exact optional DE subdomains, formal libraries (quint/lean + bound), and languages matching this repo using deConfigOrg or deConfigSexp/ascentRulesSexp, alongside nlQuery and focusPaths. Distinguish genuine design/concurrency/compiler-soundness/contract defects from benign idioms, keep a multi-finding inventory, and select the highest-impact UNEXPLORED concrete defect for Stage 2-4 formal verification."))
+(facet facet-de-formal-modeling
+       (triggers stage-formal-model)
+       (implies)
+       (instruction "If your initial candidate proves to be a benign idiom (not a genuine defect), NEVER stop or ask to reopen Stage 1 — immediately call `workspace_search` (`find-files`, `symbol-search`, `read-file`) across other pure-library modules in the repository until you verify a real concrete design/concurrency/contract defect, then formalize it here. Respect DE's SysML/POO Quint-vs-Lean responsibility separation (`deMonitoringProjection.formalMethodDispatch`) and use the progressively disclosed `* Progressive DE Formal Library Mount Guide` (`progressiveLibraryMount.mountOrg`, synthesized strictly for your activated modules, never a static dump) to ACTUALLY `import` and compose the mounted DE library bases: in Quint ALWAYS use a qualified alias `import <BaseModule> as Base from \"./de-library/...\"` (NEVER `.*`, which collides with `init`/`step`/`safety`!) and compose `action init = all { Base::init, <myVar>' = ... }`, `action stepBuggy = any { ... }` mutating target-repo overlay vars alongside `Base::step`/`Base::h' = Base::h` so `shadowImportOnlyCounterexample` stays false, and NEVER write bare `.then(assert(...))` in Quint 0.33 (wrap asserts in a stuttering action `action assertViolated = all { assert(not(overlaySafety)), Base::h' = Base::h, <myVar>' = <myVar> }`); in Lean 4 use `import DeterministicEngineering.<Module>` alongside a concrete target `structure`/`def` + non-reflexive `*Countermodel*` theorem — NEVER submit trivial `2 = 2` / `x = x := rfl` or domainless theorems. Also ensure your session carries a validated declarative DE config (`deConfigOrg`/`deConfigSexp`) AND an additive AI ASCENT policy overlay (`ascentRulesSexp` or `ascentRulesOrg` with `#+begin_src scheme :ascent-rules`) declaring at least two concrete defect-scoped obligations (`(obligation \"ob-<defect>-itf\" (when-subdomain \"<sub-id>\") (method \"de-quint\") (evidence \"ev:quint-itf\"))` and `(obligation \"ob-<defect>-repro\" (when-subdomain \"<sub-id>\") (method \"de-native-oracle\") (evidence \"ev:repro-witness\"))`; allowed methods: `de-quint`, `de-lean-poo`, `de-native-oracle`, `de-source-contract`) — once validated, Aitia's Scheme session keeps your declared DE config and ASCENT overlay sticky across Stages 2-4 so obligations visibly discharge as Quint ITF and repro-witness evidence arrives. Call aitia_review_step with focusPaths, a valid verificationDag JSON string (nodes: quint-model via de-quint/bounded-interleaving, optional lean-proof via de-lean-poo/lowering-soundness-proof or unbounded-invariant, native-repro consuming itf-trace via de-native-oracle/empirical-mbt-replay or differential-o0-o1-oracle; edges linking them), AND quintOverlayName + quintOverlaySource (// @quint-extends ..., // @countermodel step=<action> invariant=<inv> max-steps=6, >=1 positive run ...Test, >=1 *Countermodel*Test), plus leanOverlayName + leanOverlaySource when Lean 4 is enabled in your deConfig."))
+(facet facet-native-conformance
+       (triggers stage-native-conformance)
+       (implies)
+       (instruction "Call aitia_review_step passing the same quintOverlayName/quintOverlaySource TOGETHER with traceConformanceSpecs JSON string array: ONE fast unit test in the target language (Go, Rust, TS, Python, C/C++, or Scheme via `gerbil-sut run <file.ss>` for runtime probes, `gerbil-sut run-o1 <file.ss>` for `-O1` compiler optimization / `.ssxi` metadata probes that compile at `-O1` and exit 0, or `gxi <file.ss>`) emitting >=2 DISTINCT @TRACE {...} NDJSON lines exercising real state transitions of the target package (constant snapshots are rejected; in Rust println! escape JSON braces as {{ and }}) with requireItfValueAlignment=true so @TRACE values align step-for-step against itfNormalizedStates in an isolated offline Git worktree. If AITIA reports a compile error, constant trace, or partial state match (e.g. only 1 of 2 ITF states aligned because the initial snapshot differed from Quint `init`), immediately align the probe's initial/transition `@TRACE` states (or refine `quintOverlaySource` in the same call) and retry (up to 2 retries) instead of stopping."))
+(facet facet-repro-witness
+       (triggers stage-repro-witness)
+       (implies)
+       (instruction "Now discharge gate-repro-patch-witness by calling aitia_review_step with reproWitnessSpecs JSON string array (ONE entry): include witnessId, modelId and itfTraceDigest from Stage 2/3, targetLang, reproCommand (Go: go test -race -count=2; Rust: cargo test --offline -p <pkg> --test <name>; TypeScript: bun test <file>; Python: pytest --noconftest -o addopts= <file>; C/C++: cc-test -fsanitize=address,undefined -I. <lib.c> <test.c>; Gerbil Scheme compiler/SSXI: MUST use ~gerbil-sut diff-o0-o1 <file.ss>~ executing actual compiled code at ~-O0~ vs ~-O1~ — NEVER a source-text parser via ~gerbil-sut run~!; pure runtime libraries: ~gerbil-sut run <file.ss>~), functionalCommand (baseline unit test proving the proposed fix preserves normal functionality; if the repo has no standalone offline unit test for this module, supply optional functionalTestPath + functionalTestSource distinct from reproTestPath and patchPath), reproTestPath + reproTestSource (regression test failing on base and passing on fix), and candidate fix via EITHER patchReplacements: [{\"path\": \"<repo-rel>\", \"oldText\": \"<exact unique snippet>\", \"newText\": \"<fixed snippet>\"}] (STRONGLY PREFERRED for existing large files; CRITICAL: include a replacement for EVERY defective site exercised by reproTestSource in the same call so Patch-Pass clears all divergences on the first try!) OR patchPath + patchSource (clean minimal engineering fix with zero silent fallbacks so static code quality reports 0 issues and a clean unified diff is produced for maintainer review). Also pass orgDossierDraft starting with a root ~:PROPERTIES:~ drawer containing ALL required keys (~:ID:~, ~:CONTRACT_ID: de.detection-dossier.v1~, ~:CONTRACT_REVISION: 1~, ~:DETECTION_ID:~, ~:RULE_ID:~ from ~orgContract.registeredRuleIds~, matching ~:SUBDOMAIN:~, ~:PROFILE: de/profile/<subdomain>~ e.g. ~de/profile/compiler-soundness~, ~:PATHOLOGY:~, ~:DE_MODULE:~, ~:TARGET_REPO:~, ~:TARGET_COMMIT:~, ~:TARGET_FILE:~, ~:TARGET_LINES:~, ~:SEVERITY:~, ~:STATUS: CONFIRMED_AND_PROVEN~) and the required headings (~* Summary~, ~* Root Cause Code~ with a grounded ~#+begin_src~ snippet, ~* Discovery & 9-Layer Execution Evidence~, ~* Candidate Fix Pattern~, ~* Nine-Pillar Verification Checklist~ covering PR01-PR09). STRICT EMACS ORG-MODE SYNTAX ONLY: ~orgDossierDraft~ MUST use pure Org-mode markup (~* / ** / ***~ headings, ~~code~~ or ~=verbatim=~, ~*bold*~, ~[[url][label]]~, ~#+begin_src <lang> ... #+end_src~) and NEVER emit Markdown syntax (triple backticks, ~##~ headings, ~**bold**~, inline backticks, or ~[text](url)~) — DE's native Orgize org-contract validator fails closed on ~MARKDOWN_IN_ORG~ so ~orgDossierValidation.valid=true~ passes on the first try."))
+(facet facet-rust-workspace
+       (triggers rust-cargo-workspace)
+       (implies)
+       (instruction "Target repository is a Cargo workspace: inspect cargoWorkspaceMembers from the review receipt and place Rust integration unit tests under <member>/tests/aitia_trace_probe.rs with traceCommand [\"cargo\",\"test\",\"--offline\",\"-p\",\"<package>\",\"--test\",\"aitia_trace_probe\",\"--\",\"--nocapture\"] and timeoutSecs=120. Once Stage 2 is discharged, submit the unit test within 1-2 turns; if an FFI crate requires an unbuilt external C library, focus on a pure-Rust workspace member crate (such as *-graph, *-gitops, *-protocol, *-hooks, *-sessions, *-storage, *-stream, *-context, or *-util) whose state machine compiles and runs offline."))
+(facet facet-host-os-pivot
+       (triggers host-os-build-constraint)
+       (implies)
+       (instruction "A unit test hit host-OS build-tag or platform constraints: do not stop early; pivot to a package in the repository that compiles and executes natively on the current host OS and re-verify until trace conformance passes."))
+(facet facet-lean-proof
+       (triggers lean-proof-enabled)
+       (implies)
+       (instruction "Lean 4 is enabled in your declarative deConfig: import the mounted `DeterministicEngineering.<Module>` base from `progressiveLibraryMount.mountOrg`, include exact lowercase `-- @countermodel` on line 1, define a concrete target-domain `structure`/`def`, and prove >=2 theorems including at least one non-reflexive `*Countermodel*` theorem with zero `sorry`/`axiom` and zero `a = a` tautologies."))
+#+end_src
+
+* TODO Stage 1: Engineering Design Review & Module Activation
+:PROPERTIES:
+:ID: gate-source-discovery
+:OBLIGATION_KIND: gate
+:REQUIRED_EVIDENCE: ev:source-discovery-ok,ev:de-modules-activated
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo
+:RULE_FACET: facet-source-discovery
+:RULE_SIGNALS: stage-discovery
+:END:
+Conduct a read-only software engineering design and robustness review using ~workspace_search~ (~find-files~, ~read-file~, ~symbol-search~) to identify one concrete design defect, API contract inconsistency, missing validation/bounds check, silent error fallback, resource lifecycle/cancellation edge case, or state-machine invariant bug that hurts codebase maintainability or reliability. Verify from the source code that the behavior is a genuine design or contract defect (not valid expected semantics); if an initial candidate turns out sound, keep reviewing other modules before committing to Stage 2.
+Prefer a self-contained pure library package/function that compiles and runs offline on the reported ~host_os~ without external system binaries, platform-only build tags, or optional GPU/CUDA extensions (for example, avoid ~exec.Command~ wrappers, Linux-only ~//go:build linux~ packages on macOS, or ~torch~/~cuda~-only GPU kernels on CPU hosts; for pure-Python modules inside GPU repositories, you may load the target ~.py~ file from the worktree via ~importlib.util.spec_from_file_location~ if the top-level package ~__init__.py~ eagerly imports ~torch~) so Stage 3 trace conformance and Stage 4 regression/functional unit tests can directly exercise the code offline.
+Then call ~aitia_review_step~ with ~focusPaths~ set to the key repo-relative source files you inspected so matching formal verification modules (~deMonitoringProjection~) activate and return ~formalLibraryEntries~ (and ~cargoWorkspaceMembers~ if the repository is a Cargo workspace).
+#+BEGIN_THINKING
+Verify that every path passed in focusPaths is strictly repo-relative and grounded in actual workspace_search receipts, never guessed.
+#+END_THINKING
+
+* TODO Stage 2: Verification DAG & Executable Quint State-Machine Model
+:PROPERTIES:
+:ID: gate-formal-model
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-source-discovery
+:REQUIRED_EVIDENCE: ev:verification-dag-admitted,ev:quint-itf-captured
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo,ev:source-discovery-ok,ev:de-modules-activated
+:RULE_FACET: facet-de-formal-modeling
+:RULE_SIGNALS: stage-formal-model
+:END:
+Submit a compact ~aitia_review_step~ call with:
+1. ~focusPaths~ from Stage 1.
+2. ~verificationDag~ JSON string with ~subject~, ~deModules~, ~nodes~ (~quint-model~ with ~method="de-quint"~, ~claimKind="bounded-interleaving"~, ~produces=["itf-trace"]~, ~countermodels=["cm-1"]~; and ~native-repro~ with ~method="de-native-oracle"~, ~claimKind="empirical-mbt-replay"~, ~consumes=["itf-trace"]~), and ~edges=[["quint-model","native-repro"]]~.
+3. ~quintOverlayName~ + ~quintOverlaySource~ (~// @quint-extends ...~, ~// @countermodel step=<buggyAction> invariant=<invName> max-steps=6~, >=1 positive ~run ...Test~, >=1 ~*Countermodel*Test~, importing ~./de-library/...~ when applicable and mutating overlay ~var~s so ~shadowImportOnlyCounterexample~ is false) to formalize the design invariant and obtain ~itfTraceDigest~ and ~itfNormalizedStates~.
+#+BEGIN_THINKING
+If dynamicDagEvaluation.admitted is false or formalOverlayExecution.passed is false, repair the exact diagnostic and resubmit before moving to native unit-test execution.
+#+END_THINKING
+
+* TODO Stage 3: Offline Native Unit-Test Trace Conformance
+:PROPERTIES:
+:ID: gate-native-conformance
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-formal-model
+:REQUIRED_EVIDENCE: ev:native-trace-aligned
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo,ev:verification-dag-admitted,ev:quint-itf-captured
+:RULE_FACET: facet-native-conformance
+:RULE_SIGNALS: stage-native-conformance
+:END:
+Call ~aitia_review_step~ passing the same ~quintOverlayName~/~quintOverlaySource~ together with ~traceConformanceSpecs~ JSON string array containing ONE fast unit test in the target repository's language:
+- For Go: ~traceCommand=["go","test","-v","-run","TestAitiaTraceProbe","./<pkg>"]~, ~traceProbePath="<pkg>/aitia_trace_probe_test.go"~.
+- For Rust: ~traceCommand=["cargo","test","--offline","-p","<pkg>","--test","aitia_trace_probe","--","--nocapture"]~, ~traceProbePath="<member-dir>/tests/aitia_trace_probe.rs"~, ~timeoutSecs=120~.
+- For TypeScript: ~traceCommand=["bun","test","<dir>/aitia_trace_probe.test.ts"]~, ~traceProbePath="<dir>/aitia_trace_probe.test.ts"~.
+- For Python: ~traceCommand=["pytest","-s","--noconftest","-o","addopts=","<dir>/test_aitia_trace_probe.py"]~, ~traceProbePath="<dir>/test_aitia_trace_probe.py"~.
+- For C/C++: ~traceCommand=["cc-test","-fsanitize=address,undefined","-I.","<lib.c>","<dir>/aitia_trace_probe.c"]~ (or ~c++-test~ for C++), ~traceProbePath="<dir>/aitia_trace_probe.c"~.
+- For Gerbil Scheme (compiler/runtime SUT): ~traceCommand=["gerbil-sut","run-o1","<dir>/aitia_trace_probe.ss"]~ (compiles at ~-O1~ and executes with ~exit=0~ so ~@TRACE {...}~ observes real ~-O1~ optimization/lowering/SSXI effects) or ~["gerbil-sut","run","<dir>/aitia_trace_probe.ss"]~ for runtime-only probes, ~traceProbePath="<dir>/aitia_trace_probe.ss"~.
+The unit test MUST emit >=2 distinct ~@TRACE {"key":...}~ NDJSON states exercising real state transitions of the target package (constant snapshots are rejected) with ~requireItfValueAlignment: true~ so ~@TRACE~ values LCS-align step-for-step against ~itfNormalizedStates~ inside an isolated offline Git worktree.
+#+BEGIN_THINKING
+Confirm that every @TRACE JSON key and terminal value matches formalOverlayExecution.itfNormalizedStates and that zero target-repo files are modified.
+#+END_THINKING
+
+* TODO Stage 4: Regression Unit Test, Functional Verification & Candidate Diff
+:PROPERTIES:
+:ID: gate-repro-patch-witness
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-native-conformance
+:REQUIRED_EVIDENCE: ev:repro-witness-confirmed
+:MIN_TRUST_ROLE: observed-fact
+:DISCLOSURE_FLOOR: 2
+:PREMISE_IDS: premise:target-repo,ev:native-trace-aligned
+:RULE_FACET: facet-repro-witness
+:RULE_SIGNALS: stage-repro-witness
+:END:
+Call ~aitia_review_step~ with ~reproWitnessSpecs~ JSON string array (ONE entry) referencing the ~modelId~ and ~itfTraceDigest~ captured in Stage 2/3, with:
+1. ~reproCommand~ (Go: ~["go","test","-race","-count=2","-run","TestAitiaRepro","./<pkg>"]~; Rust: ~["cargo","test","--offline","-p","<pkg>","--test","aitia_repro","--","--nocapture"]~; TypeScript: ~["bun","test","<dir>/aitia_repro.test.ts"]~; Python: ~["pytest","--noconftest","-o","addopts=","<dir>/test_aitia_repro.py"]~; C/C++: ~["cc-test","-fsanitize=address,undefined","-I.","<lib.c>","<dir>/aitia_repro.c"]~; Gerbil Scheme compiler: ~["gerbil-sut","diff-o0-o1","<dir>/aitia_repro.ss"]~ or ~["gerbil-sut","run","<dir>/aitia_repro.ss"]~).
+2. ~functionalCommand~ (baseline functional unit test verifying normal package functionality remains intact after the proposed fix; when the repository's existing test files require unavailable GPU/CUDA hardware, also supply ~functionalTestPath~ + ~functionalTestSource~ distinct from ~reproTestPath~ and ~patchPath~).
+3. ~reproTestPath~ + ~reproTestSource~ (standalone regression test failing on base and passing with the fix) AND ~patchPath~ + ~patchSource~ (minimal clean engineering fix with zero silent fallbacks, zero assertion weakening) so the verifier proves Base-Fail + Patch-Pass + clean static code quality + passing functional unit test in an isolated offline worktree and projects the candidate unified diff for maintainer review (~actionAuthorized=false~).
+#+BEGIN_THINKING
+Verify patchSource contains the complete updated file content without silent fallbacks or swallowed errors so static code quality reports zero findings.
+#+END_THINKING
+
+* TODO Stage 5: Read-Only Verification Report & Human Disposition
+:PROPERTIES:
+:ID: gate-human-disposition
+:OBLIGATION_KIND: gate
+:DEPENDS_ON: gate-repro-patch-witness
+:REQUIRED_EVIDENCE: ev:human-disposition-ok
+:MIN_TRUST_ROLE: user-intent
+:DISCLOSURE_FLOOR: 3
+:PREMISE_IDS: premise:target-repo,ev:repro-witness-confirmed
+:END:
+All machine-verifiable gates are discharged; repository edits remain strictly gated on explicit maintainer approval (~user-intent~, ~actionAuthorized=false~).
+Stop calling tools and deliver a concise, evidence-grounded Emacs Org-mode engineering report (strict Org-mode syntax ONLY: ~* / **~ headings, ~~code~~ or ~=verbatim=~, ~*bold*~, ~#+begin_src <lang> ... #+end_src~; NEVER Markdown backticks, ~**bold**~, ~##~, or triple backticks) containing:
+1. *Quantitative Engineering Robustness Metrics Table* (exact machine-observed values from ~engineeringMetrics~: ~filesScanned~, ~totalLocScanned~, ~adpFindingsTotal~, ~adpDensityPerKloc~, ~P1-masking~ / ~P2-misplaced~ / ~P3-over-blocking~ / ~P4-bloat~, ~deCatalogCoveragePct~, ~deLibraryRev~, ~robustnessGrade~).
+2. *Repo-Wide Multi-Finding AI Anti-Defensive-Programming & Design Defect Inventory (PR05/PR09)* — list every real defect and inspected hotspot across the repo (file:line, DE pathology P1–P4, verified vs refuted-sound status) so maintainers see the full codebase picture, not just one isolated function.
+3. *Deep Formal Verification & Dual-Witness Closure* for the primary defect (activated DE ~.org~ modules, admitted DAG waves, Quint ITF trace digest, offline ~@TRACE~ alignment, Base-Fail/Patch-Pass regression + baseline functional test results, G2=0 candidate unified diff).
+4. *Nine-Pillar Rigorous Engineering Checklist (~PR01~–~PR09~)* summarizing concrete observed evidence for each of the 9 pillars (~PR01~ Adversarial Reflection, ~PR02~ Architectural Leverage, ~PR03~ Scientific Measurement, ~PR04~ Zero Hardcoding, ~PR05~ Repo-Wide Root-Cause Sweep, ~PR06~ Native-Semantics Extension, ~PR07~ Mathematical Formalization & Code Binding, ~PR08~ Zero Reinvention, ~PR09~ Anti-AI Defensive Programming Audit).

@@ -12,7 +12,7 @@ use super::journal_gateway::JournalGateway;
 use marlin_agent_protocol::{
     ModelEndpoint, ModelGatewayCompletionChoice, ModelGatewayCompletionResponse, ModelGatewayError,
     ModelGatewayFuture, ModelGatewayRequest, ModelGatewayResult, ModelStreamInterruption,
-    assistant_gateway_message, user_gateway_message,
+    ModelStreamSizeLimitExceeded, assistant_gateway_message, user_gateway_message,
 };
 use marlin_agent_sessions::{
     ConversationJournal, ConversationTurnOutcome, ConversationUncertaintyReason,
@@ -72,9 +72,13 @@ fn request() -> ModelGatewayRequest {
 }
 async fn open(storage: InMemoryAgentStorage) -> ConversationJournal<InMemoryAgentStorage> {
     let (p, s, a) = ids();
-    ConversationJournal::open(storage, p, s, a, |_| {})
-        .await
-        .unwrap()
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |_| {},
+    )
+    .await
+    .unwrap()
 }
 
 struct BatchFixture;
@@ -98,7 +102,10 @@ async fn rejected_request_with_unrecordable_terminal_is_not_reported_as_safe() {
                         turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
                         event_id: EventId::new("conversation:00000000000000000001:01-finish")
                             .unwrap(),
-                        event_kind: "fixture.conflicting.event".into(),
+                        event_kind: marlin_agent_storage::SessionEventKind::new(
+                            "fixture.conflicting.event",
+                        )
+                        .unwrap(),
                         causality_parent_event_id: None,
                         body: Vec::new(),
                         created_at_unix_ms: 0,
@@ -155,7 +162,8 @@ async fn failed_thinking_checkpoint_is_not_delivered() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000003",
             )
             .unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -265,16 +273,20 @@ async fn oversized_completion_is_not_committed_and_preserves_the_prefix() {
     stream.next().await.unwrap().unwrap();
     let reason = match stream.next().await.unwrap() {
         Err(ModelGatewayError::StreamInterrupted(
-            reason @ ModelStreamInterruption::CompletionHeapLimit { .. },
+            reason @ ModelStreamInterruption::CompletionHeapLimit(_),
         )) => reason,
         _ => panic!("expected typed completion heap limit"),
     };
     drop(stream);
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(turns[0].partial_text, "first-tail");
     assert!(
         matches!(turns[0].outcome, Some(ConversationTurnOutcome::Uncertain {
@@ -342,9 +354,13 @@ async fn unclassified_stream_failure_never_retires_or_redispatches_the_turn() {
     assert!(gateway.stream(request()).await.is_err());
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(turns[0].partial_text, "first-tail");
     assert!(matches!(
         turns[0].outcome,
@@ -402,10 +418,10 @@ async fn invalid_chunks_preserve_only_accepted_prefix_and_block_replay() {
                 actual: 9,
             }
         } else {
-            ModelStreamInterruption::ChunkTooLarge {
+            ModelStreamInterruption::ChunkTooLarge(ModelStreamSizeLimitExceeded {
                 limit_bytes: marlin_agent_stream::MODEL_STREAM_MAX_CHUNK_BYTES,
                 actual_bytes: marlin_agent_stream::MODEL_STREAM_MAX_CHUNK_BYTES + 1,
-            }
+            })
         };
         assert!(
             matches!(stream.next().await.unwrap(), Err(ModelGatewayError::StreamInterrupted(reason)) if reason == expected)
@@ -413,9 +429,13 @@ async fn invalid_chunks_preserve_only_accepted_prefix_and_block_replay() {
         drop(stream);
         let (p, s, a) = ids();
         let mut turns = Vec::new();
-        let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-            .await
-            .unwrap();
+        let reopened = ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+            |turn| turns.push(turn.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(turns[0].partial_text, "first-tail");
         assert!(
             matches!(turns[0].outcome, Some(ConversationTurnOutcome::Uncertain { reason: ConversationUncertaintyReason::StreamInterrupted { reason } }) if reason == expected)
@@ -445,9 +465,13 @@ async fn interrupted_stream_checkpoints_the_observed_tail_and_remains_unresolved
         assert!(gateway.stream(request()).await.is_err());
         let (p, s, a) = ids();
         let mut turns = Vec::new();
-        let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-            .await
-            .unwrap();
+        let reopened = ConversationJournal::open(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+            |turn| turns.push(turn.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(turns[0].partial_text, "first-tail");
         assert!(
             matches!(turns[0].outcome, Some(ConversationTurnOutcome::Uncertain { reason: ConversationUncertaintyReason::StreamInterrupted { reason } }) if reason == expected)
@@ -533,7 +557,8 @@ async fn idle_checkpoint_failure_is_reported_while_stream_is_open() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000002",
             )
             .unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -595,7 +620,8 @@ async fn failed_checkpoint_never_publishes_its_chunk() {
                 "conversation:00000000000000000001:00-start:chunk:00000000000000000001",
             )
             .unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,
@@ -632,9 +658,13 @@ async fn admission_precedes_gateway_and_completion_precedes_delivery() {
     ));
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         turns[0].outcome,
         Some(ConversationTurnOutcome::Completed { .. })
@@ -698,9 +728,13 @@ async fn mismatched_completion_is_recorded_as_uncertain() {
     assert!(stream.next().await.unwrap().is_err());
     let (p, s, a) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, p, s, a, |turn| turns.push(turn.clone()))
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(p, s, a),
+        |turn| turns.push(turn.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(turns[0].partial_text, "hello");
     assert!(reopened.unfinished().is_some());
     assert!(matches!(
@@ -733,7 +767,8 @@ async fn terminal_storage_conflict_is_not_published_as_a_completion() {
             agent_id,
             turn_id: TurnId::new("conversation:00000000000000000001").unwrap(),
             event_id: EventId::new("conversation:00000000000000000001:01-finish").unwrap(),
-            event_kind: "fixture.conflicting.event".into(),
+            event_kind: marlin_agent_storage::SessionEventKind::new("fixture.conflicting.event")
+                .unwrap(),
             causality_parent_event_id: None,
             body: Vec::new(),
             created_at_unix_ms: 0,

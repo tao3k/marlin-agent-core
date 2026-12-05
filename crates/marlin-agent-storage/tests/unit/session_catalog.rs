@@ -262,7 +262,7 @@ fn session_event(
         agent_id,
         turn_id,
         event_id,
-        event_kind: "tool.output".into(),
+        event_kind: marlin_agent_storage::SessionEventKind::new("tool.output").unwrap(),
         causality_parent_event_id: None,
         body: b"event".to_vec(),
         created_at_unix_ms: 1,

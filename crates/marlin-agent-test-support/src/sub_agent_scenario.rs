@@ -193,6 +193,7 @@ pub fn assert_deterministic_sub_agent_scenario_fixture(
     assert_custom_hook_policy_receipt(fixture.hook_policy());
 }
 
+/// Assert that a routed child sub-agent session and its isolation receipt match the fixture contract.
 pub fn assert_deterministic_sub_agent_session(
     fixture: &DeterministicSubAgentScenarioFixture,
     child_session: &AgentSessionContext,

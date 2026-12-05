@@ -4,3 +4,5 @@
 
 #[path = "unit/intent_case.rs"]
 mod intent_case;
+#[path = "unit/policy.rs"]
+mod policy;

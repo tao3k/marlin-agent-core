@@ -6,18 +6,15 @@
 
 (import (only-in :marlin-agent-core/interface LabContext)
         (only-in :clan/poo/object .get .cc)
-
-        (only-in :clan/poo/mop Fun Type.)
         (only-in :clan/poo/number UInt)
-        (only-in :clan/poo/type Record String True))
+        (only-in :clan/poo/type Bytes Exactly Fun Record String True Type.))
 
 (export DeckScopeContract DeckActorRuntime)
 
 (def DeckMetadata (Record module-id: [String] version: [UInt]))
 (def TurnVector (.cc Type. '.element? vector?))
 (def MessageIds (.cc Type. '.element? u64vector?))
-(def ScopeBytes (.cc Type. '.element? u8vector?))
-(def ScopeEncoder (Fun ScopeBytes <- TurnVector))
+(def ScopeEncoder (Fun Bytes <- TurnVector))
 (def FactoryProcedure (.cc Type. '.element? procedure?))
 (def DeckActorRuntime
   (Record factory: [FactoryProcedure] mailbox-factory: [FactoryProcedure]
@@ -32,5 +29,7 @@
           close: [(Fun MessageIds <-)]))
 (def DeckScopeContract
   (.cc (Record metadata: [DeckMetadata]
+               program-entry: [(Exactly 'marlin-agent-core/deck-runtime/entry)]
+               program-runtime-imports: [(Exactly '())]
                open: [(Fun DeckActorRuntime <- (.get LabContext admission-type) ScopeEncoder)])
        identity: 'marlin/deck-runtime))

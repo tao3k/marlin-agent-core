@@ -236,7 +236,7 @@ fn to_session_event_record(
         agent_id: StorageAgentId::new(event.agent_id)?,
         turn_id: StorageTurnId::new(event.turn_id)?,
         event_id: StorageEventId::new(event.event_id)?,
-        event_kind: event.event_kind,
+        event_kind: marlin_agent_storage::SessionEventKind::new(event.event_kind)?,
         causality_parent_event_id: event
             .causality_parent_event_id
             .map(StorageEventId::new)

@@ -11,6 +11,7 @@ use gerbil_scheme::{
     CollectionKind, NativeError as SchemeVmError, NumericBuffer, RootedSchemeObject,
 };
 
+/// Identifier of a Deck runtime module published by the Scheme bootstrap receipt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DeckRuntimeModuleId(pub(crate) String);
@@ -21,6 +22,7 @@ impl DeckRuntimeModuleId {
     }
 }
 
+/// Typed startup metadata published by the linked Scheme Deck runtime module.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct DeckRuntimeMetadata {
@@ -63,6 +65,7 @@ impl DeckRuntimeMetadata {
     }
 }
 
+/// Errors returned while decoding Deck runtime metadata from a Scheme projection.
 #[cfg(feature = "actor-runtime")]
 #[derive(Debug, thiserror::Error)]
 pub enum DeckRuntimeMetadataError {

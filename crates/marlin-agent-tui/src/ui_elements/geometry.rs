@@ -3,7 +3,6 @@
 
 //! Generic layout, extent resolution and hit testing.
 
-use super::core::resolve_choice;
 use marlin_agent_ui::{UiComponentId, UiElement, UiScrollTarget, UiSize};
 use ratatui::{
     layout::Rect,
@@ -11,12 +10,49 @@ use ratatui::{
 };
 use std::cell::RefCell;
 
+/// Resolve Scheme's ordered conditional presentation against host-supplied facts.
+pub fn resolve_choice<'a>(
+    mut element: &'a UiElement,
+    facts: &dyn Fn(&UiComponentId) -> bool,
+) -> &'a UiElement {
+    while let UiElement::Choice { cases, fallback } = element {
+        element = cases
+            .iter()
+            .find_map(|(fact, view)| facts(fact).then_some(view))
+            .unwrap_or(fallback);
+    }
+    element
+}
+
+/// Compute the same title and body rectangles for painting and hit testing.
+pub(super) fn panel_areas(area: Rect, bordered: bool, titled: bool) -> (Rect, Rect) {
+    if bordered {
+        let title = Rect::new(
+            area.x.saturating_add(1),
+            area.y,
+            area.width.saturating_sub(2),
+            1,
+        );
+        return (title, Block::default().borders(Borders::ALL).inner(area));
+    }
+    let title_height = u16::from(titled && area.height > 0);
+    let title = Rect::new(area.x, area.y, area.width, title_height);
+    let body = Rect::new(
+        area.x,
+        area.y.saturating_add(title_height),
+        area.width,
+        area.height.saturating_sub(title_height),
+    );
+    (title, body)
+}
+
 /// Geometry emitted by the same traversal that paints a declarative tree.
 #[derive(Debug)]
 pub struct HitRegion {
     pub id: UiComponentId,
     pub area: Rect,
     scroll_target: Option<HitScrollTarget>,
+    command: bool,
 }
 
 #[derive(Debug)]
@@ -38,6 +74,14 @@ impl HitRegion {
             id: id.clone(),
             area,
             scroll_target,
+            command: false,
+        }
+    }
+
+    pub(super) fn command(id: &UiComponentId, area: Rect) -> Self {
+        Self {
+            command: true,
+            ..Self::new(id, area, None)
         }
     }
 
@@ -363,6 +407,15 @@ pub(super) fn layout_scrolled_children<'tree>(
 
 /// Map a declarative region tree to terminal rectangles without painting it.
 ///
+/// Inputs for laying out hit regions in a declarative UI tree.
+#[derive(Clone, Copy)]
+pub struct UiLayoutRequest<'a> {
+    pub element: &'a UiElement,
+    pub area: Rect,
+    pub extent: &'a dyn Fn(&UiComponentId) -> Extent,
+    pub facts: &'a dyn Fn(&UiComponentId) -> bool,
+}
+
 /// `regions` is appended in traversal order; callers clear it for each layout.
 pub fn layout_regions(
     element: &UiElement,
@@ -370,30 +423,37 @@ pub fn layout_regions(
     extent: &dyn Fn(&UiComponentId) -> Extent,
     regions: &mut Vec<HitRegion>,
 ) {
-    layout_regions_with_facts(element, area, extent, regions, &|_| false);
+    layout_regions_with_facts(
+        UiLayoutRequest {
+            element,
+            area,
+            extent,
+            facts: &|_| false,
+        },
+        regions,
+    );
 }
 
 /// Lay out the selected branches using the same facts as painting.
-pub fn layout_regions_with_facts(
-    element: &UiElement,
-    area: Rect,
-    extent: &dyn Fn(&UiComponentId) -> Extent,
-    regions: &mut Vec<HitRegion>,
-    facts: &dyn Fn(&UiComponentId) -> bool,
-) {
-    layout_regions_with_scroll(element, area, extent, regions, facts, &|_| 0);
+pub fn layout_regions_with_facts(request: UiLayoutRequest<'_>, regions: &mut Vec<HitRegion>) {
+    layout_regions_with_scroll(request, regions, &|_| 0);
 }
 
 /// Lay out the same scrolled tree as painting, retaining visible hit regions.
 pub fn layout_regions_with_scroll(
-    element: &UiElement,
-    area: Rect,
-    extent: &dyn Fn(&UiComponentId) -> Extent,
+    request: UiLayoutRequest<'_>,
     regions: &mut Vec<HitRegion>,
-    facts: &dyn Fn(&UiComponentId) -> bool,
     offset: &dyn Fn(&UiComponentId) -> usize,
 ) {
-    layout_regions_inner(element, area, extent, regions, facts, offset, 0);
+    layout_regions_inner(
+        request.element,
+        request.area,
+        request.extent,
+        regions,
+        request.facts,
+        offset,
+        0,
+    );
 }
 
 fn layout_regions_inner(
@@ -449,8 +509,13 @@ fn layout_regions_inner(
         UiElement::Sized { child, .. } => {
             layout_regions_inner(child, area, extent, regions, facts, offset, skip);
         }
-        UiElement::Panel { child, .. } => {
-            let inner = Block::default().borders(Borders::ALL).inner(area);
+        UiElement::Panel {
+            border_tone,
+            title,
+            child,
+            ..
+        } => {
+            let (_, inner) = panel_areas(area, border_tone.is_some(), title.is_some());
             layout_regions_inner(child, inner, extent, regions, facts, offset, skip);
         }
         UiElement::Rows(children) | UiElement::Columns(children) => {
@@ -478,6 +543,13 @@ pub fn hit_test(regions: &[HitRegion], x: u16, y: u16) -> Option<&HitRegion> {
             && y >= region.area.y
             && y < region.area.bottom()
     })
+}
+
+/// Resolve a command only from its visible painted cells.
+pub fn hit_test_command(regions: &[HitRegion], x: u16, y: u16) -> Option<&UiComponentId> {
+    hit_test(regions, x, y)
+        .filter(|region| region.command)
+        .map(|region| &region.id)
 }
 
 /// Find the innermost scrollable ancestor at a terminal cell.

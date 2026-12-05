@@ -38,7 +38,7 @@ fn session_browser_requests_one_page_at_a_time_and_advances() {
                     session_id: sid(&format!("s{index:02}")),
                     turn_id: TurnId::new("turn").unwrap(),
                     event_id: EventId::new("event").unwrap(),
-                    event_kind: "test".into(),
+                    event_kind: marlin_agent_storage::SessionEventKind::new("test").unwrap(),
                     causality_parent_event_id: None,
                     body: Vec::new(),
                     created_at_unix_ms: 0,
@@ -127,18 +127,22 @@ fn opening_unfinished_or_invalid_sessions_preserves_ownership_boundaries() {
     let mut current = runtime
         .block_on(ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            sid("current"),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                sid("current"),
+                agent.clone(),
+            ),
             |_| {},
         ))
         .unwrap();
     runtime.block_on(async {
         let mut unfinished = ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            sid("unfinished"),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                sid("unfinished"),
+                agent.clone(),
+            ),
             |_| {},
         )
         .await
@@ -147,9 +151,11 @@ fn opening_unfinished_or_invalid_sessions_preserves_ownership_boundaries() {
         unfinished.checkpoint(id, "partial", 2).await.unwrap();
         let mut foreign = ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            sid("foreign"),
-            AgentId::new("agent:other").unwrap(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                sid("foreign"),
+                AgentId::new("agent:other").unwrap(),
+            ),
             |_| {},
         )
         .await
@@ -206,18 +212,22 @@ fn replay_budget_rejection_does_not_replace_current_session() {
     let mut current = runtime
         .block_on(ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            sid("current"),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                sid("current"),
+                agent.clone(),
+            ),
             |_| {},
         ))
         .unwrap();
     runtime.block_on(async {
         let mut target = ConversationJournal::open(
             storage.clone(),
-            project.clone(),
-            sid("target"),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                sid("target"),
+                agent.clone(),
+            ),
             |_| {},
         )
         .await

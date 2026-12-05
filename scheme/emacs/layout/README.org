@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 tao3k team and Contributors
+# SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
+
+#+title: Marlin / ui-layout - Layout policy
+#+language: en
+
+* Responsibility
+
+Defines the main window, Modeline and Minibuffer layout. Geometry, scrolling and hit
+regions share one projection.
+
+=minibuffer.ss= declares three uses of the bottom of the frame. The echo
+area presents transient key sequences and messages. The Minibuffer reads
+chat drafts, command arguments and history queries. The Modeline in
+=ui-modeline= presents persistent window state, including the editing mode.
+This follows the shared-window behavior documented in Emacs's =screen.texi=.
+
+One projected echo policy defines priorities, formatting, lifetime and
+whether the next input clears a message. The same selected text appears on
+the idle row, underneath Keypad or Hydra, or beside an active input.
+An active prompt keeps its query when a message arrives. Echo messages
+expire or clear at the next command, while details remain in =*Messages*=.
+Keypad and Hydra use the available height, with smaller margins on short
+terminals.
+
+* Interface and contracts
+
+=interface.ss= declares the Module. =types.ss= and =config.ss= own its contracts
+and scope assembly. UiLayoutScope and its layout constructors and bounds.
+Consumers access selected exports through =marlin-agent-core.init.exports=.
+
+* Build and verification
+
+[[file:../init.ss][init.ss]] selects this module. Its Build role, if present,
+contributes to the package's =std-make-spec=. See the
+[[file:../README.org][Scheme package README]] for the shared build and test commands.

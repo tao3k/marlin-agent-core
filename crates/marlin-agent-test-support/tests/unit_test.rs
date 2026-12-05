@@ -8,12 +8,16 @@ mod agent_graph_readiness;
 mod graph_policy;
 #[path = "unit/hook.rs"]
 mod hook;
+#[path = "unit/policy.rs"]
+mod policy;
 #[path = "unit/project_runtime_read_model.rs"]
 mod project_runtime_read_model;
 #[path = "unit/replay.rs"]
 mod replay;
 #[path = "unit/runtime_environment.rs"]
 mod runtime_environment;
+#[path = "unit/runtime_fixtures.rs"]
+mod runtime_fixtures;
 #[path = "unit/stability.rs"]
 mod stability;
 #[path = "unit/stream.rs"]

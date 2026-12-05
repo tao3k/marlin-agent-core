@@ -5,7 +5,7 @@
 use super::output_limit::OutputLimit;
 use marlin_agent_protocol::{
     ModelGatewayCompletionChoice, ModelGatewayCompletionResponse, ModelGatewayError,
-    ModelStreamInterruption, assistant_gateway_message,
+    ModelStreamInterruption, ModelStreamSizeLimitExceeded, assistant_gateway_message,
 };
 use marlin_agent_stream::{ModelStreamChunk, ModelStreamEvent, ModelThinkingChunk};
 
@@ -44,9 +44,12 @@ fn completion_counts_reserved_metadata_and_all_choices_before_queueing() {
     let mut limit = OutputLimit::new(16);
     assert!(
         matches!(limit.check(&ModelStreamEvent::Completed { response }),
-        Err(ModelGatewayError::StreamInterrupted(ModelStreamInterruption::CompletionHeapLimit {
-            limit_bytes: super::output_limit::MAX_COMPLETION_HEAP_BYTES, actual_bytes
-        })) if actual_bytes == actual)
+        Err(ModelGatewayError::StreamInterrupted(ModelStreamInterruption::CompletionHeapLimit(
+            ModelStreamSizeLimitExceeded {
+                limit_bytes: super::output_limit::MAX_COMPLETION_HEAP_BYTES,
+                actual_bytes,
+            }
+        ))) if actual_bytes == actual)
     );
 }
 
@@ -62,7 +65,7 @@ fn completion_counts_the_combined_capacity_of_multiple_choices() {
     assert!(matches!(
         OutputLimit::new(16).check(&ModelStreamEvent::Completed { response }),
         Err(ModelGatewayError::StreamInterrupted(
-            ModelStreamInterruption::CompletionHeapLimit { .. }
+            ModelStreamInterruption::CompletionHeapLimit(_)
         ))
     ));
 }

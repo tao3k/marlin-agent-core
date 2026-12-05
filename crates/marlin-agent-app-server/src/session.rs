@@ -55,6 +55,13 @@ use crate::{
 pub(crate) type WatchStream = Pin<Box<dyn Stream<Item = Result<SessionTurnEvent, Status>> + Send>>;
 const ADMISSION_PAGE_BODY_BUDGET: NonZeroU32 = NonZeroU32::new(8 * 1024 * 1024).unwrap();
 
+/// Select whether the transport opens a new Session or resolves an existing binding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionOpen {
+    Create,
+    Existing,
+}
+
 /// One authorized project/Session binding. All service clones share its owner.
 #[derive(Clone)]
 pub struct SessionBinding<S> {
@@ -538,9 +545,11 @@ async fn admit<S: SessionEventStore + Clone + 'static>(
         let mut history_error = None;
         let replay = ConversationJournal::open_controlled_bounded(
             owner.storage.clone(),
-            owner.project.clone(),
-            owner.session.clone(),
-            owner.agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                owner.project.clone(),
+                owner.session.clone(),
+                owner.agent.clone(),
+            ),
             ADMISSION_PAGE_BODY_BUDGET,
             |turn| {
                 if matches!(

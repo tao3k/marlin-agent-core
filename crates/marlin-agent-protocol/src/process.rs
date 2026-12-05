@@ -17,6 +17,7 @@ pub trait ProcessMemorySampler: std::fmt::Debug + Send + Sync {
     fn sample(&self, direct_child_pids: &[u32]) -> io::Result<ProcessMemorySample>;
 }
 
+/// Typed specification of a bounded child process invocation.
 #[derive(Debug)]
 pub struct BoundedProcessRequest {
     pub program: OsString,
@@ -38,12 +39,14 @@ impl ProcessEnvironmentPolicy {
     pub const CLEAN_PATH: &'static str =
         "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 }
+/// Captured bounded stdout and exit status from a completed child process.
 #[derive(Debug)]
 pub struct BoundedProcessOutput {
     pub stdout: Vec<u8>,
     pub exit_code: Option<i32>,
     pub success: bool,
 }
+/// Typed execution failure returned by a `BoundedProcessExecutor`.
 #[derive(Debug)]
 pub enum ProcessExecutionError {
     Io(io::Error),

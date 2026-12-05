@@ -4,6 +4,7 @@
 
 //! Controlled harness runtime for scenario execution and evidence capture.
 
+use marlin_agent_gitops::working_copy::{WorkingCopyCommandStatus, WorkingCopyIsolationReceipt};
 use marlin_agent_kernel::{GraphLoopController, GraphLoopKernel};
 use marlin_agent_protocol::{
     AgentEvent, AgentEventTopic, AgentExecutionTrace, AgentSpanName, AgentTraceSpanRecord,
@@ -13,7 +14,6 @@ use marlin_agent_protocol::{
 };
 use marlin_agent_runtime::{
     CancellationToken, RuntimeEnvironment, RuntimeEventStream, TokioAgentRuntime,
-    WorkingCopyCommandStatus, WorkingCopyIsolationReceipt,
 };
 use marlin_gerbil_ir::{ReleaseGateSpec, ReleaseTopologySpec};
 use std::time::{Duration, Instant};
@@ -160,7 +160,8 @@ impl AgentHarnessRuntime {
             graph_id = request.graph.graph_id.as_str()
         );
         let task = kernel.spawn_execution(request, &self.runtime);
-        let result = match task.join().await {
+        let (join_result, events) = self.join_draining_events(task.join()).await;
+        let result = match join_result {
             Ok(result) => result,
             Err(error) => GraphLoopExecutionResult::failed(
                 RuntimePlanSnapshot {
@@ -172,7 +173,6 @@ impl AgentHarnessRuntime {
             ),
         };
         let assertion = self.assert_scenario_evidence(scenario).err();
-        let events = self.drain_ready_events();
         let duration = started_at.elapsed();
         record_result_span(&result, events.len(), duration);
         let trace_spans = span_recorder.spans();
@@ -193,26 +193,74 @@ impl AgentHarnessRuntime {
         let span_recorder = TraceRecorder::new();
         let _span_guard = span_recorder.install();
         let _harness_span = graph_loop_harness_span(scenario, &request);
-        let iteration_reports = self.join_graph_loop_controller(controller, request).await;
+        let (iteration_reports, events) = self
+            .join_graph_loop_controller_draining_events(controller, request)
+            .await;
         let trace_spans = span_recorder.spans();
 
-        self.finish_graph_loop_execution(scenario, started_at, trace_spans, iteration_reports)
+        self.finish_graph_loop_execution(
+            scenario,
+            started_at,
+            trace_spans,
+            iteration_reports,
+            events,
+        )
     }
 
-    async fn join_graph_loop_controller<C>(
-        &self,
+    async fn join_graph_loop_controller_draining_events<C>(
+        &mut self,
         controller: &C,
         request: GraphLoopRunRequest,
-    ) -> Vec<GraphLoopIterationReport>
+    ) -> (Vec<GraphLoopIterationReport>, Vec<AgentEvent>)
     where
         C: GraphLoopController,
     {
         let (run_id, graph_id) = graph_loop_request_identity(&request);
         let task = controller.spawn_loop(request, &self.runtime);
-        match task.join().await {
+        let (join_result, events) = self.join_draining_events(task.join()).await;
+        let reports = match join_result {
             Ok(iteration_reports) => iteration_reports,
             Err(error) => vec![graph_loop_join_failure_report(run_id, graph_id, error)],
+        };
+        (reports, events)
+    }
+
+    /// Concurrently drains `self.events` while awaiting `join_fut` so bounded
+    /// event channels never self-deadlock on `context.emit(...).await` during
+    /// multi-iteration Graph Loops.
+    async fn join_draining_events<F, T>(&mut self, join_fut: F) -> (T, Vec<AgentEvent>)
+    where
+        F: std::future::Future<Output = T>,
+    {
+        enum PollStep<T> {
+            Joined(T),
+            Event(Option<AgentEvent>),
         }
+
+        let mut join_fut = std::pin::pin!(join_fut);
+        let mut collected = Vec::new();
+        let output = loop {
+            let step = {
+                let mut recv_fut = std::pin::pin!(self.events.recv());
+                std::future::poll_fn(|cx| {
+                    if let std::task::Poll::Ready(res) = join_fut.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(PollStep::Joined(res));
+                    }
+                    if let std::task::Poll::Ready(ev) = recv_fut.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(PollStep::Event(ev));
+                    }
+                    std::task::Poll::Pending
+                })
+                .await
+            };
+            match step {
+                PollStep::Joined(res) => break res,
+                PollStep::Event(Some(event)) => collected.push(event),
+                PollStep::Event(None) => break join_fut.await,
+            }
+        };
+        collected.extend(self.drain_ready_events());
+        (output, collected)
     }
 
     fn finish_graph_loop_execution(
@@ -221,9 +269,9 @@ impl AgentHarnessRuntime {
         started_at: Instant,
         trace_spans: Vec<AgentTraceSpanRecord>,
         iteration_reports: Vec<GraphLoopIterationReport>,
+        events: Vec<AgentEvent>,
     ) -> AgentHarnessGraphLoopExecutionReport {
         let assertion = self.assert_scenario_evidence(scenario).err();
-        let events = self.drain_ready_events();
         let duration = started_at.elapsed();
         record_final_iteration_span(&iteration_reports, events.len(), duration);
 

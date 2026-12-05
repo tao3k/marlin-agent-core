@@ -4,3 +4,10 @@
 
 #[path = "unit/harness/mod.rs"]
 mod harness;
+#[path = "unit/policy.rs"]
+mod policy;
+#[cfg(feature = "live-weaver")]
+#[path = "unit/r3_confinement.rs"]
+mod r3_confinement;
+#[path = "unit/runtime_repair_loop.rs"]
+mod runtime_repair_loop;

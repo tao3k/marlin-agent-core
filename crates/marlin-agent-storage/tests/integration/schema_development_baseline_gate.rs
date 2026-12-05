@@ -5,7 +5,7 @@
 
 use marlin_agent_storage::{TursoAgentStorage, TursoAgentStorageConfig, TursoOptimizationProfile};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn turso_bootstrap_reports_development_baseline_and_tables() {
     let tempdir = tempfile::tempdir().expect("create tempdir");
     let database_path = tempdir.path().join("agent-storage.db");

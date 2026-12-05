@@ -2,11 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-# Anthropic-compatible DeepSeek route. The base URL and API key come from
-# ANTHROPIC_BASE_URL (for DeepSeek: https://api.deepseek.com/anthropic)
-# and ANTHROPIC_API_KEY when not specified here.
+# Switch active model in one line (or override via MARLIN_MODEL / MARLIN_LIVE_EVAL_MODEL)
+# without ever commenting out provider profiles below.
+# Available aliases: "openai", "openai-responses", "deepseek-v4-pro", "default"
+active_model = "openai"
+
+# Fallback Anthropic-compatible route. The base URL and API key come from
+# ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY when not specified here.
 provider = "deepseek"
-model = "deepseek-v4-pro"
+model = "deepseek-flash"
 protocol = "anthropic"
 credential_env = "ANTHROPIC_API_KEY"
 timeout_seconds = 120
@@ -18,27 +22,37 @@ timeout_seconds = 120
 # memory_limit_bytes = 3221225472
 # command_reservation_bytes = 268435456
 
-# Optional Anthropic thinking settings; provider/model support varies.
-# [anthropic]
+# Optional Anthropic thinking / output budget settings; provider/model support varies.
+[anthropic]
+max_tokens = 16384
 # thinking = { type = "adaptive" }
 # effort = "low"
-# max_tokens = 8192
 # Manual mode instead: thinking = { type = "enabled", budget_tokens = 4096 }
 
-# OpenAI alternative (comment the Anthropic fields above before enabling).
-# provider = "openai"
-# model = "gpt-4.1-mini"
-# endpoint = "https://api.openai.com/v1/responses"
-# protocol = "open-ai-responses"
-# credential_env = "OPENAI_API_KEY"
+# OpenAI Chat Completions route driven by OPENAI_BASE_URL + OPENAI_MODEL + OPENAI_API_KEY.
+[models.openai]
+provider = "openai"
+protocol = "open-ai"
+base_url_env = "OPENAI_BASE_URL"
+model_env = "OPENAI_MODEL"
+credential_env = "OPENAI_API_KEY"
 
-# Optional named model, selected with M-x model alternate.
-# [models.alternate]
-# provider = "openai"
-# model = "gpt-4.1"
-# endpoint = "https://api.openai.com/v1/responses"
-# protocol = "open-ai-responses"
-# credential_env = "OPENAI_API_KEY"
+# OpenAI Responses API route driven by OPENAI_BASE_URL + OPENAI_MODEL + OPENAI_API_KEY.
+[models.openai-responses]
+provider = "openai"
+protocol = "open-ai-responses"
+base_url_env = "OPENAI_BASE_URL"
+model_env = "OPENAI_MODEL"
+credential_env = "OPENAI_API_KEY"
+
+# DeepSeek V4 Pro shares the Anthropic environment with the fallback default route.
+# Use M-x models to list routes, M-x model <alias> to switch live without editing TOML.
+[models.deepseek-v4-pro]
+provider = "deepseek"
+model = "deepseek-v4-pro"
+protocol = "anthropic"
+credential_env = "ANTHROPIC_API_KEY"
+anthropic = { max_tokens = 16384 }
 
 # Optional local conversation journal; the parent directory must exist.
 # [session]

@@ -13,8 +13,9 @@ use marlin_agent_protocol::{
     assistant_gateway_message,
 };
 use marlin_agent_runtime::{
-    ModelToolCatalog, ModelToolDeclaration, ModelToolOffer, ModelToolOutcome, RuntimeContext,
-    RuntimeFuture, ShellToolDeclarationRequest, TokioAgentRuntime, ToolRuntime,
+    ModelToolCapability, ModelToolCatalog, ModelToolDeclaration, ModelToolOffer, ModelToolOutcome,
+    RuntimeContext, RuntimeFuture, TokioAgentRuntime, ToolDeclarationRequest, ToolParameterName,
+    ToolParameterSpec, ToolRuntime,
 };
 use marlin_agent_sessions::{
     ConversationJournal, ConversationToolReviewDecision, ConversationToolReviewRequest,
@@ -33,10 +34,14 @@ fn tool_request() -> ModelGatewayRequest {
     })
 }
 fn tool_declaration() -> ModelToolDeclaration {
-    ModelToolDeclaration::shell(ShellToolDeclarationRequest {
+    ModelToolDeclaration::from_request(ToolDeclarationRequest {
         name: ModelToolName::new("read_marker").unwrap(),
         description: "Read a marker".into(),
-        argument: "command".into(),
+        capability: ModelToolCapability::Shell,
+        parameters: vec![
+            ToolParameterSpec::required_string(ToolParameterName::new("command").unwrap(), "")
+                .unwrap(),
+        ],
         timeout_seconds: 5,
         output_limit: 1024,
     })
@@ -154,9 +159,13 @@ async fn unoffered_tool_call_never_becomes_a_reviewable_request() {
     ));
     let (project, session, agent) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone());
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| {
+            turns.push(turn.clone());
+        },
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());
@@ -180,9 +189,13 @@ async fn tool_definition_without_runtime_handler_is_not_dispatched() {
     ));
     let (project, session, agent) = ids();
     let mut replayed = 0;
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| replayed += 1)
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| replayed += 1,
+    )
+    .await
+    .unwrap();
     assert_eq!(replayed, 0);
     assert!(reopened.pending_tool_request().is_none());
 }
@@ -230,9 +243,13 @@ async fn review_handle_commits_handler_result_after_one_durable_claim() {
             .is_err()
     );
     let (project, session, agent) = ids();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |_| {})
-        .await
-        .unwrap();
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |_| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(
         reopened.pending_tool_request().unwrap().status(),
         ConversationToolReviewStatus::ResultsCommitted
@@ -285,9 +302,11 @@ async fn committed_results_continue_the_provider_with_exact_correlated_messages(
     assert!(gateway.stream(continuation).await.is_err());
     let (project, session, agent) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());
@@ -344,9 +363,11 @@ async fn review_handle_rejection_continues_without_a_claim_or_result() {
     assert!(answer.next().await.is_none());
     let (project, session, agent) = ids();
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(reopened.pending_tool_request().is_none());

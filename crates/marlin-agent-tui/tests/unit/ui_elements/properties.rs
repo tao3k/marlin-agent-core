@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 use crate::ui_elements::{
-    Extent, UiRenderInputs, hit_test, hit_test_scroll, layout_regions_with_facts,
-    layout_regions_with_scroll, render_prompt, render_with_facts, render_with_regions,
-    render_with_scroll, resolve_choice,
+    CursorPosition, Extent, UiLayoutRequest, UiPromptRenderRequest, UiRenderInputs,
+    UiThemeRenderRequest, UiTreeRenderRequest, hit_test, hit_test_scroll,
+    layout_regions_with_facts, layout_regions_with_scroll, render_prompt, render_with_facts,
+    render_with_regions, render_with_scroll, resolve_choice,
 };
 use marlin_agent_ui::{
     UiComponentId, UiElement, UiSpan, UiTemplateSpan, UiTemplateValue, UiTheme, UiTone,
@@ -35,9 +36,29 @@ proptest! {
         let inputs = UiRenderInputs { theme: &theme, offset: &|_| 0, facts: &|_| false, extent: &extent, bindings: &[] };
         let mut expected = Vec::new();
         let mut painted = Vec::new();
-        layout_regions_with_facts(&tree, area, &extent, &mut expected, inputs.facts);
+        layout_regions_with_facts(
+            UiLayoutRequest {
+                element: &tree,
+                area,
+                extent: &extent,
+                facts: inputs.facts,
+            },
+            &mut expected,
+        );
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| render_with_facts(frame, area, &tree, &mut painted, &inputs)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_with_facts(
+                    frame,
+                    UiTreeRenderRequest {
+                        area,
+                        element: &tree,
+                        inputs: &inputs,
+                    },
+                    &mut painted,
+                )
+            })
+            .unwrap();
         let snapshot = |regions: Vec<crate::ui_elements::HitRegion>| regions.into_iter().map(|r| { let target = r.scroll_target().map(str::to_owned); (r.id, r.area, target) }).collect::<Vec<_>>();
         prop_assert_eq!(snapshot(painted), snapshot(expected));
     }
@@ -97,10 +118,29 @@ proptest! {
         let query = "x".repeat(length);
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         let mut cursor = None;
-        terminal.draw(|frame| cursor = render_prompt(frame, frame.area(), &tree, &inputs, "query", &query)).unwrap();
+        terminal
+            .draw(|frame| {
+                cursor = render_prompt(
+                    frame,
+                    UiPromptRenderRequest {
+                        area: frame.area(),
+                        element: &tree,
+                        inputs: &inputs,
+                        field: "query",
+                        value: &query,
+                    },
+                )
+            })
+            .unwrap();
         let available = usize::from(width).saturating_sub(2).saturating_sub(1);
         let visible = length.min(available);
-        prop_assert_eq!(cursor, Some(((2 + visible).min(usize::from(width - 1)) as u16, 0)));
+        prop_assert_eq!(
+            cursor,
+            Some(CursorPosition {
+                x: (2 + visible).min(usize::from(width - 1)) as u16,
+                y: 0,
+            })
+        );
         for column in 2..(2 + visible) {
             prop_assert_eq!(terminal.backend().buffer()[(column as u16, 0)].symbol(), "x");
         }
@@ -134,10 +174,32 @@ proptest! {
             child: Box::new(UiElement::Rows(rows)) };
         let mut terminal = Terminal::new(TestBackend::new(8, height)).unwrap();
         let mut regions = Vec::new();
-        terminal.draw(|frame| render_with_scroll(frame, frame.area(), &tree, &UiTheme::default(), &mut regions, &|_| offset)).unwrap();
+        let theme = UiTheme::default();
+        terminal
+            .draw(|frame| {
+                render_with_scroll(
+                    frame,
+                    UiThemeRenderRequest {
+                        area: frame.area(),
+                        element: &tree,
+                        theme: &theme,
+                    },
+                    &mut regions,
+                    &|_| offset,
+                )
+            })
+            .unwrap();
         let mut measured = Vec::new();
-        layout_regions_with_scroll(&tree, Rect::new(0, 0, 8, height), &|_| Extent::Cells(0),
-                                   &mut measured, &|_| false, &|_| offset);
+        layout_regions_with_scroll(
+            UiLayoutRequest {
+                element: &tree,
+                area: Rect::new(0, 0, 8, height),
+                extent: &|_| Extent::Cells(0),
+                facts: &|_| false,
+            },
+            &mut measured,
+            &|_| offset,
+        );
         let snapshot = |items: &[crate::ui_elements::HitRegion]| items.iter()
             .map(|region| (region.id.as_str().to_owned(), region.area, region.scroll_target().map(str::to_owned)))
             .collect::<Vec<_>>();
@@ -162,9 +224,20 @@ proptest! {
         };
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut regions = Vec::new();
-        terminal.draw(|frame| {
-            render_with_regions(frame, frame.area(), &tree, &UiTheme::default(), &mut regions);
-        }).unwrap();
+        let theme = UiTheme::default();
+        terminal
+            .draw(|frame| {
+                render_with_regions(
+                    frame,
+                    UiThemeRenderRequest {
+                        area: frame.area(),
+                        element: &tree,
+                        theme: &theme,
+                    },
+                    &mut regions,
+                );
+            })
+            .unwrap();
         prop_assert!(hit_test_scroll(&regions, width - 1, height - 1).is_some());
         prop_assert!(hit_test_scroll(&regions, width, height - 1).is_none());
         prop_assert!(hit_test_scroll(&regions, width - 1, height).is_none());
@@ -179,7 +252,20 @@ proptest! {
         }).collect());
         let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
         let mut regions = Vec::new();
-        terminal.draw(|frame| render_with_regions(frame, frame.area(), &tree, &UiTheme::default(), &mut regions)).unwrap();
+        let theme = UiTheme::default();
+        terminal
+            .draw(|frame| {
+                render_with_regions(
+                    frame,
+                    UiThemeRenderRequest {
+                        area: frame.area(),
+                        element: &tree,
+                        theme: &theme,
+                    },
+                    &mut regions,
+                )
+            })
+            .unwrap();
         for x in 0..width {
             prop_assert!(hit_test_scroll(&regions, x, 0).is_some());
             prop_assert_eq!(regions.iter().filter(|region| x >= region.area.x && x < region.area.right()).count(), 1);

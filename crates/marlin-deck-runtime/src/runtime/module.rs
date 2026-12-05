@@ -3,8 +3,22 @@
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
 //! An activated Module owns its Actor and timer lifetimes inside the shared VM.
-use super::*;
-use std::num::NonZeroU64;
+use std::{
+    num::NonZeroU64,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
+
+use marlin_agent_context::ContextAdmissionRequest;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    DeckMailboxMetrics, DeckRuntime, DeckRuntimeRejection, Outcome, OwnerMessage,
+    config::MAX_TIMER_DELAY_US,
+};
+
+/// Unique non-zero identifier of an activated Deck module instance.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DeckModuleInstanceId(pub(super) NonZeroU64);
 impl DeckModuleInstanceId {
@@ -12,6 +26,7 @@ impl DeckModuleInstanceId {
         self.0.get()
     }
 }
+/// Unique non-zero identifier of a timer owned by an activated Deck module.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DeckTimerId(pub(super) NonZeroU64);
 impl DeckTimerId {
@@ -19,6 +34,7 @@ impl DeckTimerId {
         self.0.get()
     }
 }
+/// Typed receipt emitted when a Deck module timer fires on the owner thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeckTimerReceipt {
     pub module: DeckModuleInstanceId,
@@ -26,6 +42,7 @@ pub struct DeckTimerReceipt {
     pub due_monotonic_us: u64,
     pub observed_monotonic_us: u64,
 }
+/// Typed receipt emitted after an activated Deck module drains and retires cleanly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeckModuleRetirementReceipt {
     pub module: DeckModuleInstanceId,
@@ -75,7 +92,7 @@ impl DeckContextModule {
         let microseconds = delay.as_nanos().div_ceil(1000);
         let delay_us = u64::try_from(microseconds)
             .ok()
-            .filter(|delay| *delay > 0)
+            .filter(|delay| *delay > 0 && *delay <= MAX_TIMER_DELAY_US)
             .ok_or(DeckRuntimeRejection::TimerDelay)?;
         let (reply, result) = oneshot::channel();
         self.runtime.offer(

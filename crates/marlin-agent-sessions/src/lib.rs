@@ -18,7 +18,7 @@ pub use conversation::{
     CONVERSATION_MAX_CHECKPOINT_SEGMENTS, ConversationCancellationEvidence,
     ConversationCheckpointChannel, ConversationCheckpointSpan, ConversationEvent,
     ConversationEventEntry, ConversationEventReader, ConversationJournal, ConversationJournalError,
-    ConversationPendingToolRequest, ConversationRetirementStatus, ConversationSubmissionId,
+    ConversationJournalScope, ConversationPendingToolRequest, ConversationRetirementStatus, ConversationSubmissionId,
     ConversationTail, ConversationTailState, ConversationTerminalObservation,
     ConversationToolCallResult, ConversationToolContinuationStart, ConversationToolExecutionClaim,
     ConversationToolRequestKey, ConversationToolResultOutcome, ConversationToolResultsReceipt,

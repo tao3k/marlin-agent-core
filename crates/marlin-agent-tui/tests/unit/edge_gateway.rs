@@ -103,9 +103,11 @@ async fn transport_error_is_typed_and_remains_unresolved_after_replay() {
     let agent = AgentId::new("agent:transport").unwrap();
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -121,9 +123,11 @@ async fn transport_error_is_typed_and_remains_unresolved_after_replay() {
         Err(ModelGatewayError::StreamOpenTransport)
     ));
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(matches!(
@@ -177,9 +181,11 @@ async fn ambiguous_open_error_stays_unresolved_after_restart() {
     let calls = Arc::new(AtomicUsize::new(0));
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -197,9 +203,11 @@ async fn ambiguous_open_error_stays_unresolved_after_restart() {
     ));
     assert!(gateway.stream(request()).await.is_err());
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(matches!(
@@ -228,9 +236,11 @@ async fn explicitly_undispatched_request_does_not_block_the_next_turn() {
     let calls = Arc::new(AtomicUsize::new(0));
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -249,9 +259,11 @@ async fn explicitly_undispatched_request_does_not_block_the_next_turn() {
         ));
     }
     let mut turns = Vec::new();
-    let reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(reopened.unfinished().is_none());
@@ -296,9 +308,11 @@ async fn open_timeout_is_recorded_as_unresolved_and_blocks_further_turns() {
     let agent = AgentId::new("agent:edge").unwrap();
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -317,9 +331,11 @@ async fn open_timeout_is_recorded_as_unresolved_and_blocks_further_turns() {
     assert!(gateway.stream(request()).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let mut turns = Vec::new();
-    let mut reopened = ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    let mut reopened = ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert!(matches!(
