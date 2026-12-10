@@ -448,6 +448,11 @@ message UiSelectListRowEvent {
   string row_id = 2;
 }
 
+message UiSchemeActionEvent {
+  string action = 1;
+  optional string argument = 2;
+}
+
 message DispatchUiEventRequest {
   string session_id = 1;
   uint64 expected_generation = 2;
@@ -458,6 +463,7 @@ message DispatchUiEventRequest {
     string select_buffer = 6;
     UiSelectListRowEvent select_list_row = 7;
     string record_command = 8;
+    UiSchemeActionEvent scheme_action = 9;
   }
 }
 

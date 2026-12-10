@@ -87,6 +87,7 @@ fn build_mygo_host_command(gate_id: &str, turso_path: Option<&Path>) -> Command 
         .env("MARLIN_BRIDGE_TOKEN", "test-token")
         .env("MARLIN_BRIDGE_REAL_SESSION", "1")
         .env("MARLIN_BRIDGE_CHUNK_DELAY_MS", "1")
+        .env("MARLIN_BRIDGE_SEED_DEMO_GATE", "1")
         .env("MARLIN_BRIDGE_GATE_ID", gate_id)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

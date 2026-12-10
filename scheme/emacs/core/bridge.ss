@@ -22,7 +22,8 @@
                  marlin-emacs-project-consult-sources)
         "../../ui-elements/bridge-record.ss"
         "../../ui-elements/mygo-view.ss")
-(export EmacsBridgeModule)
+(export EmacsBridgeModule
+        emacs-apply-command)
 
 (def *emacs-session* (marlin-emacs-make-session))
 
@@ -30,13 +31,13 @@
   (let ((n (string->number (str-trim s))))
     (if (exact-integer? n) n default)))
 
-(def (emacs-state-records)
-  (let* ((kr (.get *emacs-session* kill-ring))
-         (mr (.get *emacs-session* global-mark-ring))
-         (jl (.get *emacs-session* jump-list))
-         (hooks (.get *emacs-session* hooks))
-         (bms (.get *emacs-session* bookmarks))
-         (yank (or (marlin-emacs-yank-current *emacs-session*) "")))
+(def (emacs-state-records session)
+  (let* ((kr (.get session kill-ring))
+         (mr (.get session global-mark-ring))
+         (jl (.get session jump-list))
+         (hooks (.get session hooks))
+         (bms (.get session bookmarks))
+         (yank (or (marlin-emacs-yank-current session) "")))
     (list
       (make-bridge-record-vec
         "emacs:state:summary"
@@ -53,8 +54,8 @@
               (cons "bookmarks_count" (number->string (length bms)))
               (cons "yank_current" yank))))))
 
-(def (emacs-kill-ring-records)
-  (let* ((kr (.get *emacs-session* kill-ring))
+(def (emacs-kill-ring-records session)
+  (let* ((kr (.get session kill-ring))
          (entries (.get kr entries))
          (yank-idx (.get kr yank-index)))
     (let loop ((rem entries) (i 0) (acc '()))
@@ -73,8 +74,8 @@
                             (cons "current" (if (= i yank-idx) "true" "false"))))
                     acc))))))
 
-(def (emacs-mark-ring-records)
-  (let ((entries (.get *emacs-session* global-mark-ring)))
+(def (emacs-mark-ring-records session)
+  (let ((entries (.get session global-mark-ring)))
     (let loop ((rem entries) (i 0) (acc '()))
       (if (null? rem)
         (reverse acc)
@@ -91,8 +92,8 @@
                         (list (cons "buffer" (.get m buffer-id))))
                       acc)))))))
 
-(def (emacs-jump-list-records)
-  (let ((entries (.get (.get *emacs-session* jump-list) entries)))
+(def (emacs-jump-list-records session)
+  (let ((entries (.get (.get session jump-list) entries)))
     (let loop ((rem entries) (i 0) (acc '()))
       (if (null? rem)
         (reverse acc)
@@ -132,9 +133,9 @@
                               (cons "async" (if (vector-ref row 5) "true" "false"))))
                       acc)))))))
 
-(def (emacs-project-picker)
-  (let* ((jumps (emacs-jump-list-records))
-         (marks (emacs-mark-ring-records))
+(def (emacs-project-picker session)
+  (let* ((jumps (emacs-jump-list-records session))
+         (marks (emacs-mark-ring-records session))
          (jump-items
            (let loop ((rem jumps) (i 0) (acc '()))
              (if (null? rem)
@@ -174,10 +175,10 @@
                              acc)))))))
     (append jump-items mark-items)))
 
-(def (emacs-project-view)
-  (let* ((kills (emacs-kill-ring-records))
-         (marks (emacs-mark-ring-records))
-         (jumps (emacs-jump-list-records))
+(def (emacs-project-view session)
+  (let* ((kills (emacs-kill-ring-records session))
+         (marks (emacs-mark-ring-records session))
+         (jumps (emacs-jump-list-records session))
          (header (mygo-header
                    (list (mygo-badge "EMACS STATE" "accent")
                          (mygo-text (string-append "Kill: " (number->string (length kills))
@@ -239,59 +240,83 @@
         0 0 #t))))
 
 (def (emacs-handle-query verb _arg _payload)
-  (cond
-    ((string=? verb "kill-ring") (emacs-kill-ring-records))
-    ((string=? verb "marks") (emacs-mark-ring-records))
-    ((string=? verb "jumps") (emacs-jump-list-records))
-    ((string=? verb "consult-sources") (emacs-consult-source-records))
-    ((string=? verb "picker") (emacs-project-picker))
-    ((string=? verb "view") (emacs-project-view))
-    (else (emacs-state-records))))
+  (let ((session *emacs-session*))
+    (cond
+      ((string=? verb "kill-ring") (emacs-kill-ring-records session))
+      ((string=? verb "marks") (emacs-mark-ring-records session))
+      ((string=? verb "jumps") (emacs-jump-list-records session))
+      ((string=? verb "consult-sources") (emacs-consult-source-records))
+      ((string=? verb "picker") (emacs-project-picker session))
+      ((string=? verb "view") (emacs-project-view session))
+      ((or (string=? verb "state") (string=? verb ""))
+       (emacs-state-records session))
+      (else (error "unknown emacs bridge query verb" verb)))))
 
-(def (emacs-handle-command action arg extra _payload)
+;;; Pure functional state transition for Emacs bridge commands returning
+;;; `(values next-session command-vec)` without mutating module state.
+(def (emacs-apply-command session action arg extra)
   (cond
     ((string=? action "kill-push")
      (let ((text (if (string=? extra "") arg extra)))
-       (set! *emacs-session* (marlin-emacs-kill-push *emacs-session* text))
-       (make-bridge-command-vec #t (string-append "Saved to kill-ring (" (number->string (string-length text)) " chars)") "" "")))
+       (values (marlin-emacs-kill-push session text)
+               (make-bridge-command-vec #t
+                 (string-append "Saved to kill-ring (" (number->string (string-length text)) " chars)")
+                 "" ""))))
     ((string=? action "yank-pop")
-     (let-values (((next text) (marlin-emacs-yank-pop *emacs-session* 1)))
-       (set! *emacs-session* next)
-       (make-bridge-command-vec #t (or text "") "" "")))
+     (let-values (((next text) (marlin-emacs-yank-pop session 1)))
+       (values next (make-bridge-command-vec #t (or text "") "" ""))))
     ((string=? action "mark-push")
      (let ((line (parse-int-or extra 1)))
-       (set! *emacs-session* (marlin-emacs-push-mark *emacs-session* arg arg line))
-       (make-bridge-command-vec #t (string-append "Mark pushed: " arg ":" (number->string line)) "" "")))
+       (values (marlin-emacs-push-mark session arg arg line)
+               (make-bridge-command-vec #t
+                 (string-append "Mark pushed: " arg ":" (number->string line))
+                 "" ""))))
     ((string=? action "mark-pop")
-     (let-values (((next entry) (marlin-emacs-pop-global-mark *emacs-session*)))
-       (set! *emacs-session* next)
-       (if entry
-         (make-bridge-command-vec #t (string-append (.get entry path) ":" (number->string (.get entry line))) "" (.get entry path))
-         (make-bridge-command-vec #t "Mark ring empty" "" ""))))
+     (let-values (((next entry) (marlin-emacs-pop-global-mark session)))
+       (values next
+               (if entry
+                 (make-bridge-command-vec #t
+                   (string-append (.get entry path) ":" (number->string (.get entry line)))
+                   "" (.get entry path))
+                 (make-bridge-command-vec #t "Mark ring empty" "" "")))))
     ((string=? action "jump-push")
      (let ((line (parse-int-or extra 1)))
-       (set! *emacs-session* (marlin-emacs-jump-push *emacs-session* arg arg line "jump"))
-       (make-bridge-command-vec #t (string-append "Jump recorded: " arg ":" (number->string line)) "" "")))
+       (values (marlin-emacs-jump-push session arg arg line "jump")
+               (make-bridge-command-vec #t
+                 (string-append "Jump recorded: " arg ":" (number->string line))
+                 "" ""))))
     ((string=? action "jump-back")
-     (let-values (((next entry) (marlin-emacs-jump-back *emacs-session*)))
-       (set! *emacs-session* next)
-       (if entry
-         (make-bridge-command-vec #t (string-append (.get entry path) ":" (number->string (.get entry line))) "" (.get entry path))
-         (make-bridge-command-vec #t "At oldest jump" "" ""))))
+     (let-values (((next entry) (marlin-emacs-jump-back session)))
+       (values next
+               (if entry
+                 (make-bridge-command-vec #t
+                   (string-append (.get entry path) ":" (number->string (.get entry line)))
+                   "" (.get entry path))
+                 (make-bridge-command-vec #t "At oldest jump" "" "")))))
     ((string=? action "jump-forward")
-     (let-values (((next entry) (marlin-emacs-jump-forward *emacs-session*)))
-       (set! *emacs-session* next)
-       (if entry
-         (make-bridge-command-vec #t (string-append (.get entry path) ":" (number->string (.get entry line))) "" (.get entry path))
-         (make-bridge-command-vec #t "At newest jump" "" ""))))
+     (let-values (((next entry) (marlin-emacs-jump-forward session)))
+       (values next
+               (if entry
+                 (make-bridge-command-vec #t
+                   (string-append (.get entry path) ":" (number->string (.get entry line)))
+                   "" (.get entry path))
+                 (make-bridge-command-vec #t "At newest jump" "" "")))))
     ((string=? action "hook-add")
-     (set! *emacs-session* (marlin-emacs-add-hook *emacs-session* (string->symbol arg) (string->symbol extra) 0))
-     (make-bridge-command-vec #t (string-append "Hook registered: " arg " -> " extra) "" ""))
+     (values (marlin-emacs-add-hook session (string->symbol arg) (string->symbol extra) 0)
+             (make-bridge-command-vec #t
+               (string-append "Hook registered: " arg " -> " extra)
+               "" "")))
     ((string=? action "hook-run")
-     (let ((cmds (map symbol->string (marlin-emacs-run-hooks *emacs-session* (string->symbol arg)))))
-       (make-bridge-command-vec #t (str-join cmds ",") "" "")))
+     (let ((cmds (map symbol->string (marlin-emacs-run-hooks session (string->symbol arg)))))
+       (values session (make-bridge-command-vec #t (str-join cmds ",") "" ""))))
     (else
-     (make-bridge-command-vec #f (string-append "Unknown emacs command: " action) "" ""))))
+     (values session
+             (make-bridge-command-vec #f (string-append "Unknown emacs command: " action) "" "")))))
+
+(def (emacs-handle-command action arg extra _payload)
+  (let-values (((next result) (emacs-apply-command *emacs-session* action arg extra)))
+    (set! *emacs-session* next)
+    result))
 
 (def EmacsBridgeModule
   (.o namespace: "emacs"

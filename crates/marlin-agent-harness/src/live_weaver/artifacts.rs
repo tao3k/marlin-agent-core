@@ -17,9 +17,7 @@ use crate::{
 
 use super::governance::GovernanceDecisionReceipt;
 use super::report::DetectedGap;
-use super::runner::{
-    ScenarioReflection, ToolCallTelemetry, TrajectoryEvent, TrajectoryEventKind,
-};
+use super::runner::{ScenarioReflection, ToolCallTelemetry, TrajectoryEvent, TrajectoryEventKind};
 use super::scheme_bridge::{ProjectedHarnessScenario, TemporalCausalityVerdict};
 
 pub(super) fn build_reflection_message(

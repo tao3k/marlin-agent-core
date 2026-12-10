@@ -233,8 +233,14 @@
                    (loop j)))))))))
     (reverse out)))
 
-(def (markdown-handle-query _verb arg payload)
-  (markdown-project-blocks arg payload))
+(def (markdown-handle-query verb arg payload)
+  (if (or (string=? verb "blocks")
+          (string=? verb "parse")
+          (string=? verb "render")
+          (string=? verb "outline")
+          (string=? verb ""))
+    (markdown-project-blocks arg payload)
+    (error "unknown markdown bridge query verb" verb)))
 
 (def MarkdownBridgeModule
   (.o namespace: "markdown"

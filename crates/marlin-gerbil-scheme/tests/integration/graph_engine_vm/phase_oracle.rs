@@ -17,7 +17,7 @@ use marlin_agent_app_server::{
         app_server_client::AppServerClient as V1AppServerClient,
     },
     wire::marlin::{
-        common::v1::TargetKind,
+        primitives::v1::TargetKind,
         gate::v1::{
             GateKind, GraphHumanDecision, PendingGate, SubmitGraphHumanDecisionRequest,
             approval_gate_service_client::ApprovalGateServiceClient,

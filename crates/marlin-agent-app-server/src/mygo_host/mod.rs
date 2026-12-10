@@ -13,8 +13,8 @@ mod session_host;
 
 pub use bridge_framework::{
     BridgeCommandOutcome, BridgeMetrics, BridgeMetricsSnapshot, BridgeRegistry, PackageBridge,
-    SchemeBridgeBackend, SchemeBridgeCommandRequest, SchemeCommandResult, SchemeModesBridge,
-    SwrCache, UnifiedSchemeBridge,
+    SchemeBridgeBackend, SchemeBridgeCommandRequest, SchemeBridgeQueryPayload, SchemeCommandResult,
+    SchemeModesBridge, SwrCache, UnifiedSchemeBridge,
 };
 pub use fs_bridge::{FsPackageBridge, query_fs_records};
 pub use magit_bridge::{WorkspaceMagitBridge, parse_magit_ui_command};

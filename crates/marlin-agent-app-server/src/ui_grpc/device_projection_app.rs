@@ -39,9 +39,10 @@ use crate::wire::marlin::{
 };
 
 use super::{
+    defaults::{host_target_kind, profile_for_target},
     host::MyGoBridgeHost,
     state::{
-        BoxStream, MAX_BRIDGE_ARTIFACT_BYTES, host_target_kind, mint_receipt, profile_for_target,
+        BoxStream, MAX_BRIDGE_ARTIFACT_BYTES, RoutedDeviceInvocation, mint_receipt, sha256_bytes,
     },
 };
 
@@ -73,6 +74,20 @@ impl DeviceBridgeService for MyGoBridgeHost {
     ) -> Result<Response<Self::OpenDeviceChannelStream>, Status> {
         self.check_auth(&request)?;
         self.ensure_governance_live("open_device_channel")?;
+        let mut bound_device_id: Option<String> = None;
+        if let Some(lease_hdr) = request
+            .metadata()
+            .get("x-marlin-device-lease")
+            .and_then(|v| v.to_str().ok())
+        {
+            let st = self.lock_state()?;
+            let Some(dev_id) = st.active_leases.get(lease_hdr).cloned() else {
+                return Err(Status::permission_denied(
+                    "unregistered or revoked x-marlin-device-lease header",
+                ));
+            };
+            bound_device_id = Some(dev_id);
+        }
         let mut inbound = request.into_inner();
         let mut inv_rx = self.device_inv_tx.subscribe();
         let state = Arc::clone(&self.state);
@@ -81,12 +96,7 @@ impl DeviceBridgeService for MyGoBridgeHost {
             use tokio_stream::StreamExt;
             enum DeviceLoopEvent {
                 Inbound(Option<Result<OpenDeviceChannelRequest, Status>>),
-                Invocation(
-                    Result<
-                        crate::wire::marlin::device::v1::DeviceInvocationRequest,
-                        broadcast::error::RecvError,
-                    >,
-                ),
+                Invocation(Result<RoutedDeviceInvocation, broadcast::error::RecvError>),
             }
             loop {
                 let event = tokio::select! {
@@ -107,24 +117,42 @@ impl DeviceBridgeService for MyGoBridgeHost {
                         }
                         match req.frame {
                             Some(open_device_channel_request::Frame::CapabilityUpdate(upd)) => {
-                                let updated: Result<bool, Status> = match state.lock() {
+                                let resolved: Result<Option<String>, Status> = match state.lock() {
                                     Ok(mut st) => Ok(st.update_device_capabilities(
                                         &upd.lease_id,
                                         upd.capabilities,
                                     )),
                                     Err(_) => Err(Status::internal("bridge state lock poisoned")),
                                 };
-                                if !updated? {
+                                let Some(dev_id) = resolved? else {
                                     Err(Status::permission_denied(
                                         "unregistered or revoked device lease_id",
                                     ))?;
+                                    unreachable!();
+                                };
+                                if let Some(ref existing) = bound_device_id
+                                    && existing != &dev_id
+                                {
+                                    Err(Status::permission_denied(
+                                        "device channel cannot rebind to a different device",
+                                    ))?;
                                 }
+                                bound_device_id = Some(dev_id);
                             }
                             Some(open_device_channel_request::Frame::InvocationResult(res)) => {
                                 let recorded: Result<(), Status> = match state.lock() {
                                     Ok(mut st) => {
-                                        st.insert_device_result(res.invocation_id.clone(), res);
-                                        Ok(())
+                                        if let Some(expected_dev) =
+                                            st.in_flight_invocations.get(&res.invocation_id)
+                                            && bound_device_id.as_deref() != Some(expected_dev.as_str())
+                                        {
+                                            Err(Status::permission_denied(
+                                                "invocation result submitted by unauthorized device channel",
+                                            ))
+                                        } else {
+                                            st.insert_device_result(res.invocation_id.clone(), res);
+                                            Ok(())
+                                        }
                                     }
                                     Err(_) => Err(Status::internal("bridge state lock poisoned")),
                                 };
@@ -142,10 +170,25 @@ impl DeviceBridgeService for MyGoBridgeHost {
                     }
                     DeviceLoopEvent::Inbound(Some(Err(_err))) => break,
                     DeviceLoopEvent::Inbound(None) => break,
-                    DeviceLoopEvent::Invocation(Ok(req)) => {
-                        yield OpenDeviceChannelResponse {
-                            frame: Some(open_device_channel_response::Frame::InvocationRequest(req)),
+                    DeviceLoopEvent::Invocation(Ok(routed)) => {
+                        let should_deliver = match (&routed.target_device_id, &bound_device_id) {
+                            (Some(target), Some(bound)) => target == bound,
+                            (None, Some(bound)) => match state.lock() {
+                                Ok(st) => st.device_advertises_capability(
+                                    bound,
+                                    &routed.request.capability_id,
+                                ),
+                                Err(_) => false,
+                            },
+                            _ => false,
                         };
+                        if should_deliver {
+                            yield OpenDeviceChannelResponse {
+                                frame: Some(open_device_channel_response::Frame::InvocationRequest(
+                                    routed.request,
+                                )),
+                            };
+                        }
                     }
                     DeviceLoopEvent::Invocation(Err(broadcast::error::RecvError::Lagged(_))) => {
                         continue;
@@ -213,14 +256,15 @@ impl DeviceBridgeService for MyGoBridgeHost {
             }
         }
         let mut st = self.lock_state()?;
-        let rref = mint_receipt(&mut st, "artifact", &buf);
+        let _rref = mint_receipt(&mut st, "artifact", &buf);
+        let artifact_sha256 = sha256_bytes(&buf);
         let id = format!("art-{}", st.receipt_seq);
         let size = buf.len() as u64;
         st.insert_artifact(id.clone(), buf);
         Ok(Response::new(UploadArtifactResponse {
             artifact: Some(ArtifactRef {
                 artifact_id: id,
-                sha256: rref.digest_sha256,
+                sha256: artifact_sha256,
                 mime_type: mime,
                 byte_size: size,
             }),
@@ -523,7 +567,7 @@ impl AppServer for MyGoBridgeHost {
         self.ensure_governance_live("start_session_turn")?;
         let req = request.into_inner();
         let mut st = self.lock_state()?;
-        st.sessions.insert(req.session_id.clone());
+        st.insert_session(req.session_id.clone());
         Ok(Response::new(StartSessionTurnResponse {
             turn: Some(SessionTurnRef {
                 session_id: req.session_id,
@@ -591,7 +635,7 @@ impl AppServer for MyGoBridgeHost {
         } else {
             req.session_id
         };
-        st.sessions.insert(id.clone());
+        st.insert_session(id.clone());
         Ok(Response::new(OpenSessionResponse { session_id: id }))
     }
 

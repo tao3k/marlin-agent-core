@@ -7,14 +7,19 @@
 (import (only-in :clan/poo/object .cc)
         (only-in :clan/poo/type Record String Type.))
 (export ProcContract
+        OptionalProcContract
         BridgeModuleContract)
 
 (def ProcContract
   (.cc Type. '.element? procedure?))
+
+(def OptionalProcContract
+  (.cc Type. '.element? (lambda (x) (or (not x) (procedure? x)))))
 
 (def BridgeModuleContract
   (Record
     namespace: [String]
     owner-id: [String]
     description: [String]
-    handle-query: [ProcContract]))
+    handle-query: [ProcContract]
+    handle-command: [OptionalProcContract]))

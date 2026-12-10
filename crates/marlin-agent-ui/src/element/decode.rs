@@ -199,6 +199,8 @@ fn decode_list_source(
     Ok(UiListSource::Rows(result))
 }
 
+const MAX_ELEMENT_CHILDREN: usize = 256;
+
 fn decode(
     value: RootedSchemeObject<'_>,
     depth: usize,
@@ -213,7 +215,7 @@ fn decode(
     budget.take_nodes(1, "UI element tree exceeds limit")?;
     let node = vector(value, 2, 2)?;
     let kind = identifier(node.element(0)?, names)?;
-    let values = vector(node.element(1)?, 0, 64)?;
+    let values = vector(node.element(1)?, 0, MAX_ELEMENT_CHILDREN)?;
     match kind.as_str() {
         "bar" => {
             if values.len() != 3 {
@@ -327,11 +329,13 @@ fn decode(
             if values.len() != 1 {
                 return Err(UiProjectionError::Invalid("invalid UI slot"));
             }
-            let source = match identifier(values.element(0)?, names)?.as_str() {
+            let raw = identifier(values.element(0)?, names)?;
+            let source = match raw.as_str() {
                 "selected-buffer" => UiSlotSource::SelectedBuffer,
                 "focused-extension" => UiSlotSource::FocusedExtension,
                 "runtime-policy" => UiSlotSource::RuntimePolicy,
                 "transient-hint" => UiSlotSource::TransientHint,
+                other if is_valid_named_slot_id(other) => UiSlotSource::Named(raw),
                 _ => return Err(UiProjectionError::Invalid("unknown visual capability")),
             };
             Ok(UiElement::Slot(source))
@@ -644,4 +648,15 @@ pub(crate) fn decode_tone(
         "muted" => Ok(UiTone::Muted),
         _ => Err(UiProjectionError::Invalid("invalid UI span tone")),
     }
+}
+
+fn is_valid_named_slot_id(raw: &str) -> bool {
+    let Some((namespace, name)) = raw.split_once('.') else {
+        return false;
+    };
+    !namespace.is_empty()
+        && !name.is_empty()
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.'))
 }

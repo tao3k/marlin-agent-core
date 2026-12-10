@@ -13,7 +13,8 @@ use gerbil_scheme::{
 use marlin_agent_protocol::HumanDecision;
 
 use crate::model::{
-    MAX_COMMANDS, MAX_ID_BYTES, MAX_REGIONS, MAX_STATUS, MAX_TEXT_CHARS, MODELINE_SLOTS,
+    MAX_COMMANDS, MAX_ID_BYTES, MAX_KEYMAP_ENTRIES, MAX_REGIONS, MAX_STATUS, MAX_TEXT_CHARS,
+    MODELINE_SLOTS,
     UiBufferId, UiCommand, UiCommandArguments, UiCommandCapability, UiCommandName, UiComponentId,
     UiFrame, UiFrameSpec, UiIntent, UiKeyBinding, UiKeyCommand, UiKeyMode, UiKeyScope, UiKeyToken,
     UiLayoutPolicy, UiProjectionError, UiRegion, UiReviewChoice, UiReviewMenu, UiRgb,
@@ -156,7 +157,7 @@ pub fn decode_workbench(value: RootedSchemeObject<'_>) -> Result<UiWorkbench, Ui
 }
 
 fn decode_keymap(value: RootedSchemeObject<'_>) -> Result<Vec<UiKeyBinding>, UiProjectionError> {
-    let entries = vector(value, 0, 128)?;
+    let entries = vector(value, 0, MAX_KEYMAP_ENTRIES)?;
     let mut names = IdentifierBuffer::default();
     let mut result = Vec::with_capacity(entries.len());
     for index in 0..entries.len() {

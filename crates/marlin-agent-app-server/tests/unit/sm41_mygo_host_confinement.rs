@@ -18,7 +18,7 @@ use std::{
 };
 
 use marlin_agent_app_server::mygo_host::{
-    PackageBridge, WorkspaceMagitBridge, config::load_live_gateway_from_env,
+    FsPackageBridge, PackageBridge, WorkspaceMagitBridge, config::load_live_gateway_from_env,
     parse_magit_ui_command, query_fs_records, run_mygo_host_with_ready_hook,
 };
 use tokio::sync::Mutex;
@@ -181,7 +181,9 @@ async fn sm41_fs_bridge_scrubs_git_fsmonitor_and_refuses_symlink_bookmark_write(
         );
     }
 
-    // 2. Plant symlinked bookmark store pointing at an outside victim file.
+    // 2. Read-only QueryProjectGraph must reject mutating fs:bookmark-set@, and
+    //    governed FsPackageBridge::execute_command must refuse symlinked bookmark stores.
+    let fs_bridge = FsPackageBridge::new(repo.clone());
     #[cfg(unix)]
     {
         let victim = tmp.path().join("outside_victim.txt");
@@ -193,11 +195,18 @@ async fn sm41_fs_bridge_scrubs_git_fsmonitor_and_refuses_symlink_bookmark_write(
             "MARLIN_EMACS_BOOKMARKS_PATH",
             Some(symlink_store.to_str().expect("utf8 path")),
         )]);
-        let res = query_fs_records("fs:bookmark-set@evil|hello.txt|1", &repo)
+        let query_res = query_fs_records("fs:bookmark-set@evil|hello.txt|1", &repo)
             .expect("fs:bookmark-set handled");
         assert!(
-            res.is_err(),
-            "SM41: fs:bookmark-set accepted symlinked bookmark store: {res:?}"
+            query_res.is_err(),
+            "SM41: read-only query_fs_records allowed bookmark mutation: {query_res:?}"
+        );
+        let cmd_res = fs_bridge
+            .execute_command("fs.bookmark-set evil|hello.txt|1")
+            .await;
+        assert!(
+            cmd_res.is_err(),
+            "SM41: fs.bookmark-set accepted symlinked bookmark store: {cmd_res:?}"
         );
         let after = fs::read_to_string(&victim).expect("read victim");
         assert_eq!(
@@ -206,15 +215,21 @@ async fn sm41_fs_bridge_scrubs_git_fsmonitor_and_refuses_symlink_bookmark_write(
         );
     }
 
-    // 3. Clean regular bookmark store round-trips atomically.
+    // 3. Clean regular bookmark store round-trips atomically through governed execute_command.
     let clean_store = tmp.path().join("clean-bookmarks.toml");
     let _env = ScopedEnv::apply(&[(
         "MARLIN_EMACS_BOOKMARKS_PATH",
         Some(clean_store.to_str().expect("utf8 path")),
     )]);
-    let saved = query_fs_records("fs:bookmark-set@entry|hello.txt|1", &repo)
-        .expect("handled")
-        .expect("clean bookmark save must succeed");
+    let outcome = fs_bridge
+        .execute_command("fs.bookmark-set entry|hello.txt|1")
+        .await
+        .expect("clean bookmark save must succeed")
+        .expect("fs.bookmark-set command handled");
+    assert!(outcome.ok);
+    let saved = query_fs_records("fs:bookmarks", &repo)
+        .expect("fs:bookmarks handled")
+        .expect("bookmarks query must succeed");
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].title, "entry");
 }

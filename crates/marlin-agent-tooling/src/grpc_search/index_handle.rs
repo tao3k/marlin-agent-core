@@ -86,9 +86,7 @@ impl SearchGatewayIndexHandle {
         debounce: Duration,
     ) -> Self {
         let attached = index.map(|idx| AttachedWorkspaceIndex {
-            workspace_root: workspace_root
-                .as_deref()
-                .map(canonicalize_workspace_root),
+            workspace_root: workspace_root.as_deref().map(canonicalize_workspace_root),
             index: idx,
         });
         Self {

@@ -58,6 +58,7 @@ pub(super) struct SessionFrontierState {
     read_layers: BTreeSet<String>,
     impact_layer_files: BTreeMap<String, (u8, String)>,
     pub(super) read_ranges: HashMap<String, Vec<(usize, usize)>>,
+    pub(super) last_frontier: Option<EvidenceFrontier>,
     impact_ran: bool,
     dusa_worlds: Option<usize>,
 }
@@ -83,6 +84,7 @@ impl SessionFrontierState {
             read_layers: BTreeSet::new(),
             impact_layer_files: BTreeMap::new(),
             read_ranges: HashMap::new(),
+            last_frontier: None,
             impact_ran: false,
             dusa_worlds: None,
         }
@@ -141,6 +143,7 @@ impl SessionFrontierState {
             next_dag_templates,
         };
         let footer = format_frontier_footer(&frontier, &layer_distribution, self.impact_ran);
+        self.last_frontier = Some(frontier.clone());
         (frontier, footer)
     }
 
@@ -173,8 +176,8 @@ impl SessionFrontierState {
         if res.mode == SearchDslExecutionMode::Choice && !res.choice_worlds.is_empty() {
             self.dusa_worlds = Some(res.choice_worlds.len());
         }
-        let is_impact_result = raw_query.contains("find-impact")
-            || res.rendered_text.contains("[DEFINITIONS]");
+        let is_impact_result =
+            raw_query.contains("find-impact") || res.rendered_text.contains("[DEFINITIONS]");
         let is_broad_truncated_symbols = raw_query.contains("find-symbols")
             && res
                 .rendered_text
@@ -399,12 +402,20 @@ impl SessionFrontierState {
                 .iter()
                 .filter(|(_, (_, path))| !self.read_paths.contains(path.as_str()))
                 .map(|(layer, (prio, path))| {
-                    (self.read_layers.contains(layer.as_str()), *prio, path.as_str())
+                    (
+                        self.read_layers.contains(layer.as_str()),
+                        *prio,
+                        path.as_str(),
+                    )
                 })
                 .collect();
             // Prioritize completely unhydrated layers (e.g. a 1-file TUI or Scheme FFI layer)
             // ahead of secondary files in layers that already have a `read-file` hydration.
-            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
+            candidates.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(b.2))
+            });
             out.extend(
                 candidates
                     .into_iter()
@@ -647,7 +658,14 @@ fn is_generic_entrypoint_path(path: &str) -> bool {
     let file_name = path.rsplit('/').next().unwrap_or(path);
     matches!(
         file_name,
-        "lib.rs" | "mod.rs" | "main.rs" | "funcs.ss" | "index.ts" | "index.js" | "__init__.py" | "main.go"
+        "lib.rs"
+            | "mod.rs"
+            | "main.rs"
+            | "funcs.ss"
+            | "index.ts"
+            | "index.js"
+            | "__init__.py"
+            | "main.go"
     )
 }
 
@@ -996,7 +1014,9 @@ mod frontier_tests {
         );
         assert_eq!(
             templates,
-            vec!["workspace_search: (read-file \"crates/stream/src/gateway.rs\" signature-only?: #t)"]
+            vec![
+                "workspace_search: (read-file \"crates/stream/src/gateway.rs\" signature-only?: #t)"
+            ]
         );
     }
 }

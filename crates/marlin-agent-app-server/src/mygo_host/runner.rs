@@ -324,7 +324,7 @@ fn prepare_mygo_host_state(
         host = host.with_fallback_bridge(Arc::new(helm_bridge));
     }
 
-    if env::var("MARLIN_BRIDGE_SEED_DEMO_GATE").unwrap_or_else(|_| "1".to_owned()) != "0" {
+    if env::var("MARLIN_BRIDGE_SEED_DEMO_GATE").is_ok_and(|v| v.trim() == "1") {
         let gate_id = env::var("MARLIN_BRIDGE_GATE_ID").unwrap_or_else(|_| "gate-e2e-1".to_owned());
         host.enqueue_pending_gate(PendingGate {
             gate_id,

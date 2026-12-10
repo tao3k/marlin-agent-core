@@ -58,10 +58,17 @@ impl SchemeBridgeBackend for RecordingSchemeBackend {
         _namespace: &str,
         _verb: &str,
         _arg: Option<&str>,
-        payload: &str,
+        payload: marlin_agent_app_server::mygo_host::SchemeBridgeQueryPayload,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static>> {
         let payloads = Arc::clone(&self.captured_payloads);
-        let captured = payload.to_owned();
+        let captured = match payload {
+            marlin_agent_app_server::mygo_host::SchemeBridgeQueryPayload::Text(t) => t,
+            marlin_agent_app_server::mygo_host::SchemeBridgeQueryPayload::Files(files) => files
+                .into_iter()
+                .map(|(p, c)| format!("{p}\n{c}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
         Box::pin(async move {
             payloads.lock().expect("lock payloads").push(captured);
             Ok(Vec::new())

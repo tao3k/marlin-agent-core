@@ -9,6 +9,7 @@
 ;;; Minibuffer pickers purely in Scheme — with ZERO Go or Rust package code!
 ;;;
 ;;; Flattens bounded component trees (MAR-UI-R03: max 512 nodes, depth 24)
+;;; purely functionally (zero mutation, fail-closed on budget overflow)
 ;;; into uniform `ui.node` native C-ABI vectors transported through the single
 ;;; `UnifiedSchemeBridge` and rendered natively by Go `buffer.RenderSchemeView`.
 (import (only-in :clan/poo/object .get .o)
@@ -24,7 +25,8 @@
         mygo-button
         mygo-spacer
         mygo-flatten-view
-        mygo-picker-item)
+        mygo-picker-item
+        ui-element->mygo-nodes)
 
 (def (make-ui-node v-comp v-title v-summary v-tone v-action v-active? v-bold? v-mono? v-size v-gap v-pad v-grow? v-children)
   (.o comp: v-comp
@@ -74,42 +76,82 @@
 (def *mygo-max-nodes* 512)
 (def *mygo-max-depth* 24)
 
-;; Pre-order flatten a Scheme `mygo-*` component tree into flat `ui.node` bridge records.
+(def (build-node-record id parent-id node)
+  (make-bridge-record-vec
+    id
+    "ui.node"
+    (.get node title)
+    (.get node summary)
+    ""
+    0
+    0
+    (list (cons "parent" parent-id)
+          (cons "comp" (.get node comp))
+          (cons "tone" (.get node tone))
+          (cons "action" (.get node action))
+          (cons "active" (if (.get node active) "true" "false"))
+          (cons "bold" (if (.get node bold) "true" "false"))
+          (cons "mono" (if (.get node mono) "true" "false"))
+          (cons "size" (number->string (.get node size)))
+          (cons "gap" (number->string (.get node gap)))
+          (cons "pad" (number->string (.get node pad)))
+          (cons "grow" (if (.get node grow) "true" "false")))))
+
+(def (flatten-children children parent-id depth seq acc)
+  (if (null? children)
+    (values seq acc)
+    (let-values (((next-seq next-acc) (flatten-node (car children) parent-id depth seq acc)))
+      (flatten-children (cdr children) parent-id depth next-seq next-acc))))
+
+(def (flatten-node node parent-id depth seq acc)
+  (unless node
+    (error "mygo-flatten-view: null child node"))
+  (when (> depth *mygo-max-depth*)
+    (error "mygo-flatten-view: view tree exceeds maximum depth" depth *mygo-max-depth*))
+  (when (>= seq *mygo-max-nodes*)
+    (error "mygo-flatten-view: view tree exceeds maximum node budget" seq *mygo-max-nodes*))
+  (let* ((id (string-append "n" (number->string seq)))
+         (rec (build-node-record id parent-id node))
+         (next-acc (cons rec acc)))
+    (flatten-children (.get node children) id (+ depth 1) (+ seq 1) next-acc)))
+
+;; Pure functional pre-order flatten of a Scheme `mygo-*` component tree into
+;; bounded `ui.node` bridge records (zero `set!`, fail-closed on budget overflow).
 (def (mygo-flatten-view root)
-  (let ((out '())
-        (seq 0))
-    (def (visit node parent-id depth)
-      (when (and node (< seq *mygo-max-nodes*) (<= depth *mygo-max-depth*))
-        (let* ((id (string-append "n" (number->string seq)))
-               (comp (.get node comp))
-               (title (.get node title))
-               (summary (.get node summary))
-               (tone (.get node tone))
-               (action (.get node action))
-               (active (.get node active))
-               (bold (.get node bold))
-               (mono (.get node mono))
-               (size (.get node size))
-               (gap (.get node gap))
-               (pad (.get node pad))
-               (grow (.get node grow))
-               (children (.get node children))
-               (facets (list (cons "parent" parent-id)
-                             (cons "comp" comp)
-                             (cons "tone" tone)
-                             (cons "action" action)
-                             (cons "active" (if active "true" "false"))
-                             (cons "bold" (if bold "true" "false"))
-                             (cons "mono" (if mono "true" "false"))
-                             (cons "size" (number->string size))
-                             (cons "gap" (number->string gap))
-                             (cons "pad" (number->string pad))
-                             (cons "grow" (if grow "true" "false")))))
-          (set! seq (+ seq 1))
-          (set! out (cons (make-bridge-record-vec id "ui.node" title summary "" 0 0 facets) out))
-          (for-each (lambda (ch) (visit ch id (+ depth 1))) children))))
-    (visit root "" 0)
-    (reverse out)))
+  (let-values (((_seq acc) (flatten-node root "" 0 0 '())))
+    (reverse acc)))
+
+;; Pure translator from canonical `scheme/ui-elements` native vectors (`text`,
+;; `rows`, `columns`, `slot`, `panel`, `sized`, `region`) into `mygo-*` view nodes.
+(def (ui-element->mygo-nodes elem)
+  (unless (and (vector? elem) (= (vector-length elem) 2))
+    (error "ui-element->mygo-nodes: expected canonical 2-slot ui-element vector" elem))
+  (let ((tag (vector-ref elem 0))
+        (payload (vector-ref elem 1)))
+    (case tag
+      ((text)
+       (let* ((spans (vector->list payload))
+              (parts (map (lambda (sp) (vector-ref sp 1)) spans))
+              (tone (if (pair? spans) (symbol->string (vector-ref (car spans) 0)) "normal")))
+         (mygo-text (str-join parts "") tone)))
+      ((rows)
+       (mygo-col (map ui-element->mygo-nodes (vector->list payload))))
+      ((columns)
+       (mygo-row (map ui-element->mygo-nodes (vector->list payload))))
+      ((slot)
+       (mygo-badge (symbol->string (vector-ref payload 0)) "info"))
+      ((sized)
+       (ui-element->mygo-nodes (vector-ref payload 2)))
+      ((region)
+       (let ((id (symbol->string (vector-ref payload 0)))
+             (child (ui-element->mygo-nodes (vector-ref payload 2))))
+         (mygo-panel id "normal" (list child))))
+      ((panel)
+       (let ((tone (if (vector-ref payload 0) (symbol->string (vector-ref payload 0)) "normal"))
+             (child (ui-element->mygo-nodes (vector-ref payload 3))))
+         (mygo-panel "Panel" tone (list child))))
+      (else
+       (error "ui-element->mygo-nodes: unsupported ui-element tag" tag)))))
 
 ;; Uniform Minibuffer picker candidate record (`ui.picker_item`) consumed by Go's
 ;; single generic `ModeBridgePicker`.

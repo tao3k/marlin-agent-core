@@ -10,6 +10,7 @@ use std::{
 };
 
 use marlin_agent_runtime::plugin::{PanelPluginHost, ReleaseTrust};
+use marlin_agent_ui::{UiMyGoProfileOverlay, UiWorkbench};
 use tokio::sync::broadcast;
 use tonic::{Request, Status, metadata::MetadataMap};
 
@@ -31,9 +32,14 @@ use crate::wire::marlin::{
     },
 };
 
-use super::state::{
-    AuthorizeFn, BridgeState, ClaimedGraphHumanDecision, DispatchedUiCommand,
-    SchemeOverlayProjection, build_snapshot, default_profile_overlays, default_slots,
+use super::{
+    defaults::{
+        build_snapshot, build_snapshot_for_session, default_profile_overlays, default_slots,
+    },
+    state::{
+        AuthorizeFn, BridgeState, ClaimedGraphHumanDecision, DeviceId, DispatchedUiCommand,
+        RoutedDeviceInvocation, SchemeOverlayProjection, overlay_from_ui_mygo,
+    },
 };
 
 /// Shared authoritative state for all 6 MyGo gRPC services
@@ -48,7 +54,7 @@ pub struct MyGoBridgeHost {
     pub(super) ui_cmd_tx: broadcast::Sender<DispatchedUiCommand>,
     pub(super) trajectory_tx: broadcast::Sender<GraphTrajectoryEvent>,
     pub(super) panel_tx: broadcast::Sender<ScopedPanelEvent>,
-    pub(super) device_inv_tx: broadcast::Sender<DeviceInvocationRequest>,
+    pub(super) device_inv_tx: broadcast::Sender<RoutedDeviceInvocation>,
     pub(super) task_actors: crate::TaskActorControlPlane,
     pub(super) atomic_executor: Option<Arc<dyn marlin_agent_runtime::AtomicEffectExecutor>>,
     pub(super) governance_gate: Option<Arc<marlin_agent_kernel::GovernanceAdmissionGate>>,
@@ -201,10 +207,17 @@ impl MyGoBridgeHost {
             session_label: "default".to_owned(),
             overlays: overlay_map,
             slots: default_slots(),
+            scheme_workbench: None,
+            session_workbenches: BTreeMap::new(),
+            session_workbench_order: VecDeque::new(),
             sessions: BTreeSet::from(["default".to_owned()]),
+            session_order: VecDeque::from(["default".to_owned()]),
             pending_gates: BTreeMap::new(),
+            pending_gate_order: VecDeque::new(),
             claimed_gates: BTreeMap::new(),
             claimed_gate_order: VecDeque::new(),
+            gate_claims: BTreeMap::new(),
+            gate_claim_order: VecDeque::new(),
             panel_host: PanelPluginHost::new(trust),
             receipt_seq: 0,
             registered_devices: BTreeMap::new(),
@@ -213,6 +226,8 @@ impl MyGoBridgeHost {
             active_leases: BTreeMap::new(),
             device_leases: BTreeMap::new(),
             next_lease_seq: 0,
+            in_flight_invocations: BTreeMap::new(),
+            in_flight_invocation_order: VecDeque::new(),
             device_results: BTreeMap::new(),
             device_result_order: VecDeque::new(),
             capture_keys: BTreeSet::new(),
@@ -321,6 +336,70 @@ impl MyGoBridgeHost {
         self
     }
 
+    fn broadcast_all_sessions(&self, st: &mut BridgeState) {
+        st.generation = st.generation.saturating_add(1);
+        let mut snapshots = Vec::with_capacity(st.session_workbenches.len().saturating_add(1));
+        for session in st.session_workbenches.values_mut() {
+            session.generation = session.generation.saturating_add(1);
+        }
+        let session_ids: Vec<String> = st.session_workbenches.keys().cloned().collect();
+        for sid in session_ids {
+            snapshots.push(build_snapshot_for_session(st, &sid, &self.task_actors));
+        }
+        if !st.session_workbenches.contains_key(&st.session_label) {
+            snapshots.push(build_snapshot(st, &self.task_actors));
+        }
+        for snap in snapshots {
+            let _ = self.wb_tx.send(snap);
+        }
+    }
+
+    /// Replace the authoritative Scheme `UiWorkbench` IR projected from Gerbil Scheme
+    /// and broadcast updated snapshots to all connected MyGo gRPC clients.
+    pub fn set_scheme_workbench(&self, workbench: UiWorkbench) {
+        let mut st = self.state.lock().expect("bridge mutex poisoned");
+        st.focus_id = workbench.focus.as_str().to_owned();
+        st.scheme_workbench = Some(workbench);
+        self.broadcast_all_sessions(&mut st);
+    }
+
+    /// Replace the host's MyGo target profile overlays from Scheme `scheme/ui-mygo`
+    /// projections after validating every overlay's slot trust and runtime invariants.
+    pub fn set_scheme_profile_overlays(
+        &self,
+        overlays: Vec<UiMyGoProfileOverlay>,
+    ) -> Result<(), String> {
+        let projected: Vec<SchemeOverlayProjection> = overlays
+            .iter()
+            .map(overlay_from_ui_mygo)
+            .collect::<Result<Vec<_>, _>>()?;
+        for overlay in &projected {
+            overlay.validate()?;
+        }
+        let mut st = self.state.lock().expect("bridge mutex poisoned");
+        let overlay_map: BTreeMap<i32, SchemeOverlayProjection> = projected
+            .into_iter()
+            .map(|o| (o.target_kind as i32, o))
+            .collect();
+        if let Some(active) = overlay_map
+            .values()
+            .find(|o| o.profile_name == st.profile_name)
+        {
+            st.slots = active.slots.clone();
+        }
+        for session in st.session_workbenches.values_mut() {
+            if let Some(active) = overlay_map
+                .values()
+                .find(|o| o.profile_name == session.profile_name)
+            {
+                session.slots = active.slots.clone();
+            }
+        }
+        st.overlays = overlay_map;
+        self.broadcast_all_sessions(&mut st);
+        Ok(())
+    }
+
     /// Replace the live Scheme-projected commands, keymap, and transients and
     /// broadcast the updated `UiWorkbenchSnapshot` to connected MyGo gRPC clients.
     pub fn set_scheme_ui_surface(
@@ -333,10 +412,7 @@ impl MyGoBridgeHost {
         st.scheme_commands = commands;
         st.scheme_keymap = keymap;
         st.scheme_transients = transients;
-        st.generation += 1;
-        let snap = build_snapshot(&st, &self.task_actors);
-        drop(st);
-        let _ = self.wb_tx.send(snap);
+        self.broadcast_all_sessions(&mut st);
     }
 
     /// Attach Scheme-projected Major/Minor/Polymode registry records decoded
@@ -360,21 +436,19 @@ impl MyGoBridgeHost {
     /// broadcast the updated workbench snapshot to connected UI clients.
     pub fn set_model_label(&self, label: impl Into<String>) {
         let mut st = self.state.lock().expect("bridge mutex poisoned");
-        st.model_label = label.into();
-        st.generation += 1;
-        let snap = build_snapshot(&st, &self.task_actors);
-        drop(st);
-        let _ = self.wb_tx.send(snap);
+        let label = label.into();
+        st.model_label = label.clone();
+        for session in st.session_workbenches.values_mut() {
+            session.model_label = label.clone();
+        }
+        self.broadcast_all_sessions(&mut st);
     }
 
     /// Increment workbench generation and broadcast a fresh `UiWorkbenchSnapshot`
     /// (including live `TaskActorControlPlane` status pills) to all `WatchWorkbench` clients.
     pub fn broadcast_workbench_snapshot(&self) {
         let mut st = self.state.lock().expect("bridge mutex poisoned");
-        st.generation += 1;
-        let snap = build_snapshot(&st, &self.task_actors);
-        drop(st);
-        let _ = self.wb_tx.send(snap);
+        self.broadcast_all_sessions(&mut st);
     }
 
     /// Attach a runtime process registry so `ProjectionQueryService::WatchManagedProcesses`
@@ -535,7 +609,8 @@ impl MyGoBridgeHost {
     /// Enqueue an authoritative pending approval gate visible to connected MyGo shells.
     pub fn enqueue_pending_gate(&self, gate: PendingGate) {
         let mut st = self.state.lock().expect("bridge mutex poisoned");
-        st.pending_gates.insert(gate.gate_id.clone(), gate.clone());
+        st.insert_pending_gate(gate.clone());
+        drop(st);
         let _ = self.gate_tx.send(gate);
     }
 
@@ -544,9 +619,40 @@ impl MyGoBridgeHost {
         let _ = self.panel_tx.send(event);
     }
 
-    /// Dispatch a host-originated device.* invocation over live OpenDeviceChannel streams.
+    /// Dispatch a host-originated `device.*` invocation scoped to the first registered
+    /// device advertising `req.capability_id` (or capability-filtered on open channels).
     pub fn dispatch_device_invocation(&self, req: DeviceInvocationRequest) {
-        let _ = self.device_inv_tx.send(req);
+        let target_device_id = {
+            let mut st = self.state.lock().expect("bridge mutex poisoned");
+            let target = st.find_device_for_capability(&req.capability_id);
+            if let Some(ref device_id) = target {
+                st.record_in_flight_invocation(req.invocation_id.clone(), device_id.clone());
+            }
+            target
+        };
+        let _ = self.device_inv_tx.send(RoutedDeviceInvocation {
+            target_device_id,
+            request: req,
+        });
+    }
+
+    /// Dispatch a host-originated `device.*` invocation strictly to `device_id`.
+    pub fn dispatch_device_invocation_to(
+        &self,
+        device_id: &DeviceId,
+        req: DeviceInvocationRequest,
+    ) {
+        {
+            let mut st = self.state.lock().expect("bridge mutex poisoned");
+            st.record_in_flight_invocation(
+                req.invocation_id.clone(),
+                device_id.as_str().to_owned(),
+            );
+        }
+        let _ = self.device_inv_tx.send(RoutedDeviceInvocation {
+            target_device_id: Some(device_id.as_str().to_owned()),
+            request: req,
+        });
     }
 
     /// Look up a DeviceInvocationResult returned by a connected device node.

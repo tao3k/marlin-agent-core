@@ -91,12 +91,13 @@ pub enum UiListSource {
 }
 
 /// A visual capability whose placement is selected by the Scheme tree.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UiSlotSource {
     SelectedBuffer,
     FocusedExtension,
     RuntimePolicy,
     TransientHint,
+    Named(UiComponentId),
 }
 
 /// A Scheme-authored row for the same list mapper used by host capabilities.
@@ -201,10 +202,13 @@ pub enum UiBackground {
 }
 
 impl UiElement {
-    /// Profile switches may restyle presentation without changing its data bindings.
+    /// Profile switches may restyle presentation without changing its data bindings
+    /// or injecting new clickable bar commands.
     pub(crate) fn same_profile_structure(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Bar { .. }, Self::Bar { .. }) => true,
+            (Self::Bar { segments: a, .. }, Self::Bar { segments: b, .. }) => {
+                bar_command_set(a) == bar_command_set(b)
+            }
             (Self::Template { spans: a, .. }, Self::Template { spans: b, .. }) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.value == y.value)
             }
@@ -355,4 +359,14 @@ impl UiElement {
             | Self::Bar { .. } => self.intrinsic_rows(),
         }
     }
+}
+
+fn bar_command_set(segments: &[UiBarSegment]) -> Vec<&str> {
+    let mut commands: Vec<&str> = segments
+        .iter()
+        .filter_map(|segment| segment.command.as_ref().map(UiComponentId::as_str))
+        .collect();
+    commands.sort_unstable();
+    commands.dedup();
+    commands
 }

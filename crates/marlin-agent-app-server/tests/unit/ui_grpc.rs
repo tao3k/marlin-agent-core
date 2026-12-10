@@ -338,3 +338,528 @@ async fn watch_workbench_projects_live_task_actor_status_pill_on_transitions() {
         .expect("expected settled task-actors status item");
     assert_eq!(settled_pill.label, "Tasks: 1 done");
 }
+
+#[tokio::test]
+async fn quint_refinement_session_isolation_fail_closed_events_and_atomic_record_command() {
+    use marlin_agent_app_server::mygo_host::{BridgeCommandOutcome, PackageBridge};
+    use marlin_agent_app_server::wire::marlin::{
+        primitives::v1::{DenialCode, TargetKind},
+        projection::v1::GraphRecordView,
+        ui::v1::{
+            DispatchUiEventRequest, OpenWorkbenchRequest, UiSimpleEventKind,
+            dispatch_ui_event_request, ui_workbench_service_server::UiWorkbenchService,
+        },
+    };
+    use std::sync::Arc;
+    use tonic::Request;
+
+    struct FailingBridge;
+    #[tonic::async_trait]
+    impl PackageBridge for FailingBridge {
+        fn namespace(&self) -> &str {
+            "failpkg"
+        }
+        fn owner_id(&self) -> &str {
+            "marlin.failpkg"
+        }
+        async fn query(&self, _: &str, _: Option<&str>, _: &str) -> Result<Vec<GraphRecordView>, String> {
+            Ok(Vec::new())
+        }
+        async fn execute_command(&self, _: &str) -> Result<Option<BridgeCommandOutcome>, String> {
+            Ok(Some(BridgeCommandOutcome {
+                ok: false,
+                summary: "refused by failpkg".to_owned(),
+                owner_id: "marlin.failpkg".to_owned(),
+                trajectory: None,
+            }))
+        }
+    }
+
+    let host = MyGoBridgeHost::new_default_trust(|_| Ok(()))
+        .with_package_bridge(Arc::new(FailingBridge));
+
+    let s1 = UiWorkbenchService::open_workbench(
+        &host,
+        Request::new(OpenWorkbenchRequest {
+            session_id: "s1".to_owned(),
+            client_target_kind: TargetKind::DesktopMacos as i32,
+            preferred_profile: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .workbench
+    .unwrap();
+    let s2 = UiWorkbenchService::open_workbench(
+        &host,
+        Request::new(OpenWorkbenchRequest {
+            session_id: "s2".to_owned(),
+            client_target_kind: TargetKind::DesktopMacos as i32,
+            preferred_profile: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .workbench
+    .unwrap();
+    assert_eq!(s1.generation, 1);
+    assert_eq!(s2.generation, 1);
+
+    // 1. Mutating s1 profile must NOT mutate s2 profile or generation.
+    let switched = UiWorkbenchService::dispatch_ui_event(
+        &host,
+        Request::new(DispatchUiEventRequest {
+            session_id: "s1".to_owned(),
+            expected_generation: 1,
+            event: Some(dispatch_ui_event_request::Event::SelectProfile(
+                "ios-personal".to_owned(),
+            )),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(switched.admitted);
+    assert_eq!(switched.next_workbench.unwrap().generation, 2);
+
+    let s2_after = UiWorkbenchService::open_workbench(
+        &host,
+        Request::new(OpenWorkbenchRequest {
+            session_id: "s2".to_owned(),
+            client_target_kind: TargetKind::DesktopMacos as i32,
+            preferred_profile: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .workbench
+    .unwrap();
+    assert_eq!(s2_after.profile_name, "desktop-dev");
+    assert_eq!(s2_after.generation, 1);
+
+    // 2. Unknown profile and missing event must fail closed without mutating generation.
+    let bad_prof = UiWorkbenchService::dispatch_ui_event(
+        &host,
+        Request::new(DispatchUiEventRequest {
+            session_id: "s1".to_owned(),
+            expected_generation: 2,
+            event: Some(dispatch_ui_event_request::Event::SelectProfile(
+                "evil-profile".to_owned(),
+            )),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(!bad_prof.admitted);
+    assert_eq!(bad_prof.denial.unwrap().code, DenialCode::NotFound as i32);
+
+    let empty_ev = UiWorkbenchService::dispatch_ui_event(
+        &host,
+        Request::new(DispatchUiEventRequest {
+            session_id: "s1".to_owned(),
+            expected_generation: 2,
+            event: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(!empty_ev.admitted);
+    assert_eq!(
+        empty_ev.denial.unwrap().code,
+        DenialCode::InvalidDeclaration as i32
+    );
+
+    // 3. Simple(Dismiss) must NOT fabricate SubmitDraft intent.
+    let dismiss = UiWorkbenchService::dispatch_ui_event(
+        &host,
+        Request::new(DispatchUiEventRequest {
+            session_id: "s1".to_owned(),
+            expected_generation: 2,
+            event: Some(dispatch_ui_event_request::Event::Simple(
+                UiSimpleEventKind::Dismiss as i32,
+            )),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(dismiss.admitted);
+    assert!(dismiss.intent.is_none());
+    assert_eq!(dismiss.next_workbench.unwrap().generation, 3);
+
+    // 4. Failed bridge RecordCommand MUST NOT bump generation (atomic transition).
+    let failed_cmd = UiWorkbenchService::dispatch_ui_event(
+        &host,
+        Request::new(DispatchUiEventRequest {
+            session_id: "s1".to_owned(),
+            expected_generation: 3,
+            event: Some(dispatch_ui_event_request::Event::RecordCommand(
+                "failpkg.mutate".to_owned(),
+            )),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(!failed_cmd.admitted);
+
+    // Verify generation is STILL 3 by fencing on expected_generation = 3.
+    let still_gen_3 = UiWorkbenchService::dispatch_ui_event(
+        &host,
+        Request::new(DispatchUiEventRequest {
+            session_id: "s1".to_owned(),
+            expected_generation: 3,
+            event: Some(dispatch_ui_event_request::Event::SelectFocus(
+                "transcript".to_owned(),
+            )),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(still_gen_3.admitted);
+    assert_eq!(still_gen_3.next_workbench.unwrap().generation, 4);
+}
+
+#[tokio::test]
+async fn quint_refinement_gate_kind_expiration_idempotency_and_session_filtering() {
+    use marlin_agent_app_server::wire::marlin::{
+        app::v1::SessionTurnRef,
+        gate::v1::{
+            GateKind, GraphHumanDecision, ListPendingGatesRequest, PendingGate,
+            SubmitGraphHumanDecisionRequest, SubmitToolReviewDecisionRequest, ToolReviewDecision,
+            approval_gate_service_server::ApprovalGateService,
+        },
+        primitives::v1::DenialCode,
+    };
+    use tonic::Request;
+
+    let host = MyGoBridgeHost::new_default_trust(|_| Ok(()));
+    host.enqueue_pending_gate(PendingGate {
+        gate_id: "g-graph".to_owned(),
+        kind: GateKind::GraphHumanGate as i32,
+        turn: Some(SessionTurnRef {
+            session_id: "s1".to_owned(),
+            ordinal: 1,
+        }),
+        call_id: None,
+        tool_or_node_name: "review_patch".to_owned(),
+        prompt: "Approve patch?".to_owned(),
+        details_heading: "Graph Gate".to_owned(),
+        choices: Vec::new(),
+        card: None,
+        created_at_unix_ms: 1,
+        expires_at_unix_ms: None,
+    });
+    host.enqueue_pending_gate(PendingGate {
+        gate_id: "g-expired".to_owned(),
+        kind: GateKind::ModelToolReview as i32,
+        turn: Some(SessionTurnRef {
+            session_id: "s2".to_owned(),
+            ordinal: 1,
+        }),
+        call_id: Some("c-exp".to_owned()),
+        tool_or_node_name: "shell.exec".to_owned(),
+        prompt: "Expired?".to_owned(),
+        details_heading: "Tool Gate".to_owned(),
+        choices: Vec::new(),
+        card: None,
+        created_at_unix_ms: 1,
+        expires_at_unix_ms: Some(1),
+    });
+
+    // 1. Session filtering returns only non-expired gates belonging to s1.
+    let s1_gates = ApprovalGateService::list_pending_gates(
+        &host,
+        Request::new(ListPendingGatesRequest {
+            session_id: Some("s1".to_owned()),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .gates;
+    assert_eq!(s1_gates.len(), 1);
+    assert_eq!(s1_gates[0].gate_id, "g-graph");
+
+    // 2. Wrong RPC kind fails closed WITHOUT consuming the pending gate.
+    let wrong_kind = ApprovalGateService::submit_tool_review_decision(
+        &host,
+        Request::new(SubmitToolReviewDecisionRequest {
+            turn: None,
+            gate_id: "g-graph".to_owned(),
+            call_id: String::new(),
+            decision: ToolReviewDecision::ApproveOnce as i32,
+            idempotency_key: "k-wrong".to_owned(),
+            rationale: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .receipt
+    .unwrap();
+    assert!(!wrong_kind.claimed);
+    assert_eq!(
+        wrong_kind.denial.unwrap().code,
+        DenialCode::InvalidDeclaration as i32
+    );
+
+    // 3. Unspecified graph decision fails closed WITHOUT consuming gate.
+    let unspec = ApprovalGateService::submit_graph_human_decision(
+        &host,
+        Request::new(SubmitGraphHumanDecisionRequest {
+            turn: None,
+            gate_id: "g-graph".to_owned(),
+            decision: GraphHumanDecision::Unspecified as i32,
+            note: None,
+            idempotency_key: "k-unspec".to_owned(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .receipt
+    .unwrap();
+    assert!(!unspec.claimed);
+
+    // 4. Valid claim succeeds once, exact idempotent retry returns original receipt, different key fails.
+    let claimed = ApprovalGateService::submit_graph_human_decision(
+        &host,
+        Request::new(SubmitGraphHumanDecisionRequest {
+            turn: None,
+            gate_id: "g-graph".to_owned(),
+            decision: GraphHumanDecision::Approve as i32,
+            note: Some("ok".to_owned()),
+            idempotency_key: "k-same".to_owned(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .receipt
+    .unwrap();
+    assert!(claimed.claimed);
+    let rref = claimed.receipt.clone().unwrap();
+    assert_eq!(rref.digest_sha256.len(), 32);
+
+    let idem_retry = ApprovalGateService::submit_graph_human_decision(
+        &host,
+        Request::new(SubmitGraphHumanDecisionRequest {
+            turn: None,
+            gate_id: "g-graph".to_owned(),
+            decision: GraphHumanDecision::Approve as i32,
+            note: Some("ok".to_owned()),
+            idempotency_key: "k-same".to_owned(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .receipt
+    .unwrap();
+    assert!(idem_retry.claimed);
+    assert_eq!(idem_retry.receipt.unwrap().receipt_id, rref.receipt_id);
+
+    let conflict = ApprovalGateService::submit_graph_human_decision(
+        &host,
+        Request::new(SubmitGraphHumanDecisionRequest {
+            turn: None,
+            gate_id: "g-graph".to_owned(),
+            decision: GraphHumanDecision::Reject as i32,
+            note: None,
+            idempotency_key: "k-other".to_owned(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .receipt
+    .unwrap();
+    assert!(!conflict.claimed);
+    assert_eq!(conflict.denial.unwrap().code, DenialCode::StaleOrdinal as i32);
+
+    // 5. Expired gate fails closed with StaleOrdinal.
+    let expired = ApprovalGateService::submit_tool_review_decision(
+        &host,
+        Request::new(SubmitToolReviewDecisionRequest {
+            turn: None,
+            gate_id: "g-expired".to_owned(),
+            call_id: "c-exp".to_owned(),
+            decision: ToolReviewDecision::ApproveOnce as i32,
+            idempotency_key: "k-exp".to_owned(),
+            rationale: None,
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner()
+    .receipt
+    .unwrap();
+    assert!(!expired.claimed);
+    assert_eq!(expired.denial.unwrap().code, DenialCode::StaleOrdinal as i32);
+}
+
+#[tokio::test]
+async fn quint_refinement_device_routing_isolation_and_sha256_artifact_digest() {
+    use marlin_agent_app_server::ui_grpc::DeviceId;
+    use marlin_agent_app_server::wire::marlin::{
+        device::v1::{
+            DeviceCapabilityDescriptor, DeviceInvocationRequest, DeviceInvocationResult,
+            OpenDeviceChannelRequest, RegisterDeviceNodeRequest, UploadArtifactRequest,
+            device_bridge_service_client::DeviceBridgeServiceClient,
+            device_bridge_service_server::DeviceBridgeService, open_device_channel_request,
+        },
+        primitives::v1::TargetKind,
+    };
+    use sha2::{Digest, Sha256};
+    use tokio::net::TcpListener;
+    use tokio_stream::{StreamExt, wrappers::TcpListenerStream};
+    use tonic::{Code, Request, transport::Server};
+
+    let host = MyGoBridgeHost::new_default_trust(|_| Ok(()));
+    let reg_a = DeviceBridgeService::register_device_node(
+        &host,
+        Request::new(RegisterDeviceNodeRequest {
+            device_id: "dev-a".to_owned(),
+            target_kind: TargetKind::MobileIos as i32,
+            display_name: "iPhone".to_owned(),
+            os_version: "18.0".to_owned(),
+            app_version: "0.1.0".to_owned(),
+            capabilities: vec![DeviceCapabilityDescriptor {
+                capability_id: "device.ios.notify".to_owned(),
+                protocol_family: "device.ios.notifications".to_owned(),
+                permission: 1,
+                input_schema_id: "notify.in.v1".to_owned(),
+                output_schema_id: "notify.out.v1".to_owned(),
+                read_only: false,
+            }],
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    let reg_b = DeviceBridgeService::register_device_node(
+        &host,
+        Request::new(RegisterDeviceNodeRequest {
+            device_id: "dev-b".to_owned(),
+            target_kind: TargetKind::DesktopMacos as i32,
+            display_name: "MacBook".to_owned(),
+            os_version: "15.0".to_owned(),
+            app_version: "0.1.0".to_owned(),
+            capabilities: vec![DeviceCapabilityDescriptor {
+                capability_id: "device.desktop.clipboard".to_owned(),
+                protocol_family: "device.desktop.clipboard".to_owned(),
+                permission: 1,
+                input_schema_id: "clip.in.v1".to_owned(),
+                output_schema_id: "clip.out.v1".to_owned(),
+                read_only: false,
+            }],
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let host_for_srv = host.clone();
+    let server = tokio::spawn(async move {
+        Server::builder()
+            .add_service(host_for_srv.device_service())
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+
+    let mut client = DeviceBridgeServiceClient::connect(format!("http://{addr}"))
+        .await
+        .unwrap();
+
+    // 1. ArtifactRef.sha256 MUST equal cryptographic SHA-256 of payload.
+    let payload = b"marlin-phase4-sha256-proof".to_vec();
+    let expected_sha256 = Sha256::digest(&payload).to_vec();
+    let uploaded = client
+        .upload_artifact(tokio_stream::iter(vec![UploadArtifactRequest {
+            mime_type: "text/plain".to_owned(),
+            offset: 0,
+            data: payload,
+            eof: true,
+        }]))
+        .await
+        .unwrap()
+        .into_inner()
+        .artifact
+        .unwrap();
+    assert_eq!(uploaded.sha256, expected_sha256);
+
+    // 2. Dispatch invocation strictly to dev-a; dev-b attempting to submit result fails closed!
+    host.dispatch_device_invocation_to(
+        &DeviceId::new("dev-a"),
+        DeviceInvocationRequest {
+            invocation_id: "inv-only-a".to_owned(),
+            session_id: "s1".to_owned(),
+            capability_id: "device.ios.notify".to_owned(),
+            gate_receipt: None,
+            args_json: b"{}".to_vec(),
+            timeout_ms: 1000,
+        },
+    );
+
+    let mut forged_req = Request::new(tokio_stream::iter(vec![OpenDeviceChannelRequest {
+        frame: Some(open_device_channel_request::Frame::InvocationResult(
+            DeviceInvocationResult {
+                invocation_id: "inv-only-a".to_owned(),
+                ok: true,
+                result_json: b"{}".to_vec(),
+                artifacts: Vec::new(),
+                denial: None,
+            },
+        )),
+    }]));
+    forged_req
+        .metadata_mut()
+        .insert("x-marlin-device-lease", reg_b.lease_id.parse().unwrap());
+    let mut forged_stream = client
+        .open_device_channel(forged_req)
+        .await
+        .unwrap()
+        .into_inner();
+    let err = forged_stream.next().await.unwrap().unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+
+    // 3. Owning dev-a submitting result succeeds.
+    let mut valid_req = Request::new(tokio_stream::iter(vec![OpenDeviceChannelRequest {
+        frame: Some(open_device_channel_request::Frame::InvocationResult(
+            DeviceInvocationResult {
+                invocation_id: "inv-only-a".to_owned(),
+                ok: true,
+                result_json: br#"{"delivered":true}"#.to_vec(),
+                artifacts: Vec::new(),
+                denial: None,
+            },
+        )),
+    }]));
+    valid_req
+        .metadata_mut()
+        .insert("x-marlin-device-lease", reg_a.lease_id.parse().unwrap());
+    let mut valid_stream = client
+        .open_device_channel(valid_req)
+        .await
+        .unwrap()
+        .into_inner();
+    while let Some(item) = valid_stream.next().await {
+        item.expect("valid owning device result must succeed");
+    }
+    assert!(
+        host.device_result(&marlin_agent_app_server::ui_grpc::DeviceInvocationId::new("inv-only-a"))
+            .is_some()
+    );
+
+    server.abort();
+}

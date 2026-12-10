@@ -116,5 +116,5 @@
         (check (>= (vector-length (vector-ref proj 0)) 14) => #t)
         (check (>= (vector-length (vector-ref proj 1)) 6) => #t)
         (check (= (vector-length (vector-ref proj 2)) 4) => #t)
-        (check (= (vector-length (vector-ref proj 3)) 3) => #t)
+        (check (= (vector-length (vector-ref proj 3)) 4) => #t)
         (check (>= (vector-length (vector-ref proj 4)) 12) => #t)))))

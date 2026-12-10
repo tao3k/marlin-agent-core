@@ -748,7 +748,10 @@ pub(super) fn execute_file_outline(
         let next_cursor = skip_files
             .saturating_add(files_emitted.max(1))
             .saturating_add(1);
-        (next_cursor, format_outline_next_page_query(&req, next_cursor))
+        (
+            next_cursor,
+            format_outline_next_page_query(&req, next_cursor),
+        )
     });
     if skip_files > 0 {
         let _ = writeln!(

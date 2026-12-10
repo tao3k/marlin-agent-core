@@ -213,7 +213,7 @@ async fn sm42_scheme_bridge_actor_bounds_queue_payloads_and_trusted_scheme_root(
     // Control-char namespace/verb and oversize payload must fail closed before enqueuing.
     assert!(
         handle
-            .dispatch_query("org\n", "outline", None, "ok")
+            .dispatch_query("org\n", "outline", None, "ok".into())
             .await
             .is_err(),
         "SM42: actor handle must refuse control chars in namespace"
@@ -221,7 +221,7 @@ async fn sm42_scheme_bridge_actor_bounds_queue_payloads_and_trusted_scheme_root(
     let oversize = "X".repeat(MAX_SCHEME_ACTOR_PAYLOAD_BYTES + 1);
     assert!(
         handle
-            .dispatch_query("org", "outline", None, &oversize)
+            .dispatch_query("org", "outline", None, oversize.into())
             .await
             .is_err(),
         "SM42: actor handle must refuse payload exceeding 512 KiB ceiling"
@@ -231,9 +231,11 @@ async fn sm42_scheme_bridge_actor_bounds_queue_payloads_and_trusted_scheme_root(
     // fail closed immediately with queue-saturation backpressure.
     let mut pending = Vec::with_capacity(MAX_BRIDGE_ACTOR_QUEUE);
     for _ in 0..MAX_BRIDGE_ACTOR_QUEUE {
-        pending.push(handle.dispatch_query("org", "outline", None, "* ok\n"));
+        pending.push(handle.dispatch_query("org", "outline", None, "* ok\n".into()));
     }
-    let saturated = handle.dispatch_query("org", "outline", None, "* overflow\n").await;
+    let saturated = handle
+        .dispatch_query("org", "outline", None, "* overflow\n".into())
+        .await;
     assert!(
         saturated
             .as_ref()

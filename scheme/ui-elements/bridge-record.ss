@@ -8,7 +8,8 @@
 ;;;   #(record-id kind title summary source-path start-line end-line #(#(k v) ...))
 ;;; Command result layout projected by Rust `SchemeBridgeActor`:
 ;;;   #(ok? summary updated-content target-path)
-(import (only-in :std/string/misc string-trim))
+(import (only-in :std/string/misc
+                 string-downcase string-join string-split string-suffix? string-trim))
 (export make-bridge-record-vec
         make-bridge-command-vec
         str-trim
@@ -24,108 +25,88 @@
     ((symbol? x) (symbol->string x))
     ((number? x) (number->string x))
     ((boolean? x) (if x "true" "false"))
-    (else "")))
+    (else (error "bridge facet value must be string, symbol, number, or boolean" x))))
 
 (def (str-trim s)
   (string-trim s))
 
 (def (str-join xs sep)
-  (cond
-    ((null? xs) "")
-    ((null? (cdr xs)) (car xs))
-    (else
-     (let loop ((rem (cdr xs)) (acc (list (car xs))))
-       (if (null? rem)
-         (apply string-append (reverse acc))
-         (loop (cdr rem) (cons (car rem) (cons sep acc))))))))
+  (string-join xs sep))
 
 (def (str-suffix? suf s)
-  (let ((slen (string-length s))
-        (flen (string-length suf)))
-    (and (>= slen flen)
-         (string=? (substring s (- slen flen) slen) suf))))
+  (string-suffix? suf s))
 
 (def (str-downcase s)
-  (let* ((len (string-length s))
-         (out (make-string len)))
-    (let loop ((i 0))
-      (if (>= i len)
-        out
-        (begin
-          (string-set! out i (char-downcase (string-ref s i)))
-          (loop (+ i 1)))))))
+  (string-downcase s))
+
+(def (strip-trailing-cr line)
+  (let ((len (string-length line)))
+    (if (and (> len 0) (char=? (string-ref line (- len 1)) #\return))
+      (substring line 0 (- len 1))
+      line)))
 
 (def (str-split-lines s)
-  (let ((len (string-length s)))
-    (let loop ((i 0) (start 0) (acc '()))
-      (cond
-        ((>= i len)
-         (reverse (cons (substring s start len) acc)))
-        ((char=? (string-ref s i) #\newline)
-         (let ((line-end (if (and (> i start) (char=? (string-ref s (- i 1)) #\return))
-                           (- i 1)
-                           i)))
-           (loop (+ i 1) (+ i 1) (cons (substring s start line-end) acc))))
-        (else (loop (+ i 1) start acc))))))
+  (map strip-trailing-cr (string-split s #\newline)))
 
-;; Multi-file workspace bundle format sent by Rust `UnifiedSchemeBridge` for
-;; workspace-wide queries (`org:agenda`, `org:view`, `roam:*`):
-;;   <<<MARLIN-FILE:relative/path.org>>>
-;;   <file contents>
-;; Returns list of `(path . content)` pairs. Falls back to single-file `(arg . payload)`.
-(def *file-marker-prefix* "<<<MARLIN-FILE:")
-(def *file-marker-suffix* ">>>")
-
-(def (parse-file-marker line)
-  (let ((plen (string-length *file-marker-prefix*))
-        (slen (string-length *file-marker-suffix*))
-        (llen (string-length line)))
-    (if (and (> llen (+ plen slen))
-             (string-prefix? *file-marker-prefix* line)
-             (str-suffix? *file-marker-suffix* line))
-      (substring line plen (- llen slen))
-      #f)))
-
+;;; Multi-file workspace bundle crossing Rust -> Scheme natively as a vector
+;;; `#(#(relative-path content) ...)` — zero text delimiter framing or injection.
+;;; Also accepts a single-file string payload paired with `default-path`.
 (def (parse-multi-file-payload default-path payload)
-  (let ((lines (str-split-lines payload)))
-    (if (and (pair? lines) (parse-file-marker (car lines)))
-      (let loop ((rem lines) (cur-path #f) (cur-lines '()) (acc '()))
-        (cond
-          ((null? rem)
-           (let ((final (if cur-path
-                          (cons (cons cur-path (str-join (reverse cur-lines) "\n")) acc)
-                          acc)))
-             (reverse final)))
-          ((parse-file-marker (car rem))
-           => (lambda (next-path)
-                (let ((next-acc (if cur-path
-                                  (cons (cons cur-path (str-join (reverse cur-lines) "\n")) acc)
-                                  acc)))
-                  (loop (cdr rem) next-path '() next-acc))))
-          (else
-           (loop (cdr rem) cur-path (cons (car rem) cur-lines) acc))))
-      (if (string=? payload "")
-        '()
-        (list (cons default-path payload))))))
+  (cond
+    ((vector? payload)
+     (let ((n (vector-length payload)))
+       (let loop ((i 0) (acc '()))
+         (if (>= i n)
+           (reverse acc)
+           (let ((entry (vector-ref payload i)))
+             (unless (and (vector? entry)
+                          (= (vector-length entry) 2)
+                          (string? (vector-ref entry 0))
+                          (string? (vector-ref entry 1)))
+               (error "parse-multi-file-payload: expected #(path content) string vector" entry))
+             (loop (+ i 1)
+                   (cons (cons (vector-ref entry 0) (vector-ref entry 1)) acc)))))))
+    ((string? payload)
+     (if (string=? payload "")
+       '()
+       (list (cons default-path payload))))
+    (else
+     (error "parse-multi-file-payload: expected native file vector or string" payload))))
+
+(def (require-string field val)
+  (unless (string? val)
+    (error "bridge record field must be a string" field val))
+  val)
+
+(def (require-int field val)
+  (unless (exact-integer? val)
+    (error "bridge record field must be an exact integer" field val))
+  val)
 
 (def (make-bridge-record-vec id kind title summary source-path start-line end-line facets-alist)
+  (unless (list? facets-alist)
+    (error "make-bridge-record-vec: facets must be an alist" facets-alist))
   (vector
-    (if (string? id) id "")
-    (if (string? kind) kind "")
-    (if (string? title) title "")
-    (if (string? summary) summary "")
-    (if (string? source-path) source-path "")
-    (if (exact-integer? start-line) start-line 0)
-    (if (exact-integer? end-line) end-line 0)
+    (require-string 'id id)
+    (require-string 'kind kind)
+    (require-string 'title title)
+    (require-string 'summary summary)
+    (require-string 'source-path source-path)
+    (require-int 'start-line start-line)
+    (require-int 'end-line end-line)
     (list->vector
       (map (lambda (kv)
+             (unless (pair? kv)
+               (error "make-bridge-record-vec: facet entry must be a pair" kv))
              (vector (datum->str (car kv))
                      (datum->str (cdr kv))))
            facets-alist))))
 
 (def (make-bridge-command-vec ok? summary updated-content target-path)
+  (unless (boolean? ok?)
+    (error "make-bridge-command-vec: ok? must be a boolean" ok?))
   (vector
-    (if ok? #t #f)
-    (if (string? summary) summary "")
-    (if (string? updated-content) updated-content "")
-    (if (string? target-path) target-path "")))
+    ok?
+    (require-string 'summary summary)
+    (require-string 'updated-content updated-content)
+    (require-string 'target-path target-path)))

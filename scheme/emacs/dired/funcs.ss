@@ -146,7 +146,9 @@
 (def (dired-handle-query verb arg payload)
   (cond
     ((string=? verb "picker") (dired-project-picker arg payload))
-    (else (dired-project-view arg payload))))
+    ((or (string=? verb "view") (string=? verb ""))
+     (dired-project-view arg payload))
+    (else (error "unknown dired bridge query verb" verb))))
 
 (def DiredBridgeModule
   (.o namespace: "dired"

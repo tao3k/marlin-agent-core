@@ -99,7 +99,7 @@ marlin-agent-test-support = { path = "crates/marlin-agent-test-support", version
 marlin-deck-runtime = { path = "crates/marlin-deck-runtime", version = "0.1.0" }
 marlin-gerbil-ir = { path = "crates/marlin-gerbil-ir", version = "0.1.0" }
 marlin-gerbil-scheme = { path = "crates/marlin-gerbil-scheme", version = "0.1.0" }
-marlin-agent-ui = { path = "crates/marlin-agent-ui", version = "0.1.0" }
+marlin-agent-ui = { path = "crates/marlin-agent-ui", version = "0.1.0", default-features = false }
 marlin-agent-tooling = { path = "crates/marlin-agent-tooling", version = "0.1.0" }
 marlin-agent-search-engine = { path = "crates/marlin-agent-search-engine", version = "0.1.0" }
 agent-semantic-search = { git = "https://github.com/tao3k/agent-semantic-protocols", rev = "c8186b8d1d744988e5bce99ebc578d0913d4ed34", version = "0.1.0" }

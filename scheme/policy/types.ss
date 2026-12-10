@@ -19,4 +19,5 @@
                              compile-loop-graph: PolicyOperation
                              next-continuation: PolicyOperation
                              security-governance: PolicyOperationBundle
-                             governance: PolicyOperationBundle)))
+                             governance: PolicyOperationBundle
+                             graph-kv-routing: PolicyOperationBundle)))

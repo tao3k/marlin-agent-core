@@ -34,7 +34,10 @@ use gerbil_scheme::{
     CollectionKind, GerbilRuntime, IdentifierKind, RootedObjectBatch, RootedSchemeObject,
 };
 use marlin_agent_app_server::{
-    mygo_host::{SchemeBridgeBackend, SchemeBridgeCommandRequest, SchemeCommandResult},
+    mygo_host::{
+        SchemeBridgeBackend, SchemeBridgeCommandRequest, SchemeBridgeQueryPayload,
+        SchemeCommandResult,
+    },
     wire::marlin::projection::v1::{GraphRecordView, GraphVisibleSurface},
 };
 use serde::Deserialize;
@@ -163,6 +166,28 @@ fn validate_actor_dispatch_inputs(namespace: &str, op: &str, payload: &str) -> R
     Ok(())
 }
 
+fn validate_actor_query_inputs(
+    namespace: &str,
+    verb: &str,
+    payload: &SchemeBridgeQueryPayload,
+) -> Result<(), String> {
+    validate_actor_dispatch_inputs(namespace, verb, "")?;
+    let total = payload.total_bytes();
+    if total > MAX_SCHEME_ACTOR_PAYLOAD_BYTES {
+        return Err(format!(
+            "Scheme bridge actor payload exceeds ceiling ({total} > {MAX_SCHEME_ACTOR_PAYLOAD_BYTES} bytes)"
+        ));
+    }
+    if let SchemeBridgeQueryPayload::Files(files) = payload {
+        for (path, _) in files {
+            if path.trim().is_empty() || path.chars().any(char::is_control) {
+                return Err("refusing invalid file path in Scheme bridge bundle".to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Typed Rust projection for the uniform 8-slot Scheme bridge record vector:
 /// `#(record-id kind title summary source-path start-line end-line #(#(k v) ...))`.
 #[derive(Debug, Deserialize)]
@@ -236,7 +261,7 @@ enum BridgeActorReq {
         namespace: String,
         verb: String,
         arg: String,
-        payload: String,
+        payload: SchemeBridgeQueryPayload,
         reply: oneshot::Sender<Result<Vec<GraphRecordView>, String>>,
     },
     Command {
@@ -288,9 +313,9 @@ impl SchemeBridgeBackend for SchemeBridgeActorHandle {
         namespace: &str,
         verb: &str,
         arg: Option<&str>,
-        payload: &str,
+        payload: SchemeBridgeQueryPayload,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static>> {
-        if let Err(err) = validate_actor_dispatch_inputs(namespace, verb, payload) {
+        if let Err(err) = validate_actor_query_inputs(namespace, verb, &payload) {
             return Box::pin(async move { Err(err) });
         }
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -298,7 +323,7 @@ impl SchemeBridgeBackend for SchemeBridgeActorHandle {
             namespace: namespace.to_owned(),
             verb: verb.to_owned(),
             arg: arg.unwrap_or("").to_owned(),
-            payload: payload.to_owned(),
+            payload,
             reply: reply_tx,
         });
         Box::pin(async move {
@@ -570,13 +595,27 @@ impl<'rt> SchemeBridgeActor<'rt> {
         namespace: &str,
         verb: &str,
         arg: &str,
-        payload: &str,
+        payload: &SchemeBridgeQueryPayload,
     ) -> Result<Vec<GraphRecordView>, String> {
+        let payload_value = match payload {
+            SchemeBridgeQueryPayload::Text(text) => GerbilSchemeValue::text(text),
+            SchemeBridgeQueryPayload::Files(files) => GerbilSchemeValue::vector(
+                files
+                    .iter()
+                    .map(|(path, content)| {
+                        GerbilSchemeValue::vector([
+                            GerbilSchemeValue::text(path),
+                            GerbilSchemeValue::text(content),
+                        ])
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        };
         let req_vec = GerbilSchemeValue::vector([
             GerbilSchemeValue::text(namespace),
             GerbilSchemeValue::text(verb),
             GerbilSchemeValue::text(arg),
-            GerbilSchemeValue::text(payload),
+            payload_value,
         ])
         .to_rooted_object(self.runtime)
         .map_err(|e| format!("project dispatch request: {e}"))?;

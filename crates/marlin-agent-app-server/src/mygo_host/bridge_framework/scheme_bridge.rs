@@ -23,7 +23,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use crate::wire::marlin::projection::v1::GraphRecordView;
 
 use super::{
-    BridgeCommandOutcome, PackageBridge, SchemeBridgeBackend, SwrCache,
+    BridgeCommandOutcome, PackageBridge, SchemeBridgeBackend, SchemeBridgeQueryPayload, SwrCache,
     dired_babel::{
         MAX_SCHEME_BRIDGE_FILE_BYTES, canonical_workspace_root_under,
         collect_confined_dired_listing, confine_scheme_workspace_path_under,
@@ -91,7 +91,7 @@ impl UnifiedSchemeBridge {
     /// Collects workspace `.org` files into a multi-file manifest for workspace-wide
     /// `org:agenda`, `org:view`, and `roam:*` queries, skipping every symlink file or
     /// directory and bounding every read (SM42).
-    fn collect_workspace_org_bundle(&self) -> (String, u128) {
+    fn collect_workspace_org_bundle(&self) -> (Vec<(String, String)>, u128) {
         fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, u128)>) {
             if out.len() >= MAX_WORKSPACE_ORG_FILES {
                 return;
@@ -154,18 +154,19 @@ impl UnifiedSchemeBridge {
         }
 
         let Ok(ws_canon) = self.canonical_workspace_root() else {
-            return (String::new(), 0);
+            return (Vec::new(), 0);
         };
         let mut files = Vec::new();
         walk(&ws_canon, &ws_canon, &mut files);
         files.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let mut bundle = String::new();
+        let mut bundle: Vec<(String, String)> = Vec::new();
+        let mut total_bytes: usize = 0;
         let mut agg_hash: u128 = files.len() as u128;
         for (rel, path, mtime) in files {
-            let overhead = rel.len().saturating_add(32);
+            let overhead = rel.len();
             let remaining = MAX_WORKSPACE_ORG_BUNDLE_BYTES
-                .saturating_sub(bundle.len())
+                .saturating_sub(total_bytes)
                 .saturating_sub(overhead);
             if remaining == 0 {
                 break;
@@ -176,17 +177,15 @@ impl UnifiedSchemeBridge {
             ) else {
                 continue;
             };
-            if bundle.len() + bytes.len() + overhead > MAX_WORKSPACE_ORG_BUNDLE_BYTES {
+            if total_bytes.saturating_add(bytes.len()).saturating_add(overhead)
+                > MAX_WORKSPACE_ORG_BUNDLE_BYTES
+            {
                 break;
             }
             agg_hash = agg_hash.wrapping_mul(1099511628211).wrapping_add(mtime);
-            bundle.push_str("<<<MARLIN-FILE:");
-            bundle.push_str(&rel);
-            bundle.push_str(">>>\n");
-            bundle.push_str(&String::from_utf8_lossy(&bytes));
-            if !bundle.ends_with('\n') {
-                bundle.push('\n');
-            }
+            let content = String::from_utf8_lossy(&bytes).into_owned();
+            total_bytes = total_bytes.saturating_add(overhead).saturating_add(content.len());
+            bundle.push((rel, content));
         }
         (bundle, agg_hash)
     }
@@ -264,17 +263,19 @@ impl UnifiedSchemeBridge {
         &self,
         verb: &str,
         arg: Option<&str>,
-    ) -> Result<(String, String, u128), String> {
+    ) -> Result<(String, SchemeBridgeQueryPayload, u128), String> {
         if self.namespace == "dired" {
-            return collect_confined_dired_listing(&self.workspace_root, arg.unwrap_or("."));
+            let (dir, listing, hash) =
+                collect_confined_dired_listing(&self.workspace_root, arg.unwrap_or("."))?;
+            return Ok((dir, SchemeBridgeQueryPayload::Text(listing), hash));
         }
         if self.needs_workspace_org_bundle(verb, arg) {
             let (bundle, hash) = self.collect_workspace_org_bundle();
             let display_arg = arg.map(str::trim).unwrap_or("*").to_owned();
-            return Ok((display_arg, bundle, hash));
+            return Ok((display_arg, SchemeBridgeQueryPayload::Files(bundle), hash));
         }
         let Some(raw) = arg.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok((String::new(), String::new(), 0));
+            return Ok((String::new(), SchemeBridgeQueryPayload::Text(String::new()), 0));
         };
         let confined = self.confine_scheme_workspace_path(raw)?;
         let meta = match fs::symlink_metadata(&confined) {
@@ -285,9 +286,9 @@ impl UnifiedSchemeBridge {
                 ));
             }
             Ok(m) if m.is_file() => m,
-            Ok(_) => return Ok((raw.to_owned(), String::new(), 0)),
+            Ok(_) => return Ok((raw.to_owned(), SchemeBridgeQueryPayload::Text(String::new()), 0)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((raw.to_owned(), String::new(), 0));
+                return Ok((raw.to_owned(), SchemeBridgeQueryPayload::Text(String::new()), 0));
             }
             Err(e) => return Err(format!("lstat {}: {e}", confined.display())),
         };
@@ -300,7 +301,7 @@ impl UnifiedSchemeBridge {
         let bytes = read_bounded_scheme_file(&confined, MAX_SCHEME_BRIDGE_FILE_BYTES)?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let display_path = confined.to_string_lossy().into_owned();
-        Ok((display_path, text, mtime_nanos))
+        Ok((display_path, SchemeBridgeQueryPayload::Text(text), mtime_nanos))
     }
 
     /// Safely resolves `target` strictly inside `self.workspace_root` (refusing
@@ -455,7 +456,7 @@ impl PackageBridge for UnifiedSchemeBridge {
                         Some(arg_for_fg.as_str())
                     };
                     backend_fg
-                        .dispatch_query(&ns, &verb_owned, arg_opt, &payload_for_fg)
+                        .dispatch_query(&ns, &verb_owned, arg_opt, payload_for_fg)
                         .await
                 },
                 move |_| async move {
@@ -465,7 +466,7 @@ impl PackageBridge for UnifiedSchemeBridge {
                         Some(arg_bg.as_str())
                     };
                     backend_bg
-                        .dispatch_query(&ns_bg, &verb_bg, arg_opt, &payload_bg)
+                        .dispatch_query(&ns_bg, &verb_bg, arg_opt, payload_bg)
                         .await
                 },
             )

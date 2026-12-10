@@ -348,4 +348,18 @@
                       (list (car e) (length (read-file-lines (cdr e)))
                             'limit: (line-budget-for (car e))))
                     over-budget)
-               => '())))))
+               => '())))
+
+    (test-case "Production scheme/ modules never use legacy text-framed wire delimiters"
+      (let* ((root (resolve-scheme-root))
+             (files (filter (lambda (e) (production-rel? (car e))) (collect-ss-files root)))
+             (offenders
+               (filter (lambda (entry)
+                         (let ((lines (read-file-lines (cdr entry))))
+                           (let loop ((rem lines))
+                             (cond
+                               ((null? rem) #f)
+                               ((string-contains (car rem) "<<<MARLIN-FILE:") #t)
+                               (else (loop (cdr rem)))))))
+                       files)))
+        (check (map car offenders) => '())))))

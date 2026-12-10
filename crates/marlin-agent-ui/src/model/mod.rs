@@ -10,6 +10,7 @@ mod event;
 mod frame;
 mod keymap;
 mod limits;
+mod mygo_overlay;
 mod workbench;
 
 pub use commands::{
@@ -29,8 +30,16 @@ pub use keymap::{
     UiCharacterSelection, UiEditorAction, UiKeyBinding, UiKeyCommand, UiKeyMode, UiKeyScope,
     UiKeyToken, UiTransient, UiTransientForeign, UiTransientHead, UiTransientId,
 };
+#[cfg(feature = "scheme-ui")]
 pub(crate) use limits::{
-    MAX_COMMANDS, MAX_EXTENSIONS, MAX_HOST_STATUS, MAX_ID_BYTES, MAX_METHOD_FACTORIES, MAX_REGIONS,
-    MAX_STATUS, MAX_TEXT_CHARS, MODELINE_SLOTS,
+    MAX_COMMANDS, MAX_EXTENSIONS, MAX_HOST_STATUS, MAX_KEYMAP_ENTRIES, MAX_METHOD_FACTORIES,
+    MAX_REGIONS, MAX_STATUS, MAX_TEXT_CHARS,
 };
-pub use workbench::{UiOpenFacts, UiWorkbench};
+pub(crate) use limits::{MAX_ID_BYTES, MODELINE_SLOTS};
+pub use mygo_overlay::{
+    MYGO_RESTRICTED_SLOTS, UiMyGoLayoutKind, UiMyGoPluginRuntime, UiMyGoProfileOverlay,
+    UiMyGoSlotCardinality, UiMyGoSlotDeclaration, UiMyGoTargetKind,
+};
+#[cfg(feature = "scheme-ui")]
+pub use workbench::UiOpenFacts;
+pub use workbench::UiWorkbench;

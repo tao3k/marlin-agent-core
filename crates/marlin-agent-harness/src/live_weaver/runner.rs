@@ -268,9 +268,8 @@ impl LiveWeaverEvalSession {
             );
         }
 
-        let (runtime_owner, _events) = TokioAgentRuntime::from_build_request(
-            TokioAgentRuntimeBuildRequest::runtime_root(16),
-        );
+        let (runtime_owner, _events) =
+            TokioAgentRuntime::from_build_request(TokioAgentRuntimeBuildRequest::runtime_root(16));
 
         let grpc_service = SearchGatewayService::new(
             Arc::clone(&shared_index),
@@ -496,9 +495,8 @@ impl LiveWeaverEvalSession {
                     assistant_msg.content
                 };
                 if final_answer.trim().is_empty() {
-                    aborted_reason = budget_hit_note.or_else(|| {
-                        Some(format!("round {round} returned empty final answer"))
-                    });
+                    aborted_reason = budget_hit_note
+                        .or_else(|| Some(format!("round {round} returned empty final answer")));
                 } else {
                     let _final_ev = trajectory.push(
                         TrajectoryEventKind::FinalAnswerProduced,
@@ -582,7 +580,8 @@ impl LiveWeaverEvalSession {
                 });
 
                 if total_calls >= max_tool_calls {
-                    budget_hit_note = Some(format!("reached max_tool_calls budget ({max_tool_calls})"));
+                    budget_hit_note =
+                        Some(format!("reached max_tool_calls budget ({max_tool_calls})"));
                 }
             }
 
@@ -635,12 +634,10 @@ impl LiveWeaverEvalSession {
                                 tool.call_id = call_id_str.as_str(),
                                 tool.tier = tier_str,
                             );
-                            let outcome = handler
-                                .run_tool(call, rt_ctx)
-                                .instrument(exec_span)
-                                .await;
-                            let elapsed_ms =
-                                u64::try_from(call_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            let outcome =
+                                handler.run_tool(call, rt_ctx).instrument(exec_span).await;
+                            let elapsed_ms = u64::try_from(call_started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX);
                             let res = match outcome {
                                 ModelToolOutcome::Completed(body) => {
                                     let receipt = parse_search_receipt(&body);
@@ -751,7 +748,9 @@ impl LiveWeaverEvalSession {
                 last_frontier = round_tool_events;
             }
             if round == max_rounds && final_answer.is_empty() {
-                aborted_reason = Some(format!("reached max_rounds budget ({max_rounds}) without final answer"));
+                aborted_reason = Some(format!(
+                    "reached max_rounds budget ({max_rounds}) without final answer"
+                ));
             }
         }
 

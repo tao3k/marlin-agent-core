@@ -34,7 +34,7 @@ use super::search::{
     grep_project_records, imenu_symbol_records, list_known_project_records,
     list_project_file_records,
 };
-use crate::mygo_host::bridge_framework::PackageBridge;
+use crate::mygo_host::bridge_framework::{BridgeCommandOutcome, PackageBridge};
 
 /// Unified `PackageBridge` adapter for the `fs:*` namespace (files, ASP
 /// Trigram+Tantivy grep, AST Imenu symbols, projects, and persistent TOML
@@ -68,6 +68,43 @@ impl PackageBridge for FsPackageBridge {
     ) -> Result<Vec<GraphRecordView>, String> {
         query_fs_records(raw_query, &self.workspace_root)
             .unwrap_or_else(|| Err(format!("unsupported fs query: {raw_query}")))
+    }
+
+    async fn execute_command(
+        &self,
+        raw_command: &str,
+    ) -> Result<Option<BridgeCommandOutcome>, String> {
+        let trimmed = raw_command.trim();
+        if let Some(spec) = trimmed.strip_prefix("fs.bookmark-set ") {
+            let records = set_bookmark_record(
+                &default_bookmarks_path(),
+                spec.trim(),
+                &self.workspace_root,
+            )?;
+            let summary = records
+                .first()
+                .map_or_else(|| "bookmark saved".to_owned(), |r| format!("bookmark saved: {}", r.title));
+            return Ok(Some(BridgeCommandOutcome {
+                ok: true,
+                summary,
+                owner_id: self.owner_id().to_owned(),
+                trajectory: None,
+            }));
+        }
+        if let Some(name) = trimmed.strip_prefix("fs.bookmark-del ") {
+            let _ = delete_bookmark_record(
+                &default_bookmarks_path(),
+                name.trim(),
+                &self.workspace_root,
+            )?;
+            return Ok(Some(BridgeCommandOutcome {
+                ok: true,
+                summary: format!("bookmark deleted: {}", name.trim()),
+                owner_id: self.owner_id().to_owned(),
+                trajectory: None,
+            }));
+        }
+        Ok(None)
     }
 }
 
@@ -104,12 +141,8 @@ enum FsQuery<'a> {
         force_refresh: bool,
     },
     Bookmarks,
-    BookmarkSet {
-        spec: &'a str,
-    },
-    BookmarkDel {
-        name: &'a str,
-    },
+    BookmarkSet,
+    BookmarkDel,
     Read {
         path: &'a str,
     },
@@ -167,11 +200,11 @@ fn parse_fs_query(q: &str) -> Option<FsQuery<'_>> {
     if q == "fs:bookmarks" {
         return Some(FsQuery::Bookmarks);
     }
-    if let Some(spec) = q.strip_prefix("fs:bookmark-set@") {
-        return Some(FsQuery::BookmarkSet { spec: spec.trim() });
+    if q.starts_with("fs:bookmark-set@") {
+        return Some(FsQuery::BookmarkSet);
     }
-    if let Some(name) = q.strip_prefix("fs:bookmark-del@") {
-        return Some(FsQuery::BookmarkDel { name: name.trim() });
+    if q.starts_with("fs:bookmark-del@") {
+        return Some(FsQuery::BookmarkDel);
     }
     q.strip_prefix("fs:read@")
         .map(|path| FsQuery::Read { path: path.trim() })
@@ -192,12 +225,12 @@ fn execute_fs_query(query: FsQuery<'_>, default_root: &Path) -> Result<Vec<Graph
             force_refresh,
         } => list_known_project_records(root, default_root, force_refresh),
         FsQuery::Bookmarks => list_bookmark_records(&default_bookmarks_path(), default_root),
-        FsQuery::BookmarkSet { spec } => {
-            set_bookmark_record(&default_bookmarks_path(), spec, default_root)
-        }
-        FsQuery::BookmarkDel { name } => {
-            delete_bookmark_record(&default_bookmarks_path(), name, default_root)
-        }
+        FsQuery::BookmarkSet => Err(
+            "fs:bookmark-set is a mutating operation; dispatch `fs.bookmark-set <name>|<path>|<line>` via UiWorkbenchService::DispatchUiEvent".to_owned(),
+        ),
+        FsQuery::BookmarkDel => Err(
+            "fs:bookmark-del is a mutating operation; dispatch `fs.bookmark-del <name>` via UiWorkbenchService::DispatchUiEvent".to_owned(),
+        ),
         FsQuery::Read { path } => read_file_record(path, default_root),
     }
 }

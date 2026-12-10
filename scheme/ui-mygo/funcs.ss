@@ -19,6 +19,7 @@
         (only-in "../emacs/themes/config.ss" UiThemesScope)
         (only-in "../ui-transcript/config.ss" UiTranscriptScope)
         (only-in "../ui/config.ss" make-ui-scope)
+        (only-in "../ui/session.ss" marlin-ui-session-open marlin-ui-session-project)
         "./objects.ss"
         "./types.ss")
 (export marlin-mygo-profile-for
@@ -29,6 +30,7 @@
         marlin-mygo-admit-plugin-slot?
         marlin-mygo-project-overlay
         marlin-mygo-project-surface-manifest
+        marlin-mygo-project-workbench
         marlin-mygo-make-ui-scope)
 
 (def mygo-panel-title
@@ -117,6 +119,13 @@
 (def (marlin-mygo-make-ui-scope target-kind)
   (make-ui-scope UiComponentsScope UiModelineScope UiTranscriptScope
                  UiThemesScope (marlin-mygo-layout-scope-for target-kind)))
+
+;;; Native Scheme vector projection of a full 9-slot MyGo UiWorkbench for target-kind.
+(def (marlin-mygo-project-workbench target-kind)
+  (let* ((scope (marlin-mygo-make-ui-scope target-kind))
+         (sess (marlin-ui-session-open
+                 (vector scope (vector "marlin-core" "default" #() #()) #()))))
+    (marlin-ui-session-project sess)))
 
 ;;; Native Scheme vector projection of shared vs target-specific UI modules
 ;;; crossing C ABI / gRPC into MyGo surfaces (Desktop, iOS, Android).

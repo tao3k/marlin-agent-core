@@ -14,6 +14,12 @@
         "../yanxu/Marlin/emacs/helm/ui-helm-test"
         "../yanxu/Marlin/ui-mygo/ui-mygo-test"
         "../yanxu/Marlin/emacs/workspaces/ui-workspaces-test"
+        "../yanxu/Marlin/ui-bridge/ui-bridge-test"
+        "../yanxu/Marlin/emacs/core/ui-emacs-test"
+        "../yanxu/Marlin/emacs/magit/ui-magit-test"
+        "../yanxu/Marlin/emacs/modeline/ui-modeline-test"
+        "../yanxu/Marlin/emacs/modes/ui-modes-test"
+        "../yanxu/Marlin/emacs/core/emacs-profiles-test"
         "../yanxu/Marlin/ui/task-workbench-tabs-test"
         "../yanxu/Marlin/ui/end-to-end-task-workflow-test"
         "../yanxu/Marlin/context-system/context-org-contract-test"
@@ -31,6 +37,7 @@
         "../yanxu/Marlin/graph-engine/graph-engine-c-abi-test"
         "../yanxu/Marlin/graph-engine/graph-engine-governed-context-test"
         "../yanxu/Marlin/policy/governance-policy-test"
+        "../yanxu/Marlin/policy/graph-kv-routing-test"
         "../yanxu/Marlin/policy/agent-policy-routing-abi-projection-test"
         "../yanxu/Marlin/ast-style/ast-style-test"
         "scheme-arch-guard-test")
@@ -40,6 +47,12 @@
         marlin-ui-helm-test
         ui-mygo-test
         ui-workspaces-test
+        ui-bridge-test
+        ui-emacs-test
+        ui-magit-test
+        ui-modeline-test
+        ui-modes-test
+        emacs-profiles-test
         task-workbench-tabs-test
         end-to-end-task-workflow-test
         context-progressive-dispatch-test
@@ -50,5 +63,6 @@
         marlin-graph-engine-c-abi-test
         marlin-graph-engine-governed-context-test
         marlin-governance-policy-test
+        marlin-graph-kv-routing-test
         ast-style-test
         scheme-arch-guard-test)

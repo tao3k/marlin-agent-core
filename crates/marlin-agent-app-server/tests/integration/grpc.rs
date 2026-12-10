@@ -444,3 +444,32 @@ async fn session_free_task_actor_control_plane_works_over_http2_grpc() {
     stop_tx.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
+
+#[test]
+fn exposes_the_generated_session_client_and_descriptor() {
+    use marlin_agent_app_server::v1::{
+        FILE_DESCRIPTOR_SET, GetWorkbenchTabsRequest, RegisterTaskActorRequest,
+        StartSessionTurnRequest, TaskActorScopeModeProto, app_server_client::AppServerClient,
+    };
+
+    let _connect = AppServerClient::connect::<&str>;
+    let request = StartSessionTurnRequest {
+        session_id: "session".into(),
+        user_text: "hello".into(),
+        after_turn: 0,
+        submission_id: "send-1".into(),
+    };
+    let actor_request = RegisterTaskActorRequest {
+        task_id: "task-grpc-01".into(),
+        title: "GraphEngine Task".into(),
+        scope_mode: TaskActorScopeModeProto::Project.into(),
+    };
+    let _tabs_request = GetWorkbenchTabsRequest {};
+    assert_eq!(request.submission_id, "send-1");
+    assert_eq!(actor_request.task_id, "task-grpc-01");
+    assert!(
+        FILE_DESCRIPTOR_SET
+            .windows(b"marlin.app.v1".len())
+            .any(|bytes| bytes == b"marlin.app.v1")
+    );
+}

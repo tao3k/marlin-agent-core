@@ -13,6 +13,6 @@ mod scheme_bridge;
 pub use registry::{
     BridgeCommandOutcome, BridgeMetrics, BridgeMetricsSnapshot, BridgeRegistry,
     MAX_SWR_CACHE_ENTRIES, PackageBridge, SchemeBridgeBackend, SchemeBridgeCommandRequest,
-    SchemeCommandResult, SchemeModesBridge, SwrCache,
+    SchemeBridgeQueryPayload, SchemeCommandResult, SchemeModesBridge, SwrCache,
 };
 pub use scheme_bridge::UnifiedSchemeBridge;

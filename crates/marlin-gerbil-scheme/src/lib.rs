@@ -18,6 +18,8 @@ mod governance_policy_abi;
 mod graph_engine;
 mod graph_loop_continuation;
 mod loop_case_driver;
+#[cfg(all(feature = "app-server-host", not(feature = "external-program")))]
+pub mod mygo_ui_projection;
 mod policy_pack_projection;
 mod runtime;
 #[cfg(all(feature = "app-server-host", not(feature = "external-program")))]

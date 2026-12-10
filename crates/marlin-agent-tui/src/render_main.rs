@@ -235,7 +235,9 @@ impl ui_elements::UiSlotRenderer for MainSlots<'_> {
         let content = match request.source {
             UiSlotSource::SelectedBuffer => self.dynamic_content,
             UiSlotSource::RuntimePolicy => Some(self.app.runtime_content.as_slice()),
-            UiSlotSource::FocusedExtension | UiSlotSource::TransientHint => None,
+            UiSlotSource::FocusedExtension
+            | UiSlotSource::TransientHint
+            | UiSlotSource::Named(_) => None,
         };
         if let (Some(content), Some(field_template)) = (content, request.field_template) {
             let scroll = if *request.source == UiSlotSource::SelectedBuffer {

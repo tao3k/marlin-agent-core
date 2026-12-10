@@ -325,7 +325,10 @@ fn is_signature_terminator(trimmed: &str, is_type_decl: bool, is_scheme: bool) -
         return trimmed.ends_with(')') && !trimmed.starts_with("(def (");
     }
     if is_type_decl {
-        return trimmed == "}" || trimmed.ends_with('}') || trimmed.ends_with("};") || trimmed.ends_with(';');
+        return trimmed == "}"
+            || trimmed.ends_with('}')
+            || trimmed.ends_with("};")
+            || trimmed.ends_with(';');
     }
     trimmed.ends_with('{')
         || trimmed.ends_with(';')
@@ -414,11 +417,9 @@ fn format_signature_entry(
     let kind_tag = kind_opt.map_or_else(String::new, |k| format!(" [{k}]"));
     let mut block = format!("=== {sym}{kind_tag} @ {path}:{span_note} ===\n");
     let count = sig_lines.len();
-    sig_lines
-        .into_iter()
-        .for_each(|(ln, text)| {
-            let _ = writeln!(block, "L{ln}: {text}");
-        });
+    sig_lines.into_iter().for_each(|(ln, text)| {
+        let _ = writeln!(block, "L{ln}: {text}");
+    });
     (block, count)
 }
 
@@ -426,8 +427,20 @@ fn signature_body_drilldown_rank(name: &str, kind_opt: Option<&str>) -> (u8, u8)
     let lc = name.to_ascii_lowercase();
     let is_boilerplate = matches!(
         lc.as_str(),
-        "new" | "default" | "fmt" | "from" | "into" | "clone" | "drop" | "as_str" | "len"
-            | "is_empty" | "id" | "name" | "get" | "set"
+        "new"
+            | "default"
+            | "fmt"
+            | "from"
+            | "into"
+            | "clone"
+            | "drop"
+            | "as_str"
+            | "len"
+            | "is_empty"
+            | "id"
+            | "name"
+            | "get"
+            | "set"
     );
     let signal_tier = if is_boilerplate {
         3
@@ -538,13 +551,15 @@ fn execute_read_file_signatures(
     } else {
         req.symbols
             .iter()
-            .filter_map(|sym| match resolve_symbol_anchor_in_file(index, &req.path, sym) {
-                Ok(line) => Some((line, None, sym.clone())),
-                Err(_) => {
-                    missing.push(sym.as_str());
-                    None
-                }
-            })
+            .filter_map(
+                |sym| match resolve_symbol_anchor_in_file(index, &req.path, sym) {
+                    Ok(line) => Some((line, None, sym.clone())),
+                    Err(_) => {
+                        missing.push(sym.as_str());
+                        None
+                    }
+                },
+            )
             .collect()
     };
 

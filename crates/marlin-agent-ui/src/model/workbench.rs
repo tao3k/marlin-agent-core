@@ -4,6 +4,7 @@
 
 //! Workbench snapshots and host admission for Scheme transitions.
 
+#[cfg(feature = "scheme-ui")]
 use gerbil_scheme::RootedSchemeObject;
 
 use super::{
@@ -15,6 +16,7 @@ use super::{
 /// Host display facts and already-rooted Scheme extension contributions.
 /// The selected publication and extension provenance remain the VM/module
 /// owner's responsibility.
+#[cfg(feature = "scheme-ui")]
 pub struct UiOpenFacts<'a, 'runtime> {
     pub model_label: &'a str,
     pub session_label: &'a str,

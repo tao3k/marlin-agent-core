@@ -274,8 +274,7 @@ pub fn fuse_hunk_evidence(
     if aitia_report.online {
         for finding in &aitia_report.findings {
             if finding.file == hunk.file_path
-                && (finding.line == 0
-                    || (finding.line >= range_start && finding.line <= range_end))
+                && (finding.line == 0 || (finding.line >= range_start && finding.line <= range_end))
             {
                 aitia_hits += 1;
                 if first_rule.is_empty() {

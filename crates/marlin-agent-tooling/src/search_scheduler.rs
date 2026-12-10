@@ -13,8 +13,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use marlin_agent_runtime::RuntimeContext;
@@ -550,7 +550,7 @@ impl SingleFlightQueryCache {
                     };
                     let Some(compute_fn) = compute.take() else {
                         return Err(
-                            "single-flight leader compute closure already consumed".to_owned(),
+                            "single-flight leader compute closure already consumed".to_owned()
                         );
                     };
                     let outcome = compute_fn().await;

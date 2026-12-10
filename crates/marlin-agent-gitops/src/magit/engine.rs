@@ -106,7 +106,9 @@ impl MagitEngine {
     /// Lambda Aitia gRPC client (`MARLIN_AITIA_GRPC_ADDR` or managed local sidecar).
     pub async fn snapshot(&self, revision: u64) -> Result<MagitSnapshot, MagitError> {
         let aitia_client = AitiaMarlinGrpcClient::from_env();
-        let report = aitia_client.audit_diff_defense(&self.repo_root, "HEAD").await;
+        let report = aitia_client
+            .audit_diff_defense(&self.repo_root, "HEAD")
+            .await;
         self.snapshot_with_evidence(revision, &report, &[]).await
     }
 
@@ -126,13 +128,11 @@ impl MagitEngine {
             .to_owned();
 
         let status = GitOperations::status(&self.repo_root).await?;
-        let unstaged_raw = GitOperations::diff(
-            &self.repo_root,
-            GitDiffRequest::all(GitDiffScope::Worktree),
-        )
-        .await
-        .map(|d| d.display_escaped())
-        .unwrap_or_default();
+        let unstaged_raw =
+            GitOperations::diff(&self.repo_root, GitDiffRequest::all(GitDiffScope::Worktree))
+                .await
+                .map(|d| d.display_escaped())
+                .unwrap_or_default();
         let staged_raw =
             GitOperations::diff(&self.repo_root, GitDiffRequest::all(GitDiffScope::Index))
                 .await
@@ -188,7 +188,11 @@ impl MagitEngine {
                 let (risk, reason) = if aitia_report.online {
                     (
                         MagitAuditRisk::Low,
-                        format!("Untracked file ({}) · Aitia {}", concern.label(), aitia_report.decision),
+                        format!(
+                            "Untracked file ({}) · Aitia {}",
+                            concern.label(),
+                            aitia_report.decision
+                        ),
                     )
                 } else {
                     (
@@ -591,7 +595,12 @@ impl MagitEngine {
 
         let upstream = run_git_checked(
             &self.repo_root,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            &[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ],
         )
         .await
         .ok()
@@ -1130,14 +1139,20 @@ async fn run_bounded_command_with_stdin(
             })?;
         drop(child_stdin);
     }
-    let stdout = child.stdout.take().ok_or_else(|| MagitError::CommandFailed {
-        program: program.to_string_lossy().into_owned(),
-        detail: "missing stdout pipe".to_owned(),
-    })?;
-    let stderr = child.stderr.take().ok_or_else(|| MagitError::CommandFailed {
-        program: program.to_string_lossy().into_owned(),
-        detail: "missing stderr pipe".to_owned(),
-    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| MagitError::CommandFailed {
+            program: program.to_string_lossy().into_owned(),
+            detail: "missing stdout pipe".to_owned(),
+        })?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| MagitError::CommandFailed {
+            program: program.to_string_lossy().into_owned(),
+            detail: "missing stderr pipe".to_owned(),
+        })?;
 
     let io_future = async move {
         let mut out_buf = Vec::new();

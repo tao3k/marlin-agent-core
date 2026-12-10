@@ -369,6 +369,41 @@ pub struct SchemeBridgeCommandRequest<'a> {
     pub payload: &'a str,
 }
 
+/// Typed query payload crossing Rust -> Gerbil Scheme C-ABI without text delimiter framing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SchemeBridgeQueryPayload {
+    /// Single-file or single-string payload (projected as a Scheme string).
+    Text(String),
+    /// Multi-file workspace bundle `(relative_path, content)` projected natively
+    /// as a Scheme vector `#(#(path content) ...)` — zero delimiter injection.
+    Files(Vec<(String, String)>),
+}
+
+impl SchemeBridgeQueryPayload {
+    /// Total UTF-8 byte size across all payload segments for bounded admission checks.
+    pub fn total_bytes(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Files(files) => files
+                .iter()
+                .map(|(path, content)| path.len().saturating_add(content.len()))
+                .sum(),
+        }
+    }
+}
+
+impl From<&str> for SchemeBridgeQueryPayload {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<String> for SchemeBridgeQueryPayload {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
 /// Resident single-threaded Gerbil Scheme VM backend plugged once into
 /// `BridgeRegistry`. Every Scheme-owned package (`org`, `markdown`, `doc`,
 /// `emacs`, `roam`, and any future Scheme module registered in `scheme/ui-bridge`)
@@ -384,7 +419,7 @@ pub trait SchemeBridgeBackend: Send + Sync {
         namespace: &str,
         verb: &str,
         arg: Option<&str>,
-        payload: &str,
+        payload: SchemeBridgeQueryPayload,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static,

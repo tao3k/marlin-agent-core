@@ -27,8 +27,9 @@ use crate::wire::marlin::{
 };
 
 use super::{
+    defaults::{map_denial, to_proto_cardinality, to_proto_runtime},
     host::MyGoBridgeHost,
-    state::{BoxStream, map_denial, mint_receipt, now_unix_ms, to_proto_cardinality, to_proto_runtime},
+    state::{BoxStream, mint_receipt, now_unix_ms},
 };
 
 fn summarize_verified_panel(
@@ -258,9 +259,23 @@ impl PluginService for MyGoBridgeHost {
         request: Request<DisableWorkflowRequest>,
     ) -> Result<Response<DisableWorkflowResponse>, Status> {
         self.check_auth(&request)?;
+        self.ensure_governance_live("disable_workflow")?;
         let req = request.into_inner();
         let mut st = self.lock_state()?;
         let activation_id = PanelActivationId::new(req.activation_id);
+        if !req.project_id.is_empty()
+            && let Some(ev) = st.panel_host.evidence(&activation_id)
+            && ev.project_id != req.project_id
+        {
+            return Ok(Response::new(DisableWorkflowResponse {
+                receipt: Some(WorkflowDisableReceipt {
+                    disabled: false,
+                    closed_generation: 0,
+                    receipt: None,
+                    denial: Some(map_denial(PluginDenial::ScopeMismatch)),
+                }),
+            }));
+        }
         match st.panel_host.disable_panel(&activation_id) {
             Ok(closed) => {
                 let rref = ReceiptRef {
@@ -321,6 +336,22 @@ impl PluginService for MyGoBridgeHost {
             caps.push(cap);
         }
         let mut st = self.lock_state()?;
+        if !req.expected_bundle_digest.is_empty() {
+            let digest_matches = st
+                .panel_host
+                .get_release(&pid)
+                .is_some_and(|verified| verified.digest().as_bytes() == req.expected_bundle_digest.as_slice());
+            if !digest_matches {
+                return Ok(Response::new(SetProjectGrantsResponse {
+                    receipt: Some(ProjectGrantReceipt {
+                        updated: false,
+                        granted_capabilities: Vec::new(),
+                        receipt: None,
+                        denial: Some(map_denial(PluginDenial::StaleActivation)),
+                    }),
+                }));
+            }
+        }
         match st
             .panel_host
             .set_project_grants(PanelProjectId::new(req.project_id), pid, caps)
@@ -361,6 +392,11 @@ impl PluginService for MyGoBridgeHost {
         let Some(ev) = st.panel_host.evidence(&activation_id) else {
             return Err(Status::not_found("activation evidence not found"));
         };
+        if !req.project_id.is_empty() && ev.project_id != req.project_id {
+            return Err(Status::permission_denied(
+                "activation evidence belongs to a different project",
+            ));
+        }
         let effect_receipts: Vec<ReceiptRef> = ev
             .actions
             .iter()

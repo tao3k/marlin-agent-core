@@ -11,8 +11,13 @@ pub(crate) const MAX_HOST_STATUS: usize = 8;
 pub(crate) const MODELINE_SLOTS: usize = 15;
 pub(crate) const MAX_STATUS: usize = 23;
 pub(crate) const MAX_EXTENSIONS: usize = 16;
+#[cfg(feature = "scheme-ui")]
 pub(crate) const MAX_METHOD_FACTORIES: usize = 16;
+#[cfg(feature = "scheme-ui")]
 pub(crate) const MAX_COMMANDS: usize = 256;
+#[cfg(feature = "scheme-ui")]
+pub(crate) const MAX_KEYMAP_ENTRIES: usize = 512;
+#[cfg(feature = "scheme-ui")]
 pub(crate) const MAX_TEXT_CHARS: usize = 256;
 pub(crate) const MAX_ID_BYTES: usize = 1024;
 

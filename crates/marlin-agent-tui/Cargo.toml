@@ -47,7 +47,7 @@ marlin-agent-tooling = { workspace = true, features = ["grpc"], optional = true 
 marlin-agent-sessions.workspace = true
 marlin-agent-storage = { workspace = true, features = ["turso"] }
 marlin-agent-stream = { path = "../marlin-agent-stream" }
-marlin-agent-ui.workspace = true
+marlin-agent-ui = { workspace = true, features = ["scheme-ui"] }
 marlin-agent-gitops.workspace = true
 gerbil-scheme.workspace = true
 gerbil-scheme-sys = { workspace = true, optional = true }

@@ -593,7 +593,11 @@ fn admit_terminal_view(view: &UiWorkbench) -> Result<(), UiProjectionError> {
     fn main_presentation(element: &marlin_agent_ui::UiElement, within_panel: bool) -> bool {
         match element {
             marlin_agent_ui::UiElement::Slot(source) => {
-                *source != marlin_agent_ui::UiSlotSource::TransientHint && within_panel
+                !matches!(
+                    source,
+                    marlin_agent_ui::UiSlotSource::TransientHint
+                        | marlin_agent_ui::UiSlotSource::Named(_)
+                ) && within_panel
             }
             marlin_agent_ui::UiElement::Panel { child, .. } => main_presentation(child, true),
             marlin_agent_ui::UiElement::List { source, child, .. } => {

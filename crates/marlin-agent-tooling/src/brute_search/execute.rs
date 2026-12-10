@@ -476,9 +476,7 @@ fn summarize_brute_hit_dirs(
     )
 }
 
-fn top_prod_hit_dir(
-    hits: &[&marlin_agent_search_engine::WorkspaceSearchHit],
-) -> Option<String> {
+fn top_prod_hit_dir(hits: &[&marlin_agent_search_engine::WorkspaceSearchHit]) -> Option<String> {
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for hit in hits {
         if brute_path_priority(&hit.path) == 0 {

@@ -7,8 +7,10 @@
 ;;; Adding a new Emacs package requires only implementing a module under `scheme/emacs/`
 ;;; and plugging it into `DefaultBridgeModules` — ZERO Rust or Go boilerplate.
 (import (only-in :clan/poo/object .get .o)
+        (only-in :clan/poo/type validate)
         (only-in "../ui-elements/bridge-record.ss"
                  make-bridge-command-vec str-downcase str-suffix? str-trim)
+        (only-in "../ui-elements/bridge-types.ss" BridgeModuleContract)
         (only-in "../emacs/magit/funcs.ss" marlin-ui-magit-project-grpc-surface)
         (only-in "../emacs/modes/funcs.ss" marlin-modes-project-grpc-registry)
         (only-in "../emacs/core/funcs.ss" marlin-emacs-project-consult-sources)
@@ -63,11 +65,16 @@
 
 (def *bridge-registry*
   (let ((ht (make-hash-table)))
-    (for-each (lambda (m) (hash-put! ht (.get m namespace) m)) DefaultBridgeModules)
+    (for-each
+      (lambda (m)
+        (validate BridgeModuleContract m)
+        (hash-put! ht (.get m namespace) m))
+      DefaultBridgeModules)
     ht))
 
 ;; Register (or replace) a Scheme package bridge module dynamically at runtime.
 (def (marlin-scheme-bridge-register! mod)
+  (validate BridgeModuleContract mod)
   (hash-put! *bridge-registry* (.get mod namespace) mod)
   (.get mod namespace))
 

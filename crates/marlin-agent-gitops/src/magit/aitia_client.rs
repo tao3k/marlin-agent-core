@@ -51,6 +51,8 @@ pub struct AitiaStepReviewRequest {
     pub repro_witnesses: Option<String>,
     #[serde(default)]
     pub repro_witness_specs: Option<String>,
+    #[serde(default)]
+    pub repro_sandbox: Option<Value>,
 }
 
 /// Read-only projection of a machine-executed Quint 0.33 or Lean 4.36 MR05
@@ -631,6 +633,9 @@ impl AitiaMarlinGrpcClient {
         if let Some(ref specs) = req.repro_witness_specs {
             payload["reproWitnessSpecs"] = json!(specs);
         }
+        if let Some(ref rs) = req.repro_sandbox {
+            payload["reproSandbox"] = rs.clone();
+        }
         let raw = invoke_grpc_json_with_timeout(
             &addr,
             token.as_deref(),
@@ -700,11 +705,12 @@ impl AitiaMarlinGrpcClient {
             .stdout
             .take()
             .ok_or_else(|| "aitia serve-marlin-grpc missing stdout pipe".to_owned())?;
-        let mut reader = BufReader::new(stdout);
+        const MAX_READY_LINE_BYTES: usize = 64 * 1024;
+        let mut reader = BufReader::new(stdout.take((MAX_READY_LINE_BYTES + 1) as u64));
         let mut ready_line = String::new();
         let read_res = timeout(Duration::from_secs(10), reader.read_line(&mut ready_line)).await;
         match read_res {
-            Ok(Ok(n)) if n > 0 => {
+            Ok(Ok(n)) if n > 0 && ready_line.len() <= MAX_READY_LINE_BYTES => {
                 let v: Value = serde_json::from_str(ready_line.trim()).map_err(|e| {
                     format!("invalid aitia ready JSON {:?}: {e}", ready_line.trim())
                 })?;

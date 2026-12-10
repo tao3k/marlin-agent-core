@@ -166,7 +166,7 @@ impl MagitFormalStatus {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MagitEvidenceItem {
     pub source: MagitEvidenceSource,
-    pub verdict: String,       // e.g. "finding", "admit", "audited", "flagged", "model-present"
+    pub verdict: String, // e.g. "finding", "admit", "audited", "flagged", "model-present"
     pub rule_or_actor: String, // e.g. "g2/silent-fallback", "human", "llm+human", "dev/quint/..."
     pub summary: String,
     pub line: Option<u32>,
@@ -340,32 +340,72 @@ pub struct MagitSnapshot {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MagitAction {
     Refresh,
-    StageFile { path: String },
-    UnstageFile { path: String },
-    StageHunk { path: String, patch: String },
-    UnstageHunk { path: String, patch: String },
-    DiscardHunk { path: String, patch: String },
+    StageFile {
+        path: String,
+    },
+    UnstageFile {
+        path: String,
+    },
+    StageHunk {
+        path: String,
+        patch: String,
+    },
+    UnstageHunk {
+        path: String,
+        patch: String,
+    },
+    DiscardHunk {
+        path: String,
+        patch: String,
+    },
     StageAll,
     UnstageAll,
-    DiscardFile { path: String },
-    Commit { message: String, amend: bool },
+    DiscardFile {
+        path: String,
+    },
+    Commit {
+        message: String,
+        amend: bool,
+    },
     ExtendHead,
-    JjDescribe { message: String },
-    JjNew { message: Option<String> },
+    JjDescribe {
+        message: String,
+    },
+    JjNew {
+        message: Option<String>,
+    },
     JjSquash,
     JjUndo,
-    CheckoutBranch { name: String, create: bool },
-    DeleteBranch { name: String },
-    StashPush { message: Option<String> },
+    CheckoutBranch {
+        name: String,
+        create: bool,
+    },
+    DeleteBranch {
+        name: String,
+    },
+    StashPush {
+        message: Option<String>,
+    },
     StashPop,
     StashApply,
     StashDrop,
-    Fetch { all: bool },
-    Pull { rebase: bool },
+    Fetch {
+        all: bool,
+    },
+    Pull {
+        rebase: bool,
+    },
     Push,
-    ResetHead { mode: String, target: String },
-    CherryPick { rev: String },
-    RevertCommit { rev: String },
+    ResetHead {
+        mode: String,
+        target: String,
+    },
+    CherryPick {
+        rev: String,
+    },
+    RevertCommit {
+        rev: String,
+    },
     RecordJointAudit {
         hunk_id: String,
         actor: String,

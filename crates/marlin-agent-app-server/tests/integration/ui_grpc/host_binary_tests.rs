@@ -16,9 +16,9 @@ use marlin_agent_app_server::{
         DispatchTaskActorRequest, GetSessionSummaryRequest, GetSessionTurnStatusRequest,
         GetWorkbenchTabsRequest, GraphDispatchOperationProto, GraphSubstrateTargetProto,
         OpenSessionRequest, RegisterTaskActorRequest as V1RegisterTaskActorRequest,
-        SessionOpenMode, SessionRecoveryState, SessionTurnOutcome, StartSessionTurnRequest,
-        TaskActorScopeModeProto, WatchSessionTurnRequest, WatchWorkbenchTabsRequest,
-        app_server_client::AppServerClient as V1AppServerClient, session_turn_event,
+        SessionOpenMode, SessionRecoveryState, SessionTurnOutcome,
+        TaskActorScopeModeProto, WatchWorkbenchTabsRequest,
+        app_server_client::AppServerClient as V1AppServerClient,
     },
     wire::marlin::{
         primitives::v1::{DenialCode, TargetKind},

@@ -32,7 +32,9 @@ ui-grpc = [
     "grpc",
     "dep:agent-semantic-search",
     "dep:marlin-agent-gitops",
+    "dep:marlin-agent-ui",
     "dep:serde",
+    "dep:sha2",
     "dep:toml",
     "dep:weaver-llm",
 ]
@@ -48,8 +50,10 @@ marlin-agent-runtime = { workspace = true, optional = true }
 marlin-agent-sessions = { workspace = true, optional = true }
 marlin-agent-storage = { workspace = true, optional = true }
 marlin-agent-stream = { workspace = true, optional = true }
+marlin-agent-ui = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }

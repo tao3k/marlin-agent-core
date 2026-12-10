@@ -159,7 +159,34 @@ pub(super) fn confine_workspace_path(raw: &str, default_root: &Path) -> Result<P
     } else {
         canon_root.join(p)
     };
-    if let Ok(lmeta) = fs::symlink_metadata(&candidate)
+    let rel_to_root = if let Ok(rel) = candidate.strip_prefix(&canon_root) {
+        Some(rel.to_path_buf())
+    } else {
+        candidate.strip_prefix(default_root).ok().map(Path::to_path_buf)
+    };
+    if let Some(rel) = rel_to_root {
+        let mut cursor = canon_root.clone();
+        for comp in rel.components() {
+            if matches!(comp, Component::ParentDir | Component::Prefix(_)) {
+                return Err(format!(
+                    "workspace path {trimmed:?} refuses parent-directory traversal"
+                ));
+            }
+            if matches!(comp, Component::CurDir | Component::RootDir) {
+                continue;
+            }
+            cursor.push(comp);
+            if let Ok(lmeta) = fs::symlink_metadata(&cursor)
+                && lmeta.file_type().is_symlink()
+            {
+                return Err(format!(
+                    "workspace path {} refuses symlink component {}",
+                    candidate.display(),
+                    cursor.display()
+                ));
+            }
+        }
+    } else if let Ok(lmeta) = fs::symlink_metadata(&candidate)
         && lmeta.file_type().is_symlink()
     {
         return Err(format!(

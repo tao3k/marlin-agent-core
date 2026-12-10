@@ -2,33 +2,31 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
-//! Bridge state, workbench snapshot projection, and Scheme overlay/status-pill synthesis.
+//! Bridge state, domain identifiers, SHA-256 receipt minter, and bounded
+//! retention structures for the MyGo gRPC services.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     pin::Pin,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use marlin_agent_runtime::plugin::{
-    PanelPluginHost, PanelRuntimeKind as RuntimePanelKind, PluginDenial,
-    SlotCardinality as RuntimeSlotCardinality,
+use marlin_agent_runtime::plugin::PanelPluginHost;
+use marlin_agent_ui::{
+    UiMyGoPluginRuntime, UiMyGoProfileOverlay, UiMyGoSlotCardinality, UiMyGoTargetKind,
+    UiWorkbench,
 };
+use sha2::{Digest, Sha256};
 use tokio_stream::Stream;
 use tonic::{Status, metadata::MetadataMap};
 
 use crate::wire::marlin::{
-    primitives::v1::{DenialCode, ReceiptRef, TargetKind, TypedDenial},
-    device::v1::{DeviceCapabilityDescriptor, DeviceInvocationResult},
+    device::v1::{DeviceCapabilityDescriptor, DeviceInvocationRequest, DeviceInvocationResult},
     gate::v1::{GateDecisionReceipt, PendingGate},
     plugin::v1::PanelRuntimeKind,
+    primitives::v1::{ReceiptRef, TargetKind},
     projection::v1::{GraphRecordView, GraphTrajectoryEvent},
-    ui::v1::{
-        SlotCardinality, SlotDeclaration, UiCommand, UiCommandArguments, UiElement,
-        UiElementSequence, UiKeyBinding, UiLayoutPolicy, UiRegion, UiRgb, UiSlotNode,
-        UiSlotSource, UiSpan, UiStatusItem, UiStatusRegion, UiTextNode, UiTheme, UiTone,
-        UiTransient, UiWorkbenchSnapshot, ui_element, ui_region,
-    },
+    ui::v1::{SlotCardinality, SlotDeclaration, UiCommand, UiKeyBinding, UiTransient},
 };
 
 pub(super) type AuthorizeFn = dyn Fn(&MetadataMap) -> Result<(), Status> + Send + Sync;
@@ -39,10 +37,12 @@ pub(super) type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Se
 pub struct DeviceId(String);
 
 impl DeviceId {
+    /// Wrap a device identifier string in the domain newtype.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
+    /// Borrow the underlying device identifier string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -71,10 +71,12 @@ impl From<String> for DeviceId {
 pub struct DeviceInvocationId(String);
 
 impl DeviceInvocationId {
+    /// Wrap an invocation identifier string in the domain newtype.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
+    /// Borrow the underlying invocation identifier string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -103,10 +105,12 @@ impl From<String> for DeviceInvocationId {
 pub struct OverlayLayoutKind(String);
 
 impl OverlayLayoutKind {
+    /// Wrap a layout kind string in the domain newtype.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
+    /// Borrow the underlying layout kind string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -187,6 +191,58 @@ impl SchemeOverlayProjection {
     }
 }
 
+/// Convert a validated `scheme/ui-mygo` overlay from `marlin-agent-ui` into `SchemeOverlayProjection`.
+pub fn overlay_from_ui_mygo(
+    overlay: &UiMyGoProfileOverlay,
+) -> Result<SchemeOverlayProjection, String> {
+    let target_kind = match overlay.target_kind {
+        UiMyGoTargetKind::DesktopMacos => TargetKind::DesktopMacos,
+        UiMyGoTargetKind::DesktopLinux => TargetKind::DesktopLinux,
+        UiMyGoTargetKind::DesktopWindows => TargetKind::DesktopWindows,
+        UiMyGoTargetKind::MobileIos => TargetKind::MobileIos,
+        UiMyGoTargetKind::MobileAndroid => TargetKind::MobileAndroid,
+        UiMyGoTargetKind::RemoteHeadless => TargetKind::RemoteHeadless,
+    };
+    let allowed_runtimes = overlay
+        .allowed_runtimes
+        .iter()
+        .map(|runtime| match runtime {
+            UiMyGoPluginRuntime::Declarative => PanelRuntimeKind::Declarative,
+            UiMyGoPluginRuntime::WebviewUntrusted => PanelRuntimeKind::WebviewUntrusted,
+            UiMyGoPluginRuntime::WasmUiIr => PanelRuntimeKind::WasmUiIr,
+            UiMyGoPluginRuntime::MygoJsWasm => PanelRuntimeKind::MygoJsWasm,
+        })
+        .collect();
+    let slots = overlay
+        .slots
+        .iter()
+        .map(|slot| SlotDeclaration {
+            slot_id: slot.slot_id.as_str().to_owned(),
+            cardinality: match slot.cardinality {
+                UiMyGoSlotCardinality::Single => SlotCardinality::Single as i32,
+                UiMyGoSlotCardinality::List => SlotCardinality::List as i32,
+                UiMyGoSlotCardinality::Keyed => SlotCardinality::Keyed as i32,
+            },
+            fallback_renderer: slot.fallback_renderer.as_str().to_owned(),
+            allow_untrusted_plugin: slot.allow_untrusted_plugin,
+        })
+        .collect();
+    let projected = SchemeOverlayProjection {
+        target_kind,
+        profile_name: overlay.target_kind.profile_name().to_owned(),
+        layout_kind: OverlayLayoutKind::new(overlay.layout_kind.as_str()),
+        allowed_runtimes,
+        device_protocols: overlay
+            .device_protocols
+            .iter()
+            .map(|protocol| protocol.as_str().to_owned())
+            .collect(),
+        slots,
+    };
+    projected.validate()?;
+    Ok(projected)
+}
+
 /// Notification emitted after a one-shot `GraphHumanGate` is durably claimed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaimedGraphHumanDecision {
@@ -205,6 +261,31 @@ pub struct DispatchedUiCommand {
     pub generation: u64,
 }
 
+/// Routed device invocation carrying optional target `device_id` confinement.
+#[derive(Clone, Debug)]
+pub(super) struct RoutedDeviceInvocation {
+    pub(super) target_device_id: Option<String>,
+    pub(super) request: DeviceInvocationRequest,
+}
+
+/// Per-session isolated workbench state so concurrent clients cannot clobber each other.
+#[derive(Clone, Debug)]
+pub(super) struct SessionWorkbenchState {
+    pub(super) generation: u64,
+    pub(super) profile_name: String,
+    pub(super) focus_id: String,
+    pub(super) model_label: String,
+    pub(super) slots: Vec<SlotDeclaration>,
+}
+
+/// Recorded idempotency claim for one gate decision.
+#[derive(Clone, Debug)]
+pub(super) struct RecordedGateClaim {
+    pub(super) idempotency_key: String,
+    pub(super) decision: i32,
+    pub(super) receipt: GateDecisionReceipt,
+}
+
 /// Bounded retention limits refining `dev/quint/stability/MarlinMyGoBridgeStabilityOverlay.qnt` (SM3c).
 pub(super) const MAX_BRIDGE_ARTIFACTS: usize = 64;
 pub(super) const MAX_BRIDGE_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
@@ -218,10 +299,17 @@ pub(super) struct BridgeState {
     pub(super) session_label: String,
     pub(super) overlays: BTreeMap<i32, SchemeOverlayProjection>,
     pub(super) slots: Vec<SlotDeclaration>,
+    pub(super) scheme_workbench: Option<UiWorkbench>,
+    pub(super) session_workbenches: BTreeMap<String, SessionWorkbenchState>,
+    pub(super) session_workbench_order: VecDeque<String>,
     pub(super) sessions: BTreeSet<String>,
+    pub(super) session_order: VecDeque<String>,
     pub(super) pending_gates: BTreeMap<String, PendingGate>,
+    pub(super) pending_gate_order: VecDeque<String>,
     pub(super) claimed_gates: BTreeMap<String, GateDecisionReceipt>,
     pub(super) claimed_gate_order: VecDeque<String>,
+    pub(super) gate_claims: BTreeMap<String, RecordedGateClaim>,
+    pub(super) gate_claim_order: VecDeque<String>,
     pub(super) panel_host: PanelPluginHost,
     pub(super) receipt_seq: u64,
     pub(super) registered_devices: BTreeMap<String, String>,
@@ -230,6 +318,8 @@ pub(super) struct BridgeState {
     pub(super) active_leases: BTreeMap<String, String>,
     pub(super) device_leases: BTreeMap<String, String>,
     pub(super) next_lease_seq: u64,
+    pub(super) in_flight_invocations: BTreeMap<String, String>,
+    pub(super) in_flight_invocation_order: VecDeque<String>,
     pub(super) device_results: BTreeMap<String, DeviceInvocationResult>,
     pub(super) device_result_order: VecDeque<String>,
     pub(super) capture_keys: BTreeSet<String>,
@@ -243,44 +333,170 @@ pub(super) struct BridgeState {
     pub(super) scheme_transients: Vec<UiTransient>,
 }
 
-impl BridgeState {
-    pub(super) fn insert_artifact(&mut self, id: String, bytes: Vec<u8>) {
-        if !self.artifacts.contains_key(&id) {
-            while self.artifacts.len() >= MAX_BRIDGE_ARTIFACTS {
-                let Some(evict_id) = self.artifact_order.pop_front() else {
-                    break;
-                };
-                self.artifacts.remove(&evict_id);
-            }
-            self.artifact_order.push_back(id.clone());
+fn insert_bounded_map<V>(
+    map: &mut BTreeMap<String, V>,
+    order: &mut VecDeque<String>,
+    limit: usize,
+    key: String,
+    value: V,
+) {
+    if !map.contains_key(&key) {
+        while map.len() >= limit {
+            let Some(evict_id) = order.pop_front() else {
+                break;
+            };
+            map.remove(&evict_id);
         }
-        self.artifacts.insert(id, bytes);
+        order.push_back(key.clone());
+    }
+    map.insert(key, value);
+}
+
+impl BridgeState {
+    pub(super) fn normalize_session_id<'a>(&'a self, raw: &'a str) -> &'a str {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.session_label.as_str()
+        } else {
+            trimmed
+        }
+    }
+
+    pub(super) fn ensure_session_workbench(
+        &mut self,
+        raw_session_id: &str,
+    ) -> &mut SessionWorkbenchState {
+        let key = self.normalize_session_id(raw_session_id).to_owned();
+        if !self.session_workbenches.contains_key(&key) {
+            let initial = SessionWorkbenchState {
+                generation: self.generation,
+                profile_name: self.profile_name.clone(),
+                focus_id: self.focus_id.clone(),
+                model_label: self.model_label.clone(),
+                slots: self.slots.clone(),
+            };
+            insert_bounded_map(
+                &mut self.session_workbenches,
+                &mut self.session_workbench_order,
+                MAX_BRIDGE_RECORDS,
+                key.clone(),
+                initial,
+            );
+        }
+        self.session_workbenches
+            .get_mut(&key)
+            .expect("session workbench just ensured")
+    }
+
+    pub(super) fn resolve_overlay_by_profile(
+        &self,
+        profile_name: &str,
+    ) -> Option<&SchemeOverlayProjection> {
+        self.overlays
+            .values()
+            .find(|overlay| overlay.profile_name == profile_name)
+    }
+
+    pub(super) fn insert_session(&mut self, session_id: String) {
+        if self.sessions.contains(&session_id) {
+            return;
+        }
+        while self.sessions.len() >= MAX_BRIDGE_RECORDS {
+            let Some(evict_id) = self.session_order.pop_front() else {
+                break;
+            };
+            self.sessions.remove(&evict_id);
+        }
+        self.session_order.push_back(session_id.clone());
+        self.sessions.insert(session_id);
+    }
+
+    pub(super) fn insert_pending_gate(&mut self, gate: PendingGate) {
+        insert_bounded_map(
+            &mut self.pending_gates,
+            &mut self.pending_gate_order,
+            MAX_BRIDGE_RECORDS,
+            gate.gate_id.clone(),
+            gate,
+        );
+    }
+
+    pub(super) fn insert_artifact(&mut self, id: String, bytes: Vec<u8>) {
+        insert_bounded_map(
+            &mut self.artifacts,
+            &mut self.artifact_order,
+            MAX_BRIDGE_ARTIFACTS,
+            id,
+            bytes,
+        );
     }
 
     pub(super) fn insert_claimed_gate(&mut self, gate_id: String, receipt: GateDecisionReceipt) {
-        if !self.claimed_gates.contains_key(&gate_id) {
-            while self.claimed_gates.len() >= MAX_BRIDGE_RECORDS {
-                let Some(evict_id) = self.claimed_gate_order.pop_front() else {
-                    break;
-                };
-                self.claimed_gates.remove(&evict_id);
-            }
-            self.claimed_gate_order.push_back(gate_id.clone());
-        }
-        self.claimed_gates.insert(gate_id, receipt);
+        insert_bounded_map(
+            &mut self.claimed_gates,
+            &mut self.claimed_gate_order,
+            MAX_BRIDGE_RECORDS,
+            gate_id,
+            receipt,
+        );
     }
 
-    pub(super) fn insert_device_result(&mut self, invocation_id: String, result: DeviceInvocationResult) {
-        if !self.device_results.contains_key(&invocation_id) {
-            while self.device_results.len() >= MAX_BRIDGE_RECORDS {
-                let Some(evict_id) = self.device_result_order.pop_front() else {
-                    break;
-                };
-                self.device_results.remove(&evict_id);
-            }
-            self.device_result_order.push_back(invocation_id.clone());
-        }
-        self.device_results.insert(invocation_id, result);
+    pub(super) fn record_gate_claim(
+        &mut self,
+        gate_id: String,
+        idempotency_key: String,
+        decision: i32,
+        receipt: GateDecisionReceipt,
+    ) {
+        insert_bounded_map(
+            &mut self.gate_claims,
+            &mut self.gate_claim_order,
+            MAX_BRIDGE_RECORDS,
+            gate_id,
+            RecordedGateClaim {
+                idempotency_key,
+                decision,
+                receipt,
+            },
+        );
+    }
+
+    pub(super) fn record_in_flight_invocation(&mut self, invocation_id: String, device_id: String) {
+        insert_bounded_map(
+            &mut self.in_flight_invocations,
+            &mut self.in_flight_invocation_order,
+            MAX_BRIDGE_RECORDS,
+            invocation_id,
+            device_id,
+        );
+    }
+
+    pub(super) fn device_advertises_capability(&self, device_id: &str, capability_id: &str) -> bool {
+        self.device_capabilities
+            .get(device_id)
+            .is_some_and(|caps| caps.iter().any(|cap| cap.capability_id == capability_id))
+    }
+
+    pub(super) fn find_device_for_capability(&self, capability_id: &str) -> Option<String> {
+        self.device_capabilities
+            .iter()
+            .find(|(_, caps)| caps.iter().any(|cap| cap.capability_id == capability_id))
+            .map(|(device_id, _)| device_id.clone())
+    }
+
+    pub(super) fn insert_device_result(
+        &mut self,
+        invocation_id: String,
+        result: DeviceInvocationResult,
+    ) {
+        self.in_flight_invocations.remove(&invocation_id);
+        insert_bounded_map(
+            &mut self.device_results,
+            &mut self.device_result_order,
+            MAX_BRIDGE_RECORDS,
+            invocation_id,
+            result,
+        );
     }
 
     pub(super) fn insert_capture_key(&mut self, key: String) -> bool {
@@ -331,24 +547,22 @@ impl BridgeState {
     }
 
     /// Update capabilities strictly for a registered `lease_id` bound in `active_leases` (SM28).
-    /// Returns `false` and refuses state mutation on forged or revoked leases without evicting devices.
+    /// Returns `Some(device_id)` on valid lease, or `None` on forged or revoked leases.
     pub(super) fn update_device_capabilities(
         &mut self,
         lease_id: &str,
         capabilities: Vec<DeviceCapabilityDescriptor>,
-    ) -> bool {
-        let Some(device_id) = self.active_leases.get(lease_id).cloned() else {
-            return false;
-        };
+    ) -> Option<String> {
+        let device_id = self.active_leases.get(lease_id).cloned()?;
         if !self.registered_devices.contains_key(&device_id) {
             self.active_leases.remove(lease_id);
-            return false;
+            return None;
         }
-        self.device_capabilities.insert(device_id, capabilities);
-        true
+        self.device_capabilities
+            .insert(device_id.clone(), capabilities);
+        Some(device_id)
     }
 }
-
 
 pub(super) fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -357,365 +571,25 @@ pub(super) fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Cryptographic SHA-256 digest over raw artifact bytes.
+pub(super) fn sha256_bytes(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
+}
+
+/// Cryptographic domain-separated SHA-256 receipt minter.
 pub(super) fn mint_receipt(st: &mut BridgeState, domain: &str, material: &[u8]) -> ReceiptRef {
-    st.receipt_seq += 1;
-    // Deterministic 32-byte digest from domain + seq + material (FNV-1a x 4 lanes).
-    let mut digest = [0u8; 32];
-    for lane in 0..4u64 {
-        let mut h: u64 = 14695981039346656037u64 ^ lane.wrapping_mul(0x9e3779b97f4a7c15);
-        for &b in domain.as_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(1099511628211);
-        }
-        for &b in &st.receipt_seq.to_be_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(1099511628211);
-        }
-        for &b in material {
-            h ^= b as u64;
-            h = h.wrapping_mul(1099511628211);
-        }
-        digest[(lane as usize) * 8..(lane as usize + 1) * 8].copy_from_slice(&h.to_be_bytes());
-    }
+    st.receipt_seq = st.receipt_seq.saturating_add(1);
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain.as_bytes());
+    hasher.update(st.receipt_seq.to_be_bytes());
+    hasher.update((material.len() as u64).to_be_bytes());
+    hasher.update(material);
+    let digest = hasher.finalize().to_vec();
     ReceiptRef {
         receipt_id: format!("rcpt-{domain}-{}", st.receipt_seq),
         owner_domain: domain.to_owned(),
-        digest_sha256: digest.to_vec(),
+        digest_sha256: digest,
         committed_at_unix_ms: now_unix_ms(),
-    }
-}
-
-pub(super) fn default_slots() -> Vec<SlotDeclaration> {
-    vec![
-        SlotDeclaration {
-            slot_id: "workbench.main".to_owned(),
-            cardinality: SlotCardinality::Single as i32,
-            fallback_renderer: "host.main".to_owned(),
-            allow_untrusted_plugin: true,
-        },
-        SlotDeclaration {
-            slot_id: "workbench.inspector".to_owned(),
-            cardinality: SlotCardinality::Single as i32,
-            fallback_renderer: "host.inspector".to_owned(),
-            allow_untrusted_plugin: true,
-        },
-        SlotDeclaration {
-            slot_id: "workbench.tool-card".to_owned(),
-            cardinality: SlotCardinality::Keyed as i32,
-            fallback_renderer: "host.tool-card".to_owned(),
-            allow_untrusted_plugin: true,
-        },
-        SlotDeclaration {
-            slot_id: "approval.gate".to_owned(),
-            cardinality: SlotCardinality::Single as i32,
-            fallback_renderer: "host.gate".to_owned(),
-            allow_untrusted_plugin: false,
-        },
-    ]
-}
-
-pub(super) fn default_theme() -> UiTheme {
-    UiTheme {
-        canvas: Some(UiRgb {
-            red: 40,
-            green: 44,
-            blue: 52,
-        }),
-        ink: Some(UiRgb {
-            red: 187,
-            green: 194,
-            blue: 207,
-        }),
-        bar: Some(UiRgb {
-            red: 28,
-            green: 31,
-            blue: 36,
-        }),
-        accent: Some(UiRgb {
-            red: 198,
-            green: 120,
-            blue: 221,
-        }),
-        info: Some(UiRgb {
-            red: 81,
-            green: 175,
-            blue: 239,
-        }),
-        success: Some(UiRgb {
-            red: 152,
-            green: 190,
-            blue: 101,
-        }),
-        warning: Some(UiRgb {
-            red: 236,
-            green: 190,
-            blue: 123,
-        }),
-        muted: Some(UiRgb {
-            red: 115,
-            green: 121,
-            blue: 126,
-        }),
-    }
-}
-
-pub(super) fn default_profile_overlays() -> Vec<SchemeOverlayProjection> {
-    let base_slots = default_slots();
-    let desktop_runtimes = vec![
-        PanelRuntimeKind::Declarative,
-        PanelRuntimeKind::WebviewUntrusted,
-        PanelRuntimeKind::WasmUiIr,
-        PanelRuntimeKind::MygoJsWasm,
-    ];
-    let desktop_protocols = vec![
-        "device.desktop.clipboard".to_owned(),
-        "device.desktop.notifications".to_owned(),
-        "device.desktop.files-picker".to_owned(),
-    ];
-    vec![
-        SchemeOverlayProjection {
-            target_kind: TargetKind::DesktopMacos,
-            profile_name: "desktop-dev".to_owned(),
-            layout_kind: OverlayLayoutKind::new("desktop-split"),
-            allowed_runtimes: desktop_runtimes.clone(),
-            device_protocols: desktop_protocols.clone(),
-            slots: base_slots.clone(),
-        },
-        SchemeOverlayProjection {
-            target_kind: TargetKind::DesktopLinux,
-            profile_name: "desktop-dev".to_owned(),
-            layout_kind: OverlayLayoutKind::new("desktop-split"),
-            allowed_runtimes: desktop_runtimes.clone(),
-            device_protocols: desktop_protocols.clone(),
-            slots: base_slots.clone(),
-        },
-        SchemeOverlayProjection {
-            target_kind: TargetKind::DesktopWindows,
-            profile_name: "desktop-dev".to_owned(),
-            layout_kind: OverlayLayoutKind::new("desktop-split"),
-            allowed_runtimes: desktop_runtimes,
-            device_protocols: desktop_protocols,
-            slots: base_slots.clone(),
-        },
-        SchemeOverlayProjection {
-            target_kind: TargetKind::MobileIos,
-            profile_name: "ios-personal".to_owned(),
-            layout_kind: OverlayLayoutKind::new("mobile-stack"),
-            allowed_runtimes: vec![PanelRuntimeKind::Declarative],
-            device_protocols: vec![
-                "device.ios.photos".to_owned(),
-                "device.ios.eventkit".to_owned(),
-                "device.ios.contacts".to_owned(),
-                "device.ios.voice".to_owned(),
-                "device.ios.share-extension".to_owned(),
-            ],
-            slots: base_slots.clone(),
-        },
-        SchemeOverlayProjection {
-            target_kind: TargetKind::MobileAndroid,
-            profile_name: "android-personal".to_owned(),
-            layout_kind: OverlayLayoutKind::new("mobile-stack"),
-            allowed_runtimes: vec![PanelRuntimeKind::Declarative],
-            device_protocols: vec![
-                "device.android.content-resolver".to_owned(),
-                "device.android.notifications".to_owned(),
-                "device.android.intents".to_owned(),
-            ],
-            slots: base_slots.clone(),
-        },
-        SchemeOverlayProjection {
-            target_kind: TargetKind::RemoteHeadless,
-            profile_name: "remote-headless".to_owned(),
-            layout_kind: OverlayLayoutKind::new("desktop-split"),
-            allowed_runtimes: vec![PanelRuntimeKind::Declarative],
-            device_protocols: Vec::new(),
-            slots: base_slots,
-        },
-    ]
-}
-
-pub(super) fn host_target_kind() -> TargetKind {
-    if cfg!(target_os = "macos") {
-        TargetKind::DesktopMacos
-    } else if cfg!(target_os = "windows") {
-        TargetKind::DesktopWindows
-    } else {
-        TargetKind::DesktopLinux
-    }
-}
-
-pub(super) fn profile_for_target(st: &BridgeState, kind: i32) -> &str {
-    if let Some(overlay) = st.overlays.get(&kind) {
-        return overlay.profile_name.as_str();
-    }
-    match TargetKind::try_from(kind).unwrap_or(TargetKind::Unspecified) {
-        TargetKind::MobileIos => "ios-personal",
-        TargetKind::MobileAndroid => "android-personal",
-        TargetKind::RemoteHeadless => "remote-headless",
-        _ => "desktop-dev",
-    }
-}
-
-fn build_task_actor_status_regions(task_actors: &crate::TaskActorControlPlane) -> Vec<UiRegion> {
-    let snap = task_actors.snapshot();
-    if snap.actors.is_empty() {
-        return Vec::new();
-    }
-    let (running, settled, failed) = snap.actors.values().fold(
-        (0usize, 0usize, 0usize),
-        |(running, settled, failed), record| match record.cursor.status {
-            marlin_agent_runtime::TaskActorStatus::OpenFocus
-            | marlin_agent_runtime::TaskActorStatus::Running
-            | marlin_agent_runtime::TaskActorStatus::WaitingSteering => {
-                (running + 1, settled, failed)
-            }
-            marlin_agent_runtime::TaskActorStatus::Settled => (running, settled + 1, failed),
-            marlin_agent_runtime::TaskActorStatus::Failed
-            | marlin_agent_runtime::TaskActorStatus::Aborted => (running, settled, failed + 1),
-        },
-    );
-    let (label, compact_label, tone) = if running > 0 {
-        let lbl = if failed > 0 {
-            format!("Tasks: {running} running · {failed} err")
-        } else {
-            format!("Tasks: {running} running")
-        };
-        (lbl, format!("T:{running}"), UiTone::Warning)
-    } else if failed > 0 {
-        (
-            format!("Tasks: {failed} failed"),
-            format!("T:{failed}!"),
-            UiTone::Warning,
-        )
-    } else {
-        (
-            format!("Tasks: {settled} done"),
-            format!("T:{settled}"),
-            UiTone::Success,
-        )
-    };
-    vec![UiRegion {
-        kind: Some(ui_region::Kind::Status(UiStatusRegion {
-            items: vec![UiStatusItem {
-                id: "task-actors".to_owned(),
-                label,
-                compact_label,
-                tone: tone as i32,
-                active_tone: UiTone::Accent as i32,
-                min_width: 36,
-                compact_below: 64,
-                keep_priority: 90,
-            }],
-        })),
-    }]
-}
-
-pub(super) fn build_snapshot(
-    st: &BridgeState,
-    task_actors: &crate::TaskActorControlPlane,
-) -> UiWorkbenchSnapshot {
-    let main_slot = UiElement {
-        node: Some(ui_element::Node::Slot(UiSlotNode {
-            source: UiSlotSource::NamedPluginSlot as i32,
-            slot_id: Some("workbench.main".to_owned()),
-        })),
-    };
-    let status_text = UiElement {
-        node: Some(ui_element::Node::Text(UiTextNode {
-            spans: vec![UiSpan {
-                text: format!("profile={} gen={}", st.profile_name, st.generation),
-                tone: UiTone::Info as i32,
-            }],
-        })),
-    };
-    UiWorkbenchSnapshot {
-        generation: st.generation,
-        profile_name: st.profile_name.clone(),
-        model_label: st.model_label.clone(),
-        session_label: st.session_label.clone(),
-        focus_component_id: st.focus_id.clone(),
-        theme: Some(default_theme()),
-        frame: None,
-        layout: Some(UiLayoutPolicy {
-            frame_tree: Some(UiElement {
-                node: Some(ui_element::Node::Rows(UiElementSequence {
-                    children: vec![main_slot, status_text],
-                })),
-            }),
-            role_regions: HashMap::new(),
-            max_chatbox_rows: 10,
-            max_command_rows: 10,
-            transcript_policy: None,
-        }),
-        regions: build_task_actor_status_regions(task_actors),
-        commands: if st.scheme_commands.is_empty() {
-            vec![
-                UiCommand {
-                    name: "select-buffer".to_owned(),
-                    description: "Switch active Scheme workbench buffer".to_owned(),
-                    arguments: UiCommandArguments::Optional as i32,
-                    capability: "ui.buffer".to_owned(),
-                    fixed_value: None,
-                },
-                UiCommand {
-                    name: "split-vertical".to_owned(),
-                    description: "Split workbench pane vertically".to_owned(),
-                    arguments: UiCommandArguments::None as i32,
-                    capability: "ui.layout".to_owned(),
-                    fixed_value: None,
-                },
-            ]
-        } else {
-            st.scheme_commands.clone()
-        },
-        keymap: st.scheme_keymap.clone(),
-        transients: st.scheme_transients.clone(),
-        slots: st.slots.clone(),
-    }
-}
-
-pub(super) fn map_denial(err: PluginDenial) -> TypedDenial {
-    let (code, msg) = match err {
-        PluginDenial::UnknownPublisher => (DenialCode::Unauthorized, "unknown publisher key"),
-        PluginDenial::InvalidSignature => {
-            (DenialCode::InvalidSignature, "invalid Ed25519 signature")
-        }
-        PluginDenial::UnsupportedContract => (
-            DenialCode::UnsupportedContract,
-            "unsupported plugin contract",
-        ),
-        PluginDenial::MissingCapability(_) => (
-            DenialCode::CapabilityNotGranted,
-            "required plugin capability not granted",
-        ),
-        PluginDenial::ScopeMismatch => (
-            DenialCode::CapabilityNotGranted,
-            "restricted slot or unauthorized scope",
-        ),
-        PluginDenial::StaleActivation => (DenialCode::StaleGeneration, "stale plugin generation"),
-        _ => (DenialCode::InvalidDeclaration, "invalid plugin declaration"),
-    };
-    TypedDenial {
-        code: code as i32,
-        message: msg.to_owned(),
-        owner_id: Some("marlin-agent-runtime".to_owned()),
-        details: HashMap::new(),
-    }
-}
-
-pub(super) fn to_proto_runtime(rt: RuntimePanelKind) -> i32 {
-    match rt {
-        RuntimePanelKind::Declarative => PanelRuntimeKind::Declarative as i32,
-        RuntimePanelKind::WebviewUntrusted => PanelRuntimeKind::WebviewUntrusted as i32,
-        RuntimePanelKind::WasmUiIr => PanelRuntimeKind::WasmUiIr as i32,
-        RuntimePanelKind::MygoJsWasm => PanelRuntimeKind::MygoJsWasm as i32,
-    }
-}
-
-pub(super) fn to_proto_cardinality(c: RuntimeSlotCardinality) -> i32 {
-    match c {
-        RuntimeSlotCardinality::Single => SlotCardinality::Single as i32,
-        RuntimeSlotCardinality::List => SlotCardinality::List as i32,
-        RuntimeSlotCardinality::Keyed => SlotCardinality::Keyed as i32,
     }
 }

@@ -37,7 +37,7 @@
 (def (append-unique items value)
   (if (member value items) items (append items (list value))))
 
-(def (datum->hint-string x)
+(def (datum->hint-string x) => (Maybe :string)
   (cond
     ((string? x) x)
     ((and (pair? x) (eq? (car x) 'value) (pair? (cdr x))
@@ -95,7 +95,7 @@
     (or current candidate)
     current))
 
-(def (safe-content-token? text)
+(def (safe-content-token? text) => :boolean
   (and (string? text)
        (>= (string-length text) 3)
        (not (string-contains text "/"))
@@ -109,21 +109,21 @@
   (let ((n (string-length text)))
     (let loop ((i 0) (start 0) (acc '()))
       (cond
-        ((>= i n)
+        ((fx>= i n)
          (let ((seg (string-downcase (substring text start n))))
            (reverse (if (safe-content-token? seg) (cons seg acc) acc))))
         ((or (char=? (string-ref text i) #\-)
              (char=? (string-ref text i) #\_))
          (let ((seg (string-downcase (substring text start i))))
-           (loop (+ i 1) (+ i 1)
+           (loop (fx+ i 1) (fx+ i 1)
                  (if (safe-content-token? seg) (cons seg acc) acc))))
-        ((and (> i start)
+        ((and (fx> i start)
               (char-upper-case? (string-ref text i))
-              (char-lower-case? (string-ref text (- i 1))))
+              (char-lower-case? (string-ref text (fx- i 1))))
          (let ((seg (string-downcase (substring text start i))))
-           (loop (+ i 1) i
+           (loop (fx+ i 1) i
                  (if (safe-content-token? seg) (cons seg acc) acc))))
-        (else (loop (+ i 1) start acc))))))
+        (else (loop (fx+ i 1) start acc))))))
 
 (def (append-name-prefilter-tokens tokens needle)
   (if (not (safe-content-token? needle))
@@ -224,13 +224,13 @@
            (values langs p1 t2)))
         (else (values langs path-prefix tokens))))))
 
-(def (count-positive-file-atoms tree)
+(def (count-positive-file-atoms tree) => :fixnum
   (cond
     ((not (pair? tree)) 0)
     ((eq? (car tree) 'not) 0)
     ((eq? (car tree) 'file) 1)
-    (else (+ (count-positive-file-atoms (car tree))
-             (count-positive-file-atoms (cdr tree))))))
+    (else (fx+ (count-positive-file-atoms (car tree))
+               (count-positive-file-atoms (cdr tree))))))
 
 (def (walk-form-hints form registry langs path-prefix tokens (allow-path-pred? #t))
   (cond
@@ -282,7 +282,7 @@
           +edb-relation-names+)))
     +edb-relation-names+))
 
-(def (ascent-rule-form? c)
+(def (ascent-rule-form? c) => :boolean
   (and (pair? c) (pair? (car c)) (pair? (cdr c)) (eq? (cadr c) '<--)))
 
 (def (intersect-string-lists a b)

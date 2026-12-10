@@ -191,7 +191,13 @@
     ((string=? verb "agenda") (org-project-agenda arg payload))
     ((string=? verb "backlinks") (org-project-backlinks arg payload))
     ((string=? verb "view") (org-project-agenda-view arg payload))
-    (else (org-project-blocks arg payload))))
+    ((or (string=? verb "blocks")
+         (string=? verb "parse")
+         (string=? verb "render")
+         (string=? verb "outline")
+         (string=? verb ""))
+     (org-project-blocks arg payload))
+    (else (error "unknown org bridge query verb" verb))))
 
 (def (org-handle-command action arg extra payload)
   (cond

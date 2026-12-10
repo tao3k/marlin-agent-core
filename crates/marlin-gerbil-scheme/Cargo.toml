@@ -19,6 +19,7 @@ app-server-host = [
     "dep:marlin-agent-app-server",
     "dep:marlin-agent-kernel",
     "dep:marlin-agent-storage",
+    "dep:marlin-agent-ui",
     "dep:tokio",
 ]
 
@@ -26,6 +27,7 @@ app-server-host = [
 marlin-agent-app-server = { workspace = true, features = ["turso-host"], optional = true }
 marlin-agent-kernel = { workspace = true, optional = true }
 marlin-agent-storage = { workspace = true, features = ["turso"], optional = true }
+marlin-agent-ui = { workspace = true, features = ["scheme-ui"], optional = true }
 tokio = { workspace = true, optional = true }
 marlin-agent-harness-types.workspace = true
 marlin-agent-protocol.workspace = true

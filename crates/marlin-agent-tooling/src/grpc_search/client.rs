@@ -21,9 +21,7 @@ use tonic::transport::{Channel, Endpoint, Server};
 
 use super::proto::search_gateway_client::SearchGatewayClient;
 use super::proto::search_gateway_server::SearchGatewayServer;
-use super::proto::{
-    ResetSessionRequest, SearchStepRequest, ToolParameterEntry, ToolSchemaEntry,
-};
+use super::proto::{ResetSessionRequest, SearchStepRequest, ToolParameterEntry, ToolSchemaEntry};
 use super::service::SearchGatewayService;
 
 /// Loopback HTTP/2 `tonic` gRPC server hosting [`SearchGatewayService`] on an

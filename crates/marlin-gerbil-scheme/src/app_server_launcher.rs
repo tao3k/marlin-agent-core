@@ -100,6 +100,34 @@ fn run_scheme_vm_plane(scheme_dir: &Path, host: MyGoBridgeHost) -> Result<(), St
         }
     };
 
+    match crate::mygo_ui_projection::project_scheme_mygo_overlays(&runtime, scheme_dir_str) {
+        Ok(overlays) => {
+            if let Err(err) = host.set_scheme_profile_overlays(overlays) {
+                return Err(format!(
+                    "marlin-app-server: Scheme MyGo overlay invariant violation: {err}"
+                ));
+            }
+        }
+        Err(err) => {
+            return Err(format!(
+                "marlin-app-server: Scheme MyGo overlay projection failed: {err}"
+            ));
+        }
+    }
+    let host_target = crate::mygo_ui_projection::host_mygo_target_kind();
+    match crate::mygo_ui_projection::project_scheme_mygo_workbench(
+        &runtime,
+        scheme_dir_str,
+        host_target,
+    ) {
+        Ok(workbench) => host.set_scheme_workbench(workbench),
+        Err(err) => {
+            return Err(format!(
+                "marlin-app-server: Scheme MyGo workbench projection failed: {err}"
+            ));
+        }
+    }
+
     let ws_root = resolve_workspace_root()?;
     let (actor, handle) = if let Some(loader) = phase2_loader.as_ref() {
         let (actor, handle) =

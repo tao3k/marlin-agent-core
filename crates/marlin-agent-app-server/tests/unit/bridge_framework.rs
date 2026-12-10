@@ -158,7 +158,7 @@ impl SchemeBridgeBackend for MockOrgTaskBackend {
         _namespace: &str,
         _verb: &str,
         _arg: Option<&str>,
-        _payload: &str,
+        _payload: marlin_agent_app_server::mygo_host::SchemeBridgeQueryPayload,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<GraphRecordView>, String>> + Send + 'static>> {
         Box::pin(async { Ok(Vec::new()) })
     }

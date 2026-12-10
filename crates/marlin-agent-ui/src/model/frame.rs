@@ -88,9 +88,9 @@ impl UiFrame {
 }
 
 impl UiComponentId {
-    /// Construct a bounded, nonempty domain identity.
+    /// Construct a bounded, nonempty domain identity without control characters.
     pub fn new(value: &str) -> Result<Self, UiProjectionError> {
-        if value.is_empty() || value.len() > MAX_ID_BYTES {
+        if value.is_empty() || value.len() > MAX_ID_BYTES || value.chars().any(char::is_control) {
             return Err(UiProjectionError::Invalid("invalid identity length"));
         }
         Ok(Self(value.into()))
@@ -238,7 +238,7 @@ impl UiFrameRole {
     ];
 
     /// Match against the seven names in the terminal role contract.
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
+    pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|role| role.as_str() == name)
     }
 

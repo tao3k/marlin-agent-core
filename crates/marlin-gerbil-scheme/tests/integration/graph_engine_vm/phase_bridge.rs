@@ -9,7 +9,7 @@ use gerbil_scheme::{CollectionKind, GerbilRuntime};
 use marlin_agent_app_server::{
     ui_grpc::MyGoBridgeHost,
     wire::marlin::{
-        common::v1::{DenialCode, TargetKind},
+        primitives::v1::{DenialCode, TargetKind},
         gate::v1::{
             GateKind, GraphHumanDecision, PendingGate, SubmitGraphHumanDecisionRequest,
             approval_gate_service_client::ApprovalGateServiceClient,
