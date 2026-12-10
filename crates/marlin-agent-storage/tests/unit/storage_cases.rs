@@ -58,7 +58,7 @@ fn session_event(
         agent_id,
         turn_id,
         event_id,
-        event_kind: id("tool.output"),
+        event_kind: marlin_agent_storage::SessionEventKind::new(id("tool.output")).unwrap(),
         causality_parent_event_id: None,
         body: b"event".to_vec(),
         created_at_unix_ms: 1,
@@ -69,11 +69,12 @@ fn artifact(hash: ArtifactHash, event_id: EventId, body: &[u8]) -> ArtifactRecor
     ArtifactRecord {
         project_id: project(),
         artifact_hash: hash,
-        artifact_kind: id("test.receipt"),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new(id("test.receipt")).unwrap(),
         producer_session_id: session("session-a"),
         producer_agent_id: agent("agent-a"),
         producer_event_id: event_id,
-        media_type: id("application/octet-stream"),
+        media_type: marlin_agent_storage::ArtifactMediaType::new(id("application/octet-stream"))
+            .unwrap(),
         size_bytes: body.len() as u64,
         body: body.to_vec(),
         created_at_unix_ms: 1,
@@ -253,7 +254,10 @@ async fn records_visibility_without_touching_artifact_pointers() {
         .record_visibility(VisibilityReceipt {
             project_id: project(),
             receipt_id: id("receipt-1"),
-            receipt_kind: id("storage.transaction"),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(id(
+                "storage.transaction",
+            ))
+            .unwrap(),
             body: br#"{"status":"committed"}"#.to_vec(),
             created_at_unix_ms: 1,
         })
@@ -307,7 +311,10 @@ async fn pressure_mixed_workload_confines_conflicts_to_artifact_pointers() {
                     .record_visibility(VisibilityReceipt {
                         project_id: project(),
                         receipt_id: id(&format!("receipt-{index}")),
-                        receipt_kind: id("storage.pressure.write"),
+                        receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(id(
+                            "storage.pressure.write",
+                        ))
+                        .unwrap(),
                         body: format!(r#"{{"index":{index}}}"#).into_bytes(),
                         created_at_unix_ms: index as i64,
                     })
@@ -480,7 +487,10 @@ async fn turso_local_backend_persists_first_domain_slice_across_reopen() {
         .record_visibility(VisibilityReceipt {
             project_id: project(),
             receipt_id: id("receipt-reopen"),
-            receipt_kind: id("storage.transaction"),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(id(
+                "storage.transaction",
+            ))
+            .unwrap(),
             body: br#"{"status":"committed"}"#.to_vec(),
             created_at_unix_ms: 1,
         })

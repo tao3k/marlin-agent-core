@@ -134,6 +134,7 @@ pub struct ModelToolDefinition {
     pub parameters: Value,
 }
 
+/// Tool selection constraint forwarded to the model gateway for a completion turn.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ModelToolChoice {
     Auto,
@@ -511,6 +512,13 @@ fn json_object_heap_bytes(items: &Map<String, Value>) -> usize {
     })
 }
 
+/// Observed byte count that exceeded a configured model-stream limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelStreamSizeLimitExceeded {
+    pub limit_bytes: usize,
+    pub actual_bytes: usize,
+}
+
 /// An observed stream interruption without remote retirement evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ModelStreamInterruption {
@@ -524,17 +532,11 @@ pub enum ModelStreamInterruption {
         actual: u64,
     },
     SequenceExhausted,
-    ChunkTooLarge {
-        limit_bytes: usize,
-        actual_bytes: usize,
-    },
+    ChunkTooLarge(ModelStreamSizeLimitExceeded),
     OutputLimit {
         limit_bytes: usize,
     },
-    CompletionHeapLimit {
-        limit_bytes: usize,
-        actual_bytes: usize,
-    },
+    CompletionHeapLimit(ModelStreamSizeLimitExceeded),
     ProviderByteLimit,
     InvalidCompletion,
     /// The gateway returned an error without evidence of remote retirement.
@@ -558,10 +560,10 @@ impl fmt::Display for ModelStreamInterruption {
                 "invalid stream sequence: expected {expected}, received {actual}"
             ),
             Self::SequenceExhausted => formatter.write_str("stream sequence exhausted"),
-            Self::ChunkTooLarge {
+            Self::ChunkTooLarge(ModelStreamSizeLimitExceeded {
                 limit_bytes,
                 actual_bytes,
-            } => write!(
+            }) => write!(
                 formatter,
                 "stream chunk exceeded the {limit_bytes} byte limit: {actual_bytes} bytes"
             ),
@@ -569,10 +571,10 @@ impl fmt::Display for ModelStreamInterruption {
                 formatter,
                 "model output exceeded the {limit_bytes} byte limit"
             ),
-            Self::CompletionHeapLimit {
+            Self::CompletionHeapLimit(ModelStreamSizeLimitExceeded {
                 limit_bytes,
                 actual_bytes,
-            } => write!(
+            }) => write!(
                 formatter,
                 "model completion retained {actual_bytes} bytes, exceeding the {limit_bytes} byte limit"
             ),

@@ -42,7 +42,10 @@ async fn rfcdb_turso_sync_checkpoint_stats_receipt_gate() -> StorageResult<()> {
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "turso-sync-feature-compiled".to_owned(),
-            receipt_kind: "rfcdb.turso-sync.feature".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "rfcdb.turso-sync.feature",
+            )
+            .unwrap(),
             body: b"turso-sync feature compiled with local storage receipts".to_vec(),
             created_at_unix_ms: 1_800_005_000_000,
         })
@@ -80,7 +83,7 @@ fn turso_sync_configuration_is_typed_and_redacts_credentials() -> StorageResult<
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_storage_rejects_sync_operations_without_sync_authority() -> StorageResult<()> {
     let tempdir = tempdir().expect("tempdir should be available");
     let storage = TursoAgentStorage::open_local(TursoAgentStorageConfig {

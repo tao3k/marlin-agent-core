@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
+/// Validated workspace-relative target path supplied to a hook invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookTargetPath(PathBuf);
 
@@ -29,6 +30,7 @@ impl HookTargetPath {
     }
 }
 
+/// Glob pattern string compiled into a `HookPathFilter`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookPathPattern(String);
 
@@ -38,6 +40,7 @@ impl HookPathPattern {
     }
 }
 
+/// Errors produced when validating hook target paths or compiling glob filters.
 #[derive(Debug, thiserror::Error)]
 pub enum HookPathFilterError {
     #[error("hook target must be a workspace-relative path: {0}")]
@@ -46,6 +49,7 @@ pub enum HookPathFilterError {
     Glob(#[from] globset::Error),
 }
 
+/// Compiled include/exclude glob matcher evaluated against `HookTargetPath` values.
 #[derive(Debug)]
 pub struct HookPathFilter {
     include: GlobSet,

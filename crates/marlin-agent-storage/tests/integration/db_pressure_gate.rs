@@ -64,7 +64,10 @@ fn session_event(project_id: &ProjectId, session: usize, event: usize) -> Sessio
         agent_id: agent_id(session),
         turn_id: turn_id(session, event),
         event_id: event_id(session, event),
-        event_kind: "storage.db_pressure.session_event".to_owned(),
+        event_kind: marlin_agent_storage::SessionEventKind::new(
+            "storage.db_pressure.session_event",
+        )
+        .unwrap(),
         causality_parent_event_id: (event > 0).then(|| event_id(session, event - 1)),
         body: format!("session={session};event={event}").into_bytes(),
         created_at_unix_ms: 1_800_000_000_000 + ((session * 1_000 + event) as i64),
@@ -76,11 +79,13 @@ fn artifact(project_id: &ProjectId, index: usize) -> ArtifactRecord {
     ArtifactRecord {
         project_id: project_id.clone(),
         artifact_hash: artifact_hash(index),
-        artifact_kind: "storage.db_pressure.artifact".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new("storage.db_pressure.artifact")
+            .unwrap(),
         producer_session_id: session_id(index % 3),
         producer_agent_id: agent_id(index % 3),
         producer_event_id: event_id(index % 3, index),
-        media_type: "application/octet-stream".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new("application/octet-stream")
+            .unwrap(),
         size_bytes: body.len() as u64,
         body,
         created_at_unix_ms: 1_800_000_100_000 + index as i64,
@@ -91,7 +96,10 @@ fn visibility_receipt(project_id: &ProjectId, index: usize) -> VisibilityReceipt
     VisibilityReceipt {
         project_id: project_id.clone(),
         receipt_id: format!("db-pressure-receipt-{index:03}"),
-        receipt_kind: "storage.db_pressure.visibility".to_owned(),
+        receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+            "storage.db_pressure.visibility",
+        )
+        .unwrap(),
         body: format!("receipt={index}").into_bytes(),
         created_at_unix_ms: 1_800_000_200_000 + index as i64,
     }
@@ -334,7 +342,10 @@ async fn run_turso_db_pressure_once(
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "rfcdb-turso-db-pressure-performance".to_owned(),
-            receipt_kind: "rfcdb.turso.performance".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "rfcdb.turso.performance",
+            )
+            .unwrap(),
             body: performance_body.clone(),
             created_at_unix_ms: 1_800_006_100_000,
         })

@@ -27,9 +27,11 @@ async fn pending_tool_request_replays_without_becoming_answer_history() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -99,9 +101,11 @@ async fn thinking_checkpoint_is_preserved_and_counts_against_replay_budget() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -148,8 +152,11 @@ async fn thinking_checkpoint_is_preserved_and_counts_against_replay_budget() {
     assert_eq!(turns[0].thinking, "t".repeat(1024));
     let mut projection = ReplayProjection::new(1, 512);
     assert!(
-        ConversationJournal::open_controlled(storage, project, session, agent, |turn| projection
-            .push(turn))
+        ConversationJournal::open_controlled(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |turn| projection.push(turn)
+        )
         .await
         .is_err()
     );
@@ -161,9 +168,11 @@ async fn replay_limits_stop_without_returning_an_incomplete_journal() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -201,9 +210,11 @@ async fn replay_limits_stop_without_returning_an_incomplete_journal() {
     let mut visited = 0;
     let result = ConversationJournal::open_controlled(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |turn| {
             visited += 1;
             projection.push(turn)
@@ -219,9 +230,11 @@ async fn replay_limits_stop_without_returning_an_incomplete_journal() {
     assert!(matches!(
         ConversationJournal::open_controlled(
             storage.clone(),
-            project.clone(),
-            session.clone(),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                session.clone(),
+                agent.clone()
+            ),
             |turn| tiny.push(turn)
         )
         .await,
@@ -242,9 +255,11 @@ async fn replay_projects_only_required_completion_fields() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -278,9 +293,11 @@ async fn replay_projects_only_required_completion_fields() {
         .unwrap();
     let mut small_projection = ReplayProjection::new(1, 1024);
     assert!(
-        ConversationJournal::open_controlled(storage, project, session, agent, |turn| {
-            small_projection.push(turn)
-        })
+        ConversationJournal::open_controlled(
+            storage,
+            marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+            |turn| { small_projection.push(turn) }
+        )
         .await
         .is_ok()
     );
@@ -292,9 +309,11 @@ async fn history_pages_are_ordered_bounded_and_preserve_oversized_source() {
     let (project, session, agent) = ids();
     let mut journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await

@@ -322,9 +322,11 @@ fn predispatch_rejection_preserves_draft_and_allows_a_later_turn() {
                 let journal = runtime
                     .block_on(ConversationJournal::open(
                         storage.clone(),
-                        project.clone(),
-                        session.clone(),
-                        agent.clone(),
+                        marlin_agent_sessions::ConversationJournalScope::new(
+                            project.clone(),
+                            session.clone(),
+                            agent.clone(),
+                        ),
                         |_| {},
                     ))
                     .unwrap();
@@ -382,9 +384,9 @@ fn predispatch_rejection_preserves_draft_and_allows_a_later_turn() {
                 runtime
                     .block_on(ConversationJournal::open(
                         storage,
-                        project,
-                        session,
-                        agent,
+                        marlin_agent_sessions::ConversationJournalScope::new(
+                            project, session, agent,
+                        ),
                         |turn| turns.push(turn.clone()),
                     ))
                     .unwrap();

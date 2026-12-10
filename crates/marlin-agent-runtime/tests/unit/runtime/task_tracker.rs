@@ -243,7 +243,7 @@ fn child_runtime_for_session_rebinds_runtime_snapshot_to_child_session() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closing_linearizes_with_concurrent_task_admission() {
     use marlin_agent_runtime::{RuntimeAdmissionError, RuntimeTaskJoinError};
     use std::time::Duration;

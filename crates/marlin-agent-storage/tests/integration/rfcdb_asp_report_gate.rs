@@ -65,11 +65,15 @@ async fn rfcdb_turso_asp_report_survives_reopen() -> StorageResult<()> {
         .put_artifact(ArtifactRecord {
             project_id: project_id.clone(),
             artifact_hash: artifact_hash.clone(),
-            artifact_kind: "rfcdb.package-asp-report".to_owned(),
+            artifact_kind: marlin_agent_storage::ArtifactKind::new("rfcdb.package-asp-report")
+                .unwrap(),
             producer_session_id: session_id.clone(),
             producer_agent_id: agent_id.clone(),
             producer_event_id: event_id.clone(),
-            media_type: "application/vnd.marlin.rfcdb-asp-report-receipt".to_owned(),
+            media_type: marlin_agent_storage::ArtifactMediaType::new(
+                "application/vnd.marlin.rfcdb-asp-report-receipt",
+            )
+            .unwrap(),
             size_bytes: projection_body.len() as u64,
             body: projection_body.clone(),
             created_at_unix_ms: 1_800_006_000_000,
@@ -79,7 +83,10 @@ async fn rfcdb_turso_asp_report_survives_reopen() -> StorageResult<()> {
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "rfcdb-turso-package-asp-report".to_owned(),
-            receipt_kind: "rfcdb.package-asp-report".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "rfcdb.package-asp-report",
+            )
+            .unwrap(),
             body: projection_body.clone(),
             created_at_unix_ms: 1_800_006_000_100,
         })
@@ -89,7 +96,7 @@ async fn rfcdb_turso_asp_report_survives_reopen() -> StorageResult<()> {
         edge_id: TopologyEdgeId::new("edge:rfc-40.160-to-package-evidence")?,
         from_node_id: TopologyNodeId::new("rfc:40.160")?,
         to_node_id: TopologyNodeId::new("evidence:rfcdb.package-asp-report")?,
-        edge_kind: "rfc.accepted_by_evidence".to_owned(),
+        edge_kind: marlin_agent_storage::TopologyEdgeKind::new("rfc.accepted_by_evidence").unwrap(),
         source_session_id: session_id,
         source_agent_id: agent_id,
         source_event_id: event_id,

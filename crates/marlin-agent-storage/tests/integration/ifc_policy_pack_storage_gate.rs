@@ -71,7 +71,10 @@ async fn turso_persists_ifc_policy_pack_projection_as_artifact_and_visibility() 
             agent_id: agent_id.clone(),
             turn_id,
             event_id: event_id.clone(),
-            event_kind: "ifc.policy_pack.projection.compiled".to_owned(),
+            event_kind: marlin_agent_storage::SessionEventKind::new(
+                "ifc.policy_pack.projection.compiled",
+            )
+            .unwrap(),
             causality_parent_event_id: None,
             body: b"policy-pack projection compiled without live LLM".to_vec(),
             created_at_unix_ms: 1_800_001_000_000,
@@ -81,11 +84,17 @@ async fn turso_persists_ifc_policy_pack_projection_as_artifact_and_visibility() 
     let artifact = ArtifactRecord {
         project_id: project_id.clone(),
         artifact_hash: artifact_hash.clone(),
-        artifact_kind: "ifc.policy_pack.projection_receipt".to_owned(),
+        artifact_kind: marlin_agent_storage::ArtifactKind::new(
+            "ifc.policy_pack.projection_receipt",
+        )
+        .unwrap(),
         producer_session_id: session_id.clone(),
         producer_agent_id: agent_id.clone(),
         producer_event_id: event_id.clone(),
-        media_type: "application/vnd.marlin.ifc.policy-pack-receipt+text".to_owned(),
+        media_type: marlin_agent_storage::ArtifactMediaType::new(
+            "application/vnd.marlin.ifc.policy-pack-receipt+text",
+        )
+        .unwrap(),
         size_bytes: body.len() as u64,
         body: body.clone(),
         created_at_unix_ms: 1_800_001_000_001,
@@ -98,7 +107,10 @@ async fn turso_persists_ifc_policy_pack_projection_as_artifact_and_visibility() 
         .record_visibility(VisibilityReceipt {
             project_id: project_id.clone(),
             receipt_id: "ifc-policy-pack-projection-storage-001".to_owned(),
-            receipt_kind: "ifc.policy_pack.projection.stored".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "ifc.policy_pack.projection.stored",
+            )
+            .unwrap(),
             body: b"artifact=sha256:ifc-policy-pack-projection-001;schema=v1".to_vec(),
             created_at_unix_ms: 1_800_001_000_002,
         })

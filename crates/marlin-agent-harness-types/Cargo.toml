@@ -13,3 +13,6 @@ repository.workspace = true
 [dependencies]
 marlin-agent-protocol.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+asp-rust.workspace = true

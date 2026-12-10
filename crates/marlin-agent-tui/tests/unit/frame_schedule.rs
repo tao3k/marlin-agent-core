@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::frame_schedule::FrameSchedule;
+use super::frame_schedule::{FRAME_INTERVAL, FrameSchedule};
 
 #[test]
 fn idle_frames_are_suppressed_and_dirty_changes_coalesce() {
@@ -15,12 +15,13 @@ fn idle_frames_are_suppressed_and_dirty_changes_coalesce() {
     assert!(!schedule.should_draw(start + Duration::from_secs(1)));
     schedule.mark_dirty();
     schedule.mark_dirty();
-    assert!(!schedule.should_draw(start + Duration::from_millis(5)));
+    let elapsed = Duration::from_millis(5);
+    assert!(!schedule.should_draw(start + elapsed));
     assert_eq!(
-        schedule.wait_duration(start + Duration::from_millis(5)),
-        Duration::from_millis(11)
+        schedule.wait_duration(start + elapsed),
+        FRAME_INTERVAL - elapsed
     );
-    assert!(schedule.should_draw(start + Duration::from_millis(16)));
-    schedule.drawn(start + Duration::from_millis(16));
+    assert!(schedule.should_draw(start + FRAME_INTERVAL));
+    schedule.drawn(start + FRAME_INTERVAL);
     assert!(!schedule.should_draw(start + Duration::from_millis(50)));
 }

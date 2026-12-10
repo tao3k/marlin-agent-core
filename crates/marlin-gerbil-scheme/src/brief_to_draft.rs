@@ -110,6 +110,29 @@ impl<'vm> GerbilBriefSettings<'vm> {
     }
 }
 
+#[cfg(not(feature = "external-program"))]
+fn decode_settings(
+    result: RootedSchemeObject<'_>,
+) -> Result<Result<BriefSettings, BriefSettingsDenial>, GerbilBriefSettingsError> {
+    let (accepted, audience, code): (bool, bool, i64) =
+        crate::scheme_types::project_rooted_scheme_object(result)
+            .map_err(|_| GerbilBriefSettingsError::Projection)?;
+    match (accepted, audience, code) {
+        (true, audience, code @ (0 | 1)) => Ok(Ok(BriefSettings {
+            require_audience: Some(audience),
+            template: Some(if code == 0 {
+                BriefTemplate::BriefNote
+            } else {
+                BriefTemplate::ReleaseNote
+            }),
+        })),
+        (false, false, 1) => Ok(Err(BriefSettingsDenial::InvalidOption)),
+        (false, false, 2) => Ok(Err(BriefSettingsDenial::AudienceRequiredForReleaseNote)),
+        _ => Err(GerbilBriefSettingsError::Projection),
+    }
+}
+
+#[cfg(feature = "external-program")]
 fn decode_settings(
     result: RootedSchemeObject<'_>,
 ) -> Result<Result<BriefSettings, BriefSettingsDenial>, GerbilBriefSettingsError> {
@@ -203,24 +226,55 @@ impl<'vm> GerbilBriefPlanner<'vm> {
                 _ => Err(GerbilBriefSettingsError::Projection),
             };
         }
-        let row = result.into_collection(CollectionKind::Vector)?;
-        if row.len() != 3 {
-            return Err(GerbilBriefSettingsError::Projection);
-        }
-        let nodes = row.element(2)?.into_collection(CollectionKind::Vector)?;
-        if nodes.len() != 2 {
-            return Err(GerbilBriefSettingsError::Projection);
-        }
-        let node = |index| match nodes.element(index)?.as_ref().scalar()? {
-            SchemeScalar::Fixnum(0) => Ok(BriefNode::BriefNote),
-            SchemeScalar::Fixnum(1) => Ok(BriefNode::ReleaseNote),
-            SchemeScalar::Fixnum(2) => Ok(BriefNode::CreateDraft),
-            _ => Err(GerbilBriefSettingsError::Projection),
-        };
-        Ok(Some(BriefProposal {
-            title: row.element(0)?.into_string()?.to_string().into_result()?,
-            audience: row.element(1)?.into_string()?.to_string().into_result()?,
-            nodes: [node(0)?, node(1)?],
-        }))
+        decode_proposal(result).map(Some)
     }
+}
+
+fn decode_brief_node(code: i64) -> Result<BriefNode, GerbilBriefSettingsError> {
+    match code {
+        0 => Ok(BriefNode::BriefNote),
+        1 => Ok(BriefNode::ReleaseNote),
+        2 => Ok(BriefNode::CreateDraft),
+        _ => Err(GerbilBriefSettingsError::Projection),
+    }
+}
+
+#[cfg(not(feature = "external-program"))]
+fn decode_proposal(
+    result: RootedSchemeObject<'_>,
+) -> Result<BriefProposal, GerbilBriefSettingsError> {
+    let (title, audience, node_codes): (String, String, [i64; 2]) =
+        crate::scheme_types::project_rooted_scheme_object(result)
+            .map_err(|_| GerbilBriefSettingsError::Projection)?;
+    Ok(BriefProposal {
+        title,
+        audience,
+        nodes: [
+            decode_brief_node(node_codes[0])?,
+            decode_brief_node(node_codes[1])?,
+        ],
+    })
+}
+
+#[cfg(feature = "external-program")]
+fn decode_proposal(
+    result: RootedSchemeObject<'_>,
+) -> Result<BriefProposal, GerbilBriefSettingsError> {
+    let row = result.into_collection(CollectionKind::Vector)?;
+    if row.len() != 3 {
+        return Err(GerbilBriefSettingsError::Projection);
+    }
+    let nodes = row.element(2)?.into_collection(CollectionKind::Vector)?;
+    if nodes.len() != 2 {
+        return Err(GerbilBriefSettingsError::Projection);
+    }
+    let node = |index| match nodes.element(index)?.as_ref().scalar()? {
+        SchemeScalar::Fixnum(code) => decode_brief_node(code as i64),
+        _ => Err(GerbilBriefSettingsError::Projection),
+    };
+    Ok(BriefProposal {
+        title: row.element(0)?.into_string()?.to_string().into_result()?,
+        audience: row.element(1)?.into_string()?.to_string().into_result()?,
+        nodes: [node(0)?, node(1)?],
+    })
 }

@@ -4,27 +4,51 @@
 
 ;;; Select the modules owned by Marlin.
 
-(import (only-in :tao3k/yuanxu/prelude yuanxu!))
+(import (only-in :tao3k/yuanxu/lang yuanxu!))
 
 (yuanxu!
+  :test-independent-dirs ("fixtures" "integration")
   :load-modules "."
   mode: explicit
-  rename: Marlin
+  mount: Marlin
   :test-dir "./t"
-  (context +causal)
+  (context-system +causal +durable)
+  (artifacts)
   (brief-to-draft)
   (ui-components)
   (ui-elements)
-  (ui-hydra)
-  (ui-modeline)
   (ui-transcript)
-  (ui-themes)
-  (ui-layout)
+  (ui-bridge)
+  (search-engine)
+  (repair +ast-patch)
+  (search-dsl)
+  (ast-style)
   (ui)
   (ui-tui)
-  (tooling)
-  (hooks)
+  (ui-mygo)
+  (agent-tooling +sandbox)
+  (agent-testing)
+  (agent-hooks)
+  (scheme-package-hooks)
   (policy)
-  (working-copy)
+  (gitops +worktrunk)
+  (graph-engine +sqlite-turso)
+  (envrc)
   (deck-runtime)
-  (c-abi))
+  (bench)
+  (c-abi)
+  :emacs
+  (core)
+  (org-mode)
+  (markdown)
+  (dired)
+  (magit)
+  (hydra)
+  (meow)
+  (helm)
+  (modes)
+  (modeline)
+  (centaur-tabs)
+  (themes)
+  (layout)
+  (workspaces))

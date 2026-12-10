@@ -112,9 +112,11 @@ async fn duplicate_submission_rolls_back_new_ordinal_and_survives_reopen() {
     };
     let mut journal = ConversationJournal::open(
         store.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -273,9 +275,11 @@ async fn replay_rejects_events_outside_requested_project_or_session() {
     let agent = AgentId::new("agent").unwrap();
     let mut journal = ConversationJournal::open(
         store.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -297,9 +301,11 @@ async fn replay_rejects_events_outside_requested_project_or_session() {
                 inner: store.clone(),
                 change_project,
             },
-            project.clone(),
-            session.clone(),
-            agent.clone(),
+            marlin_agent_sessions::ConversationJournalScope::new(
+                project.clone(),
+                session.clone(),
+                agent.clone(),
+            ),
             |_| visited = true,
         )
         .await;
@@ -318,9 +324,11 @@ async fn conversation_journal_accepts_session_only_storage() {
     let agent = AgentId::new("agent").unwrap();
     let mut journal = ConversationJournal::open(
         store.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -346,9 +354,11 @@ async fn conversation_journal_accepts_session_only_storage() {
         .await
         .unwrap();
     let mut turns = Vec::new();
-    ConversationJournal::open(store, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    ConversationJournal::open(
+        store,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(turns.len(), 1);

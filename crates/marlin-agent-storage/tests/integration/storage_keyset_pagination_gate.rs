@@ -35,7 +35,7 @@ fn session_event(index: usize) -> SessionEventRecord {
         agent_id: agent_id(),
         turn_id: TurnId::new("turn:shared").expect("turn id"),
         event_id: event_id(index),
-        event_kind: "storage.keyset.session".to_owned(),
+        event_kind: marlin_agent_storage::SessionEventKind::new("storage.keyset.session").unwrap(),
         causality_parent_event_id: (index > 0).then(|| event_id(index - 1)),
         body: format!("session event {index}").into_bytes(),
         created_at_unix_ms: 100,
@@ -54,7 +54,10 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
             .record_visibility(VisibilityReceipt {
                 project_id: project_id(),
                 receipt_id: format!("receipt:{index:03}"),
-                receipt_kind: "storage.keyset.visibility".to_owned(),
+                receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                    "storage.keyset.visibility",
+                )
+                .unwrap(),
                 body: format!("visibility {index}").into_bytes(),
                 created_at_unix_ms: 200,
             })
@@ -64,7 +67,10 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
         .record_visibility(VisibilityReceipt {
             project_id: ProjectId::new("project:keyset-other")?,
             receipt_id: "receipt:foreign".to_owned(),
-            receipt_kind: "storage.keyset.visibility".to_owned(),
+            receipt_kind: marlin_agent_storage::VisibilityReceiptKind::new(
+                "storage.keyset.visibility",
+            )
+            .unwrap(),
             body: b"foreign visibility".to_vec(),
             created_at_unix_ms: 200,
         })
@@ -75,11 +81,13 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
         .put_artifact(ArtifactRecord {
             project_id: project_id(),
             artifact_hash: artifact_hash.clone(),
-            artifact_kind: "storage.keyset.source".to_owned(),
+            artifact_kind: marlin_agent_storage::ArtifactKind::new("storage.keyset.source")
+                .unwrap(),
             producer_session_id: session_id(),
             producer_agent_id: agent_id(),
             producer_event_id: event_id(0),
-            media_type: "application/octet-stream".to_owned(),
+            media_type: marlin_agent_storage::ArtifactMediaType::new("application/octet-stream")
+                .unwrap(),
             size_bytes: 6,
             body: b"source".to_vec(),
             created_at_unix_ms: 250,
@@ -93,7 +101,8 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
                 project_id: project_id(),
                 proposal_id: MemoryProposalId::new(format!("proposal:{index:03}"))?,
                 memory_key: memory_key.clone(),
-                proposal_status: "accepted".to_owned(),
+                proposal_status: marlin_agent_storage::MemoryProposalStatus::new("accepted")
+                    .unwrap(),
                 source_artifact_hash: artifact_hash.clone(),
                 source_session_id: session_id(),
                 source_agent_id: agent_id(),
@@ -101,7 +110,7 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
                 org_source_path: "memory/keyset.org".to_owned(),
                 org_source_begin: index as u32,
                 org_source_end: index as u32 + 1,
-                memory_kind: "session.fact".to_owned(),
+                memory_kind: marlin_agent_storage::MemoryKind::new("session.fact").unwrap(),
                 body: format!("proposal {index}").into_bytes(),
                 created_at_unix_ms: 300,
             })
@@ -112,7 +121,8 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
                 edge_id: TopologyEdgeId::new(format!("edge:{index:03}"))?,
                 from_node_id: TopologyNodeId::new("session:keyset-pagination")?,
                 to_node_id: TopologyNodeId::new(format!("memory:keyset-pagination:{index:03}"))?,
-                edge_kind: "session.proposes_memory".to_owned(),
+                edge_kind: marlin_agent_storage::TopologyEdgeKind::new("session.proposes_memory")
+                    .unwrap(),
                 source_session_id: session_id(),
                 source_agent_id: agent_id(),
                 source_event_id: event_id(index),
@@ -126,7 +136,7 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
             project_id: project_id(),
             proposal_id: MemoryProposalId::new("proposal:foreign-key")?,
             memory_key: MemoryKey::new("memory:keyset-other")?,
-            proposal_status: "accepted".to_owned(),
+            proposal_status: marlin_agent_storage::MemoryProposalStatus::new("accepted").unwrap(),
             source_artifact_hash: artifact_hash,
             source_session_id: session_id(),
             source_agent_id: agent_id(),
@@ -134,7 +144,7 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
             org_source_path: "memory/keyset-other.org".to_owned(),
             org_source_begin: 0,
             org_source_end: 1,
-            memory_kind: "session.fact".to_owned(),
+            memory_kind: marlin_agent_storage::MemoryKind::new("session.fact").unwrap(),
             body: b"foreign memory key".to_vec(),
             created_at_unix_ms: 300,
         })
@@ -145,7 +155,8 @@ async fn exercise_keyset_contract(storage: &dyn AgentStorage) -> StorageResult<(
             edge_id: TopologyEdgeId::new("edge:foreign-project")?,
             from_node_id: TopologyNodeId::new("session:keyset-other")?,
             to_node_id: TopologyNodeId::new("memory:keyset-other")?,
-            edge_kind: "session.proposes_memory".to_owned(),
+            edge_kind: marlin_agent_storage::TopologyEdgeKind::new("session.proposes_memory")
+                .unwrap(),
             source_session_id: SessionId::new("session:keyset-other")?,
             source_agent_id: agent_id(),
             source_event_id: event_id(0),

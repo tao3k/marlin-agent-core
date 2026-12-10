@@ -16,11 +16,11 @@ use marlin_agent_protocol::{
 };
 use marlin_context_org_model::{OrgNode, OrgNodeId, OrgSourceSpan};
 use marlin_gerbil_ir::ReleaseTopologySpec;
-use marlin_workspace_query::{QueryMatch, WorkspaceQuery, WorkspaceQueryResult};
-use marlin_workspace_status::{
+use marlin_workspace::query::{QueryMatch, WorkspaceQuery, WorkspaceQueryResult};
+use marlin_workspace::status::{
     ReleaseGateReceipt, ReleaseStatus, WorkspaceStatusReport, WorkspaceTarget,
 };
-use marlin_workspace_view::{
+use marlin_workspace::view::{
     RenderedContractFacts, RenderedViewNode, RenderedWorkspaceView, WorkspaceField,
     WorkspaceViewSpec,
 };
@@ -98,14 +98,17 @@ impl MemoryOrgWorkspace {
         projected_nodes: impl IntoIterator<Item = OrgNode>,
         facts: RenderedContractFacts,
     ) -> WorkspaceResult<Vec<OrgNodeId>> {
-        let mut ids = Vec::new();
-        {
+        let ids = {
             let mut nodes = self.nodes.write();
-            for node in projected_nodes {
-                ids.push(node.id.clone());
-                nodes.insert(node.id.clone(), node);
-            }
-        }
+            projected_nodes
+                .into_iter()
+                .map(|node| {
+                    let id = node.id.clone();
+                    nodes.insert(id.clone(), node);
+                    id
+                })
+                .collect()
+        };
         contracts::merge_contract_facts(&mut self.contract_facts.write(), facts);
         Ok(ids)
     }

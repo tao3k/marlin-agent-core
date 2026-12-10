@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 tao3k team and Contributors
+#
+# SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
+
+#+TITLE: RFC 40.186: Declarative NONO Sandbox Closure & Dynamic Shared-Context SubAgent Fan-Out
+#+AUTHOR: tao3k team and Contributors
+#+DATE: 2026-12-04
+#+STATUS: Proposed (Formal Contract & Model Baseline)
+#+DEPENDS: docs/40-rfcs/40.60-configurable-subagent-spawn-policy.org (40.60), docs/40-rfcs/40.181-context-org-ownership.org (40.181), docs/40-rfcs/40.183-org-elements-gql-shared-context.org (40.183)
+#+SEE_ALSO: dev/sysml/sandbox-subagent-fanout.sysml, dev/quint/sandbox-subagent-fanout.qnt, dev/quint/graph-engine.qnt, dev/quint/threat/MarlinBackendToolSandboxOverlay.qnt, dev/quint/threat/MarlinBackendSharedContextOverlay.qnt
+
+* Summary
+
+With *NONO Sandbox* kernel confinement and *AITIA* structured Org evidence now
+wired into Marlin Agent CORE, this RFC defines a formal, declarative *NONO
+Sandbox Closure & Dynamic Shared-Context SubAgent Fan-Out* capability.
+
+Instead of mainstream copy-on-spawn SubAgents — where each child re-reads the
+repository and prompt context independently ($O(N \cdot |C_{\text{shared}}|)$
+input tokens) and returns raw unstructured logs ($O(N \cdot |L_{\text{raw}}|)$
+parent bloat) — Marlin declares a single Nix-style immutable *Sandbox Closure*
+in Scheme POO (binding dependencies, read-only inputs, NONO confinement policy,
+resource quotas, and a frozen Shared Context cut). Once admitted inside NONO,
+the LLM dynamically proposes $K$ scenario SubAgents (smoke-test matrices,
+multi-configuration regressions, or benchmark sweeps) that:
+
+1. *Share one frozen read-only context cut* (`kv_prefix_digest`,
+   `base_context_cut`, `acl_epoch`), achieving linear input-token savings and
+   cross-worker KV-prefix cache reuse.
+2. *Execute under strict capability attenuation* inside the outer NONO closure
+   with per-worker isolated writable scratch directories.
+3. *Respect workload-aware scheduling*: concurrent execution
+   (`parallel-matrix`) for smoke/integration tests versus exclusive single-slot
+   execution (`serialized-pinned`) for latency/throughput benchmarks so workers
+   never distort each other's CPU/cache measurements.
+4. *Write structured, fenced receipts back to Shared Context* through a
+   taint-gated atomic barrier commit that advances `context_cut` by 1 and
+   exposes a compact L1 matrix summary to the parent Agent (escalating to L3
+   disclosure whenever any child reports a failure or active defeater).
+
+* Problem & Structural Leverage
+
+Common engineering workflows — running 5-10 targeted smoke tests, validating a
+patch across feature flags, or executing a multi-point benchmark suite — share
+95%+ identical background context (repository structure, Org obligations, build
+toolchain, and test contracts) and differ only in a narrow per-scenario slice.
+
+- *Mainstream SubAgent bottleneck*: Every spawned SubAgent starts a cold
+  context window, pays full context ingestion cost, may drift from the parent's
+  versioned state, and dumps verbose stdout back into the parent prompt.
+- *Marlin's structural advantage*: Marlin already owns:
+  - Frozen Two-Zone KV-Prefix + monotonic `context_cut` + L0..L3 progressive
+    disclosure (`marlin-agent-graph::governed_context`).
+  - 5-scope Shared Context with monotonic `ContextAclEpoch` revocation and
+    CaMeL taint gating (`marlin-agent-context::shared_scope`).
+  - Session-free `TaskActor`s with anti-split-brain `fencing_epoch`, Scoped
+    Detours, and `GovernanceAdmissionGate` / `ExecutionCircuitBreaker`
+    (`marlin-agent-runtime::task_actor`, `marlin-agent-kernel::task_actor_executor`).
+  - Declarative Yuanxu module/feature composition: unifying
+    `agentic-ai-lab`'s fragmented sandbox directories into a single canonical
+    `modules/sandbox/` module (`identity: 'sandbox`) with features `+nono`,
+    `+docker`, `+cube`, and `+fanout`, consumed by Marlin's first-class
+    `agent-tooling` module (`(agent-tooling +sandbox)`).
+
+* Clean Ownership Split
+
+| Concern | Authoritative Owner | Concrete Modules / Crates |
+|---------+---------------------+---------------------------|
+| Canonical Sandbox library: shared POO `sandbox-profile`, resource contracts, closure freeze, capability attenuation, `+nono`/`+docker`/`+cube`/`+fanout` Yuanxu features & Marlin admission envelope | `tao3k/agentic-ai-lab` (`modules/sandbox/`) | `modules/sandbox/{interface,types,objects,config,funcs}.ss`, `modules/sandbox/features/{nono,docker,cube,fanout}/` |
+| First-class Marlin `agent-tooling` Yuanxu module with `+sandbox` feature inheriting `LabSandbox` (`(sandbox +nono +fanout)`), scenario profiles (`ReproNonoProfile.`, `CompilerSutNonoProfile.`, `SmokeMatrixNonoProfile.`, `BenchmarkSweepNonoProfile.`), rooted C-ABI vector projection (retiring ad-hoc `repro-sandbox.ss`) | Marlin Scheme (`scheme/agent-tooling/`, `scheme/c-abi/`) | `scheme/interface.ss` (`LabSandbox`), `scheme/init.ss` (`(agent-tooling +sandbox)`), `scheme/agent-tooling/features/sandbox/` |
+| Typed protocol envelopes, domain newtypes, receipt & barrier commit schemas | Rust Protocol (`crates/marlin-agent-protocol`) | `SandboxClosureDigest`, `SandboxFanoutPlan`, `SubAgentWorkerId`, `SandboxScheduleMode`, `SubAgentReceipt`, `FanoutBarrierCommitReceipt` |
+| NONO sandbox materialization, RO closure mounting, per-worker scratch custody, `TaskActor` fan-out & quota scheduling | Rust Runtime & Kernel (`crates/marlin-agent-runtime`, `crates/marlin-agent-kernel`) | `TaskActorRuntimeRegistry`, `TaskActorKernelExecutor`, `GovernanceAdmissionGate`, `RuntimeProcessBudget` |
+| Frozen shared read cut, `ContextAclEpoch` revocation, CaMeL taint & MINJA quarantine, atomic barrier commit | Rust Context & Graph (`crates/marlin-agent-context`, `crates/marlin-agent-graph`) | `shared_scope.rs`, `governed_context.rs` |
+| Structured Org matrix summary & L3 failure/defeater dossier projection | AITIA / Org Workflow (`crates/marlin-org-workflow`, `scheme/graph-engine/org-session-abi.ss`) | Org dossier cut & witness artifacts |
+
+* Formal Requirements & Invariants
+
+Every invariant below is modeled in OpenSysML v2
+(`dev/sysml/sandbox-subagent-fanout.sysml`) and verified with negative-control
+mutations in Quint (`dev/quint/sandbox-subagent-fanout.qnt`):
+
+- *MAR-SBF-R01 (Declarative Closure & Capability Attenuation)*:
+  The outer NONO Sandbox Closure (`closure_digest`) is frozen prior to spawning
+  any child SubAgent. Every child worker inherits read-only closure inputs and
+  may only *attenuate* (narrow) its visibility scope, network policy, and
+  execution budget — never escalate. Any Slice 52 Lethal-Trifecta violation
+  (`untrusted + private + unendorsed egress`) denies spawn fail-closed.
+- *MAR-SBF-R02 (Zero-Copy Shared Context Binding & ACL Epoch Fencing)*:
+  All $K$ child workers bind to the identical frozen `(kv_prefix_digest,
+  base_context_cut, acl_epoch)`. If the channel's `acl_epoch` is revoked or
+  advanced mid-flight, stale child reads and writes are rejected fail-closed.
+- *MAR-SBF-R03 (Bounded Dynamic Fan-Out & Benchmark Exclusivity)*:
+  The LLM may dynamically propose $K$ scenario workers inside the admitted
+  sandbox, but Rust's admission gate enforces `running_workers <=
+  max_concurrency` and `ExecutionCircuitBreaker` budgets. Under
+  `SandboxScheduleMode::SerializedPinned` (performance benchmarks), at most 1
+  worker executes per exclusive hardware slot (`running_workers <= 1`) so
+  workers share the pre-warmed closure without perturbing latency/cache metrics.
+- *MAR-SBF-R04 (Per-Worker Writable Isolation & Fencing-Epoch Receipts)*:
+  Each child worker receives a dedicated ephemeral scratch directory (or
+  isolated worktree) and an independent `fencing_epoch`. Receipts must match
+  `(closure_digest, worker_id, fencing_epoch)`; stale-epoch, cancelled,
+  post-E-Stop, or foreign-closure receipts are dropped fail-closed.
+- *MAR-SBF-R05 (Taint-Gated Atomic Barrier Commit & L3 Defeater Floor)*:
+  Children never mutate the parent's `trunk_context_cut` mid-flight. Upon
+  barrier convergence, validated receipts pass CaMeL taint and MINJA quarantine
+  filtering before a single atomic commit advances `trunk_context_cut` from
+  `base_context_cut` to `base_context_cut + 1`. Tainted unquarantined payloads
+  are blocked from trusted context promotion. If any committed worker reports a
+  failure or active defeater, parent disclosure depth is floored at `L3`.
+- *MAR-SBF-R06 (Bounded Teardown & Scratch Custody)*:
+  A sandbox closure cannot transition to `retired` while any child worker is
+  still running or any ephemeral scratch directory/process lease remains
+  unreaped, including under timeout or operator E-Stop abort.
+
+* Formal Verification Gate
+
+`just sysml-check` validates `project.sysml` together with
+`dev/sysml/sandbox-subagent-fanout.sysml`.
+
+`just sandbox-fanout-model-gate` (included in `just property-model-gate` and
+CI's `Quint / protocol models` workflow) verifies all 3 Quint modules in
+`dev/quint/sandbox-subagent-fanout.qnt`:
+
+| Quint Module | Verified Invariants | Negative Controls (must violate `safe`) |
+|--------------+---------------------+-----------------------------------------|
+| `sandboxClosureAttenuation` | `MAR-SBF-R01`, `MAR-SBF-R02` | `capabilityEscalationMutation`, `lethalTrifectaDispatchMutation`, `staleAclEpochAccessMutation` |
+| `sandboxFanoutScheduling` | `MAR-SBF-R03`, `MAR-SBF-R04`, `MAR-SBF-R06` | `exceedConcurrencyQuotaMutation`, `benchmarkConcurrencyInterferenceMutation`, `staleWorkerReceiptAcceptMutation`, `retireWithLeakedWorkerMutation` |
+| `sandboxBarrierContextWriteback` | `MAR-SBF-R02`, `MAR-SBF-R05` | `midFlightTrunkMutation`, `taintedReceiptCommitMutation`, `doubleBarrierCommitMutation`, `failureDefeaterBelowL3Mutation` |
+
+* Staged Implementation Roadmap
+
+| Stage | Scope | Exit Gate |
+|-------+-------+-----------|
+| Stage 0 (this RFC) | Formal specification: RFC 40.186, OpenSysML v2 model (`LabSandbox` → `(agent-tooling +sandbox)`), 3-module Quint spec + 11 negative controls | `just sysml-check` and `just sandbox-fanout-model-gate` green |
+| Stage 1 (`agentic-ai-lab`) | Consolidate `sandbox-core`/`nono-sandbox`/`docker-sandbox`/`cubeSandbox`/`agent-sandbox` into single Yuanxu `modules/sandbox/` with `features/{nono,docker,cube,fanout}`, closure freeze, attenuation, and fan-out admission contracts; remove redundant legacy directories | Lab `gxtest` + `module-authoring` validation green |
+| Stage 2 (`marlin-agent-core` Scheme) | Export `LabSandbox` in `scheme/interface.ss`; promote `scheme/tooling` → `scheme/agent-tooling` (`(agent-tooling +sandbox)`) inheriting `LabSandbox` (`+nono +fanout`); retire `repro-sandbox.ss` JSON sidecar; add rooted C-ABI vector projection | `just scheme-build` + `just scheme-test` green |
+| Stage 3 (`marlin-agent-core` Rust) | Typed Rust protocol (`marlin-agent-protocol`) + NONO closure materializer + `TaskActor` fan-out/barrier scheduler (`ParallelMatrix` & `SerializedPinned`) + taint-gated `SharedContext` atomic writeback | Kernel/Runtime integration & 11 Quint countermodel fault-injection tests green |
+| Stage 4 (E2E) | Vertical slices: (a) 5-6 parallel SubAgent smoke-test matrix, (b) `SerializedPinned` benchmark sweep with AITIA Org dossier writeback & linear token-savings receipt | End-to-end sandbox acceptance tests + measured linear token reduction receipt |

@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
 
+//! Deterministic in-memory `AgentStorage` backend for tests and local harnesses.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
 use std::sync::{Arc, Mutex};
@@ -13,6 +15,7 @@ use crate::records::{
     StorageResult, TopologyEdgeId, TopologyEdgeRecord, VisibilityReceipt,
 };
 
+/// Thread-safe in-memory implementation of `SessionEventStore` and `AgentStorage`.
 #[derive(Clone, Debug, Default)]
 pub struct InMemoryAgentStorage {
     state: Arc<Mutex<State>>,
@@ -262,9 +265,12 @@ fn count_overflow() -> StorageError {
     }
 }
 
+const MAX_IN_MEMORY_ARTIFACTS: usize = 65_536;
+
 impl AgentStorage for InMemoryAgentStorage {
     fn put_artifact<'a>(&'a self, record: ArtifactRecord) -> StorageFuture<'a, ArtifactPutOutcome> {
         Box::pin(ready(self.with_state(|state| {
+            crate::records::validate_artifact_record(&record)?;
             let key = (record.project_id.clone(), record.artifact_hash.clone());
             if let Some(existing) = state.artifacts.get(&key) {
                 if existing.body != record.body
@@ -280,6 +286,9 @@ impl AgentStorage for InMemoryAgentStorage {
                     inserted: false,
                     artifact: existing.clone(),
                 });
+            }
+            if state.artifacts.len() >= MAX_IN_MEMORY_ARTIFACTS {
+                let _ = state.artifacts.pop_first();
             }
             state.artifacts.insert(key, record.clone());
             Ok(ArtifactPutOutcome {
@@ -445,8 +454,7 @@ impl AgentStorage for InMemoryAgentStorage {
                     &proposal.project_id == request.project_id()
                         && request
                             .memory_key()
-                            .map(|memory_key| &proposal.memory_key == memory_key)
-                            .unwrap_or(true)
+                            .is_none_or(|memory_key| &proposal.memory_key == memory_key)
                 })
                 .filter(|proposal| {
                     request.cursor().is_none_or(|cursor| {

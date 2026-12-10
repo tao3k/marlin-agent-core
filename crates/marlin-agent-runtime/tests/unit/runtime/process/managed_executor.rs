@@ -334,7 +334,7 @@ async fn managed_executor_deadline_reaps_group_with_inherited_stdout() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_process_starts_reserve_the_operation_before_launch() {
     let (owner, _) = TokioAgentRuntime::new(4);
     let directory = tempfile::tempdir().unwrap();

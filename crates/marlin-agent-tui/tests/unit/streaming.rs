@@ -87,9 +87,11 @@ async fn assert_provider_byte_limit(limit: usize) {
     let agent = AgentId::new("agent:provider-limit").unwrap();
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -112,9 +114,11 @@ async fn assert_provider_byte_limit(limit: usize) {
     ));
     assert!(stream.next().await.is_none());
     let mut turns = Vec::new();
-    ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(turns.len(), 1);
@@ -185,9 +189,11 @@ async fn weaver_output_limit_fails_before_emitting_the_overflowing_chunk() {
     let agent = AgentId::new("agent:stream-limit").unwrap();
     let journal = ConversationJournal::open(
         storage.clone(),
-        project.clone(),
-        session.clone(),
-        agent.clone(),
+        marlin_agent_sessions::ConversationJournalScope::new(
+            project.clone(),
+            session.clone(),
+            agent.clone(),
+        ),
         |_| {},
     )
     .await
@@ -215,9 +221,11 @@ async fn weaver_output_limit_fails_before_emitting_the_overflowing_chunk() {
     );
     assert!(stream.next().await.is_none());
     let mut turns = Vec::new();
-    ConversationJournal::open(storage, project, session, agent, |turn| {
-        turns.push(turn.clone())
-    })
+    ConversationJournal::open(
+        storage,
+        marlin_agent_sessions::ConversationJournalScope::new(project, session, agent),
+        |turn| turns.push(turn.clone()),
+    )
     .await
     .unwrap();
     assert_eq!(turns[0].partial_text, "中ab");

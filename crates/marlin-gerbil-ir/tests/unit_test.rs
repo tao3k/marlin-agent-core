@@ -4,5 +4,7 @@
 
 #[path = "unit/loop_graph.rs"]
 mod loop_graph;
+#[path = "unit/policy.rs"]
+mod policy;
 #[path = "unit/workspace_policy.rs"]
 mod workspace_policy;

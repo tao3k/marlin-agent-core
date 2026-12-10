@@ -12,3 +12,6 @@ repository.workspace = true
 
 [dependencies]
 serde.workspace = true
+
+[dev-dependencies]
+asp-rust.workspace = true
